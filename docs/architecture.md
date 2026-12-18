@@ -1,6 +1,8 @@
 # Kyanbasu (キャンバス) — Architecture decision record, M0
 
-Status: accepted for M0. Sources: three council proposals (`docs/research/explore-opus.md`, `explore-astra.md`,
+Status: M0 as built (HEAD `9be75f5`). Sections 0–2 record decisions; §3 is updated to the code, and §7 lists where the code differs from the plan and the open review findings. Agent tool reference: [agent-api.md](agent-api.md). Run and layout: [../README.md](../README.md).
+
+Original status: accepted for M0. Sources: three council proposals (`docs/research/explore-opus.md`, `explore-astra.md`,
 `explore-carbon.md`). Each claim below that rests on nsh internals is cited in those files against the installed
 0.10.0 crates at `~/.cargo/registry/src/mirrors.ustc.edu.cn-38d0e5eb5da2abae/` (abbreviated `REG`). nsh agent docs:
 `~/Develop/stranger/.agents/skills/nsh/` (SKILL.md, references/mixed.md, tsx.md, rust.md, tooling.md, rust-testing.md).
@@ -261,7 +263,7 @@ from `schemars`.
 - Signature: `Session::dispatch(origin: Origin, cmds: Vec<Command>, expected_rev: Option<u64>) -> Result<DispatchOk, DispatchError>`,
   where `Origin = Ui | Input | Agent{client} | Cli`.
 - `DispatchOk{rev, seq, created_ids, changed_ids}`.
-- `DispatchError{index, kind: NotFound|Locked|InvalidParent|DuplicateId|Validation{path}|StaleRevision|Busy|Io, message}`.
+- `DispatchError{index, kind: NotFound|Locked|InvalidParent|DuplicateId|Validation{path}|StaleRevision|Busy{gesture_label}|Io|NotImplemented, message}`, serialized in snake_case (`"stale_revision"`, `{"busy":{"gesture_label":"…"}}`).
 - Each commit appends `{seq, rev, origin, label, changed_ids}` to a bounded ring buffer (4096). `changes_since(seq)`
   reports `resync_required` on overflow.
 
@@ -319,8 +321,10 @@ extension `.kyan`.
   2. Register `Canvas` and the `Kyanbasu` module.
   3. Start the agent server once.
 - **`Kyanbasu` `#[module]`.**
-  - Writes: `dispatch(commands: JsonValue) -> Result<JsonValue, String>` (sync, mutates the Session only) and
-    `input(event)` (fallback path).
+  - Writes: `dispatch(commands: JsonValue) -> Result<JsonValue, String>` (sync, mutates the Session only). The
+    planned `input(event)` fallback was not needed: the Rust `Canvas` path works (§2.4).
+  - Reads and helpers: `node(id)`, `scrubbing()` (true while an inspector scrub gesture is open) and
+    `pickOpenPath()` (native open panel).
   - Signal accessors via `cx`: `layers(cx)`, `selection(cx)`, `inspector(cx)`, `history(cx)`, `toolCamera(cx)`,
     `docMeta(cx)`, each a separate `global::<T>()` signal.
   - `start(cx)` creates a fresh subscription and a `spawn` drain task each call, so hot reload is safe.
@@ -331,7 +335,7 @@ extension `.kyan`.
 
 ### 3.5 Agent (`kyanbasu-agent`)
 
-**MCP tools** (inputs and outputs typed by schemars):
+**MCP tools** (13; inputs and outputs typed by schemars; full parameters and examples in [agent-api.md](agent-api.md)):
 
 | Tool | Purpose |
 |---|---|
@@ -341,7 +345,7 @@ extension `.kyan`.
 | `dispatch{commands, expected_rev?, label?}` | the batch tool; it returns `DispatchOk` or a structured error |
 | `undo`, `redo` | history |
 | `get_editor_state` | editor state |
-| `get_changes{since_seq}` | the change log |
+| `get_changes{since_seq}` | the change log (ring of 4096; `resync_required` on overflow) |
 | `hit_test{x, y, space}` | the same hit test the mouse uses |
 | `simulate_input{events}` | drives the same tool machine as the mouse |
 | `export_png{region, scale, background?, path?}` | returns image content plus `{width, height, rev}` |
@@ -349,7 +353,9 @@ extension `.kyan`.
 
 Every handler calls `Session` APIs. None of them has its own mutation logic.
 
-**CLI.** `Kyanbasu --cli call <tool> '<json>'` and `--cli snapshot <out.png>`, over the same socket.
+**CLI.** `Kyanbasu --cli call <tool> '<json>'` and `--cli snapshot <out.png>`, over the same socket. Each CLI call is one connection and one origin (`mcp-<n>`); a gesture left open when it closes is cancelled.
+
+**Gesture ownership.** `Connection::drop` cancels a gesture owned by that connection's origin, so a crashed agent cannot leave the editor Busy once its socket closes. Success results carry `structuredContent`; error results carry the `DispatchError` as `structuredContent` with `isError: true` (see §7).
 
 ## 4. Testing summary
 1. **Core unit and property tests (no GPU, no nsh):**
@@ -404,3 +410,44 @@ Every handler calls `Session` APIs. None of them has its own mutation logic.
 - Bundled font choice and licence (default: an OFL font if one is available offline, else system fonts).
 - Whether to add the Streamable HTTP transport later.
 - When to lift rotation and the inline text overlay out of the non-goals.
+
+## 7. As built: verification, deviations, open findings
+
+**Verified (M0 verify node, 2026-12-19).** `nsh check`; `nsh test` 7/7; `cargo test --workspace` (core engine 10 and input
+8, render 9 including offscreen Metal pixel tests, agent unit 1 and e2e 1); native `cargo test` 3/3. A live
+`apple-ship dev` session showed toolbar, layers, inspector and the GPU canvas; a canvas drag created a rectangle that
+undo removed; an agent-built frame (gradient, shadow, ellipse, Latin and Japanese text) appeared live and exported
+to PNG (472×312 at scale 2 with 8 pt padding). `apple-ship deploy` and `ship` (signing, notarization) were not run in
+that pass, and the `--mcp` bridge was exercised only through the duplex test in the agent e2e.
+
+**Pins as built.** `nsh.json` `>=0.10, <0.11`; `nsh-core`/`nsh-gpu` 0.10.0; one `wgpu 30.0.2` in `Cargo.lock`; rmcp
+`=3.16.0` (features `server`, `client`, `transport-io`, `transport-async-rw`, `macros`, `schemars`); parley 0.14.0;
+swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.0` in `ext/kyanbasu-native/Cargo.toml` (see the comment there:
+`nsh-testing 0.10.0` does not match 0.10.1's `TestStep`). Font: `assets/fonts/Inter-Regular.ttf` (OFL; licence file alongside).
+
+**Behaviour to know.**
+- The demo frame "Dusk" is dispatched as `Origin::Ui` at startup, so a launch starts dirty and the demo is undoable.
+- `expected_rev` is checked for every batch, including editor-only ones.
+- `create_node` without `parent` makes a root node of any kind. The rectangle tool on the canvas only creates a node
+  inside a frame under the pointer; a drag on empty canvas creates nothing. Whether that is intended is not recorded.
+
+**Open review findings** (`/tmp/kyanbasu-council/m0-review.md`; verdict changes_requested; not fixed at the time of writing).
+Blocking:
+- **B1** Error results set `structuredContent` together with `isError`, and tools declare success-shaped `outputSchema`s
+  (`crates/kyanbasu-agent/src/tools.rs`). TypeScript MCP SDK clients (1.26–1.30, from source reading) validate
+  `structuredContent` against the schema first, so a `busy` or `stale_revision` error can surface as a schema error.
+  Proposed fix: return text-only error content, or a union output schema.
+- **B2** An agent that opens a gesture (`begin_gesture`, or `pointer_down` through `simulate_input`) and stalls can make
+  the user's Escape, undo and inspector edits return `busy` until its connection closes
+  (`crates/kyanbasu-core/src/session.rs` Busy gate, `tools.rs` `cancel`). Proposed fix: let UI/Input-origin cancel
+  pass the gate and make Escape cancel any open gesture.
+
+Non-blocking: a lost `PointerUp` leaves a stale drag (N1); inspector edits dispatch without `expected_rev` and can
+overwrite concurrent agent edits (N2); an agent selection change during an opacity scrub cancels the scrub (N3);
+pinch and Cmd+wheel open no gesture, so glyph buckets are re-rasterized every frame (N4, contrary to §2.2);
+the editor mutex is held across open/save I/O (N7); a multi-selection containing a locked node fails the whole
+`PointerDown` (N8); no-op dispatches such as unchanged hover still advance `seq`, so mouse movement can overflow the
+4096-entry log within about a minute (N10).
+
+Coverage gaps: no output-schema conformance test, no gesture preemption/recovery tests, the undo property test omits
+move/reparent, duplicate and gesture cancel, and nothing tests live format change or atlas trim.
