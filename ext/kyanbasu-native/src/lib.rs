@@ -1,6 +1,8 @@
 //! Native exports for the TSX shell.
+mod bridge;
 mod canvas;
 
+pub use bridge::Kyanbasu;
 use canvas::Canvas;
 use kyanbasu_core::{
     Command, DropShadow, GradientStop, NodeInit, NodeKind, Origin, Paint, Session,
@@ -24,18 +26,6 @@ fn session() -> &'static Arc<Session> {
             .expect("valid demo frame");
         session
     })
-}
-
-/// The editor's native interface.
-#[module]
-pub struct Kyanbasu;
-
-#[module]
-impl Kyanbasu {
-    /// Name of the document on the canvas.
-    pub fn document_name() -> String {
-        session().snapshot().meta.name.clone()
-    }
 }
 
 fn demo() -> Vec<Command> {
@@ -106,5 +96,5 @@ fn demo() -> Vec<Command> {
 fn demo_is_shared_across_mounts() {
     assert!(Arc::ptr_eq(session(), session()));
     assert_eq!(session().snapshot().display_list.len(), 4);
-    assert_eq!(Kyanbasu::document_name(), "Untitled");
+    assert_eq!(session().doc_meta().name, "Untitled");
 }

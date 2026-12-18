@@ -1,10 +1,189 @@
-import { open, test } from "nsh/test";
+import { expect, open, test, type App } from "nsh/test";
+import { Kyanbasu } from "kyanbasu-native";
+import type { Node } from "./src/store/editor";
 
-test("mounts the canvas with the session document name", async () => {
-  const app = await open("./App.tsx");
+function dispatch(...commands: object[]) {
+  const result = Kyanbasu.dispatch(commands) as { message?: string };
+  if (result.message) throw new Error(result.message);
+}
+
+const node = (id = "box") => Kyanbasu.node(id) as Node & { visible: boolean; locked: boolean };
+
+async function change(app: App, label: string, value: string) {
+  const field = "label:" + label;
+  await app.clear(field);
+  await app.type(field, value);
+  await app.submit(field);
+}
+
+test("shell tools, layers, inspector and history", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
   await app.waitFor("Untitled");
   const canvas = app.layout("id:canvas");
-  if (!canvas || canvas.hidden || canvas.width <= 0 || canvas.height <= 0) {
+  if (!canvas || canvas.hidden || canvas.width <= 0 || canvas.height <= 0)
     throw new Error("Canvas needs a visible drawing area");
+  for (const tool of ["Frame", "Rectangle", "Ellipse", "Text", "Hand", "Select"]) {
+    await app.press("label:" + tool);
+    await app.waitUntil(() => !!app.accessibility("label:" + tool)?.selected);
   }
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "art", node: { kind: "frame", name: "Artboard" } },
+    {
+      type: "create_node",
+      id: "box",
+      parent: "art",
+      node: { kind: "rectangle", name: "Box", x: 12, width: 80 },
+    },
+    { type: "create_node", id: "dot", parent: "art", node: { kind: "ellipse", name: "Dot", x: 30 } },
+  );
+  await app.waitFor("label:Expand Artboard");
+  await app.press("label:Expand Artboard");
+  await app.waitFor("Box");
+  await app.press("label:Box");
+  await app.waitFor("label:X");
+  expect(app.value("label:X")).toBe("12");
+  expect(app.value("label:W")).toBe("80");
+  await change(app, "X", "45");
+  expect(node().x).toBe(45);
+  await app.press("label:Undo");
+  expect(node().x).toBe(12);
+  await app.press("label:Redo");
+  expect(node().x).toBe(45);
+  await app.press("label:Hide Box");
+  expect(node().visible).toBe(false);
+  await app.keyboard.press("cmd+z");
+  expect(node().visible).toBe(true);
+  await app.keyboard.press("cmd+shift+z");
+  expect(node().visible).toBe(false);
+  await app.press("label:Show Box");
+  await app.press("label:Lock Box");
+  expect(node().locked).toBe(true);
+  await app.press("label:Unlock Box");
+  await app.press("label:Move up");
+  expect(app.texts().indexOf("Box") < app.texts().indexOf("Dot")).toBe(true);
+  await app.press("label:Move down");
+  await app.press("label:Toggle selection Dot");
+  await app.waitFor("2 selected");
+  expect(app.value("label:X")).toBe("");
+  await change(app, "X", "48");
+  expect(node().x).toBe(48);
+  expect(node("dot").x).toBe(48);
+  await app.press("label:Undo");
+  expect(node("dot").x).toBe(30);
+  await app.press("label:Box");
+  await change(app, "Name", "Tile");
+  await app.waitFor("label:Hide Tile");
+  await app.press("label:Collapse Artboard");
+  await app.waitUntil(() => !app.shows("label:Hide Tile"));
+  expect(app.dialogs()).toEqual([]);
+});
+
+test("paint, shadow, opacity gesture and text edits reach the session", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 960, colorScheme: "dark" });
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "box", node: { kind: "rectangle", name: "Card" } },
+    { type: "create_node", id: "heading", node: { kind: "text", name: "Heading", content: "Welcome" } },
+  );
+  await app.waitFor("Card");
+  await app.press("label:Card");
+  await change(app, "Radius", "16");
+  expect(node().corner_radius).toEqual([16, 16, 16, 16]);
+  await app.drag("label:Scrub opacity", { x: -60 });
+  expect(node().opacity).toBeLessThan(1);
+  expect(Kyanbasu.scrubbing()).toBe(false);
+  await app.press("label:Undo");
+  expect(node().opacity).toBe(1);
+  expect(node().corner_radius[0]).toBe(16);
+  await change(app, "Color", "#ff1100");
+  await app.press("label:Linear");
+  await change(app, "End", "33aa55ee");
+  expect(node().fills).toEqual([
+    {
+      type: "linear_gradient",
+      from: [0, 0],
+      to: [1, 1],
+      stops: [
+        { offset: 0, color: "#ff1100ff" },
+        { offset: 1, color: "#33aa55ee" },
+      ],
+    },
+  ]);
+  await app.press("label:Solid");
+  expect(node().fills[0]).toEqual({ type: "solid", color: "#ff1100ff" });
+  await app.press("label:Add fill");
+  expect(node().fills.length).toBe(2);
+  await app.press("label:None >> nth=1");
+  expect(node().fills).toEqual([{ type: "solid", color: "#ff1100ff" }]);
+  await app.press("label:Add stroke");
+  await change(app, "Stroke width", "4");
+  await change(app, "Stroke color", "#ffee00");
+  await app.press("label:Outside");
+  expect(node().stroke).toEqual({ align: "outside", width: 4, paint: { type: "solid", color: "#ffee00ff" } });
+  await app.press("label:Turn on");
+  await change(app, "Spread", "8");
+  await app.press("label:Turn off");
+  expect(node().shadow?.visible).toBe(false);
+  expect(node().shadow?.spread).toBe(8);
+  await app.press("label:Heading");
+  await change(app, "Weight", "700");
+  await change(app, "Size", "26");
+  await app.press("label:Right");
+  expect(node("heading").font_weight).toBe(700);
+  expect(node("heading").font_size).toBe(26);
+  expect(node("heading").align).toBe("right");
+  await app.clear("label:Content");
+  await app.type("label:Content", "キャンバス");
+  await app.keyboard.press("tab");
+  expect(node("heading").content).toBe("キャンバス");
+  expect(app.dialogs()).toEqual([]);
+});
+
+test("File menu shortcuts leave a cancelled document intact and New can discard", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "rectangle", name: "Unsaved" } });
+  await app.waitFor("Unsaved");
+  app.onDialog((d) => (d.buttons.includes("OK") ? "OK" : "Cancel"));
+  for (const shortcut of ["cmd+s", "cmd+shift+s", "cmd+o", "cmd+n"]) {
+    await app.keyboard.press(shortcut);
+    expect(node().name).toBe("Unsaved");
+  }
+  // nsh headless has no host file dialogs. All three commands reached
+  // their picker and reported its rejection without mutating the document.
+  expect(app.dialogs().length).toBe(4);
+  for (const dialog of app.dialogs().slice(0, 3)) {
+    expect(dialog.message).toContain("no file dialogs");
+  }
+  expect(app.dialogs()[3].title).toBe("Discard unsaved changes?");
+  app.onDialog(() => "Discard");
+  await app.keyboard.press("cmd+n");
+  await app.waitUntil(() => !app.shows("Unsaved"));
+  expect(node()).toBeNull();
+  expect(app.enabled("label:Undo")).toBe(false);
+});
+
+test("a recycled row selects and edits its current node", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1100, height: 600 });
+  dispatch({ type: "new_document" });
+  dispatch(
+    ...Array.from({ length: 120 }, (_, i) => ({
+      type: "create_node",
+      id: "r" + i,
+      node: { kind: "rectangle", name: "Item " + i, x: i },
+    })),
+  );
+  await app.waitFor("Item 119");
+  await app.scroll("id:layers", 4000);
+  await app.waitFor("Item 0");
+  await app.press("label:Item 0");
+  await app.waitFor("label:X");
+  expect(app.value("label:X")).toBe("0");
+  await app.press("label:Hide Item 0");
+  expect(node("r0").visible).toBe(false);
+  expect(node("r119").visible).toBe(true);
+  dispatch({ type: "update_node", id: "r0", patch: { x: 123 } });
+  await app.waitUntil(() => app.value("label:X") === "123");
+  expect(app.shows("label:Show Item 0")).toBe(true);
 });

@@ -11,3 +11,4 @@ nsh-core = "0.10.0"
 nsh-gpu = "0.10.0"
 kyanbasu-core = { path = "../../crates/kyanbasu-core" }
 kyanbasu-render = { path = "../../crates/kyanbasu-render" }
+serde_json = "1"

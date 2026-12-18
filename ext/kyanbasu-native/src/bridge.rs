@@ -1,0 +1,292 @@
+use super::session;
+use kyanbasu_core::{Command, DispatchError, ErrorKind, Origin, RenderSnapshot};
+use nsh_core::{
+    JsonValue,
+    file_dialog::{FileFilter, OpenDialog},
+    prelude::*,
+};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct Layer {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub depth: usize,
+    pub expanded: bool,
+    pub visible: bool,
+    pub locked: bool,
+    pub parent: Option<String>,
+    pub index: usize,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, JsObject)]
+pub struct History {
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, JsObject)]
+pub struct ToolCamera {
+    pub tool: String,
+    pub x: f64,
+    pub y: f64,
+    pub zoom: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, JsObject)]
+pub struct DocMeta {
+    pub name: String,
+    pub path: Option<String>,
+    pub dirty: bool,
+    pub generation: u64,
+}
+
+fn publish<T: Default + PartialEq + 'static>(next: T) {
+    let signal = global::<T>();
+    if signal.with_untracked(|old| old != &next) {
+        signal.set(next);
+    }
+}
+
+// Selection has its own signal. Geometry and paint edits must not allocate a
+// fresh tree (or even serialize rows) for each pointer move.
+fn tree_changed(old: &RenderSnapshot, new: &RenderSnapshot) -> bool {
+    if old.state.expanded != new.state.expanded {
+        return true;
+    }
+    let (a, b) = (&old.document, &new.document);
+    !Arc::ptr_eq(a, b)
+        && (a.roots != b.roots
+            || a.nodes.len() != b.nodes.len()
+            || b.nodes.iter().any(|(id, n)| {
+                a.nodes.get(id).is_none_or(|o| {
+                    !Arc::ptr_eq(o, n)
+                        && (o.name != n.name
+                            || o.visible != n.visible
+                            || o.locked != n.locked
+                            || o.kind.tag() != n.kind.tag()
+                            || o.kind.children() != n.kind.children())
+                })
+            }))
+}
+
+fn layers(s: &RenderSnapshot) -> Vec<Layer> {
+    // layer_rows traverses each sibling list in reverse paint order.
+    let mut remaining = vec![s.document.roots.len()];
+    s.layer_rows()
+        .into_iter()
+        .map(|r| {
+            let n = &s.document.nodes[&r.id];
+            let count = n.parent.as_ref().map_or(s.document.roots.len(), |p| {
+                s.document.nodes[p].kind.children().len()
+            });
+            remaining.truncate(r.depth + 1);
+            remaining[r.depth] -= 1;
+            let index = remaining[r.depth];
+            remaining.push(n.kind.children().len());
+            Layer {
+                id: r.id,
+                name: r.name,
+                kind: format!("{:?}", r.kind).to_lowercase(),
+                depth: r.depth,
+                expanded: r.expanded,
+                visible: r.visible,
+                locked: r.locked,
+                parent: n.parent.clone(),
+                index,
+                count,
+            }
+        })
+        .collect()
+}
+
+fn refresh(old: Option<&RenderSnapshot>, s: &RenderSnapshot) {
+    if old.is_none_or(|o| tree_changed(o, s)) {
+        publish(layers(s));
+    }
+    publish(s.state.selection.clone());
+    if old.is_none_or(|o| o.rev != s.rev || o.state.selection != s.state.selection) {
+        publish(
+            s.inspector()
+                .into_iter()
+                .map(|n| serde_json::json!(n))
+                .collect::<Vec<_>>(),
+        );
+    }
+    publish(History {
+        can_undo: s.history.can_undo,
+        can_redo: s.history.can_redo,
+    });
+    publish(ToolCamera {
+        tool: format!("{:?}", s.state.tool).to_lowercase(),
+        x: s.camera.x,
+        y: s.camera.y,
+        zoom: s.camera.zoom,
+    });
+    publish(DocMeta {
+        name: s.meta.name.clone(),
+        path: s
+            .meta
+            .path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        dirty: s.meta.dirty,
+        generation: s.meta.generation,
+    });
+}
+
+fn decode(commands: JsonValue) -> Result<Vec<Command>, DispatchError> {
+    let invalid = |index, message| DispatchError {
+        index,
+        kind: ErrorKind::Validation {
+            path: format!("commands[{index}]"),
+        },
+        message,
+    };
+    let JsonValue::Array(batch) = commands else {
+        return Err(invalid(0, "Expected an array of commands".into()));
+    };
+    batch
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| serde_json::from_value(value).map_err(|e| invalid(i, e.to_string())))
+        .collect()
+}
+
+/// The editor's native interface.
+#[module]
+pub struct Kyanbasu;
+
+#[module]
+impl Kyanbasu {
+    /// Apply one atomic command batch and return DispatchOk or DispatchError.
+    pub fn dispatch(commands: JsonValue) -> Result<JsonValue, String> {
+        match decode(commands).and_then(|batch| session().dispatch(Origin::Ui, batch, None)) {
+            Ok(ok) => serde_json::to_value(ok),
+            Err(err) => serde_json::to_value(err),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// Subscribe before reading the initial snapshot. Stop when this mount ends.
+    pub fn start(_cx: &mut ModuleCx) -> Stop {
+        let mut rx = session().subscribe();
+        let mut current = session().snapshot();
+        refresh(None, &current);
+        let task = spawn(async move {
+            while let Some(change) = rx.recv().await {
+                if change.seq <= current.seq {
+                    continue;
+                }
+                let next = session().snapshot();
+                refresh(Some(&current), &next);
+                current = next;
+            }
+        });
+        Stop::new(move || task.cancel())
+    }
+
+    /// Visible tree in front-to-back order.
+    pub fn layers(_cx: &mut ModuleCx) -> Signal<Vec<Layer>> {
+        global()
+    }
+    /// Selected node IDs.
+    pub fn selection(_cx: &mut ModuleCx) -> Signal<Vec<String>> {
+        global()
+    }
+    /// Selected nodes with their geometry and paint properties.
+    pub fn inspector(_cx: &mut ModuleCx) -> Signal<Vec<JsonValue>> {
+        global()
+    }
+    /// Available history operations.
+    pub fn history(_cx: &mut ModuleCx) -> Signal<History> {
+        global()
+    }
+    /// Active tool and camera in view points.
+    pub fn tool_camera(_cx: &mut ModuleCx) -> Signal<ToolCamera> {
+        global()
+    }
+    /// Current document and save status.
+    pub fn doc_meta(_cx: &mut ModuleCx) -> Signal<DocMeta> {
+        global()
+    }
+
+    /// Inspect a node at the latest committed session snapshot.
+    pub fn node(id: String) -> Result<JsonValue, String> {
+        serde_json::to_value(session().node(&id)).map_err(|e| e.to_string())
+    }
+
+    /// Synchronous because slider events can arrive before signal delivery.
+    pub fn scrubbing() -> bool {
+        session()
+            .snapshot()
+            .state
+            .gesture
+            .as_ref()
+            .is_some_and(|g| g.origin == Origin::Ui && g.label == "Opacity")
+    }
+
+    /// The JS picker returns bytes, whereas Session::open needs an absolute path.
+    pub async fn pick_open_path() -> Result<Option<String>, String> {
+        let paths =
+            pick_paths(OpenDialog::files().filter(FileFilter::new("Kyanbasu", ["kyan"]))).await?;
+        paths
+            .and_then(|p| p.into_iter().next())
+            .map(|p| {
+                p.into_os_string()
+                    .into_string()
+                    .map_err(|_| "Invalid UTF-8 path".into())
+            })
+            .transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyanbasu_core::{NodePatch, Session};
+    use serde_json::json;
+
+    #[test]
+    fn movement_preserves_tree_but_rename_invalidates_it() {
+        let session = Session::new();
+        session
+            .dispatch(Origin::Ui, super::super::demo(), None)
+            .unwrap();
+        let before = session.snapshot();
+        let patch = |patch| {
+            session
+                .dispatch(
+                    Origin::Ui,
+                    vec![Command::UpdateNode {
+                        id: "dusk".into(),
+                        patch,
+                    }],
+                    None,
+                )
+                .unwrap()
+        };
+        patch(NodePatch {
+            x: Some(99.),
+            ..Default::default()
+        });
+        let moved = session.snapshot();
+        assert!(!tree_changed(&before, &moved));
+        patch(NodePatch {
+            name: Some("Twilight".into()),
+            ..Default::default()
+        });
+        assert!(tree_changed(&moved, &session.snapshot()));
+    }
+
+    #[test]
+    fn invalid_batch_identifies_bad_command_before_dispatch() {
+        let result =
+            Kyanbasu::dispatch(json!([{"type":"set_tool","tool":"text"},{"type":"unknown"}]))
+                .unwrap();
+        assert_eq!(result["index"], 1);
+        assert_eq!(result["kind"]["validation"]["path"], "commands[1]");
+    }
+}

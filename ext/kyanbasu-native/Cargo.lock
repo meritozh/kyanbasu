@@ -1015,6 +1015,7 @@ dependencies = [
  "kyanbasu-render",
  "nsh-core",
  "nsh-gpu",
+ "serde_json",
 ]
 
 [[package]]
