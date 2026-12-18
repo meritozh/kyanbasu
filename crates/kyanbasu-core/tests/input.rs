@@ -210,6 +210,93 @@ fn hand_space_wheel_and_anchored_zoom() {
 }
 
 #[test]
+fn foreign_gesture_allows_editor_input_but_rejects_lowered_edits() {
+    let s = Session::new();
+    let id = draw(&s, "r", 0., 0., 100., 100.);
+    s.dispatch(
+        Origin::Agent {
+            client: "test".into(),
+        },
+        vec![Command::BeginGesture {
+            label: "Edit".into(),
+        }],
+        None,
+    )
+    .unwrap();
+    drag(&s, 50., 50.); // Native mouse move without a drag is hover.
+    assert_eq!(s.editor_state().hover, Some(id.clone()));
+    key(&s, "r", true, false);
+    assert_eq!(s.editor_state().tool, Tool::Rectangle);
+    key(&s, " ", true, false);
+    assert_eq!(s.editor_state().cursor, CursorKind::Grab);
+    key(&s, " ", false, false);
+    send(
+        &s,
+        Wheel {
+            x: 0.,
+            y: 0.,
+            dx: 5.,
+            dy: 0.,
+            mode: WheelMode::Points,
+            modifiers: Modifiers::default(),
+        },
+    );
+    assert_eq!(s.snapshot().camera.x, -5.);
+
+    let before = s.editor_state();
+    let err = s
+        .dispatch(
+            Origin::Input,
+            vec![
+                Command::Input {
+                    event: Hover { x: 200., y: 200. },
+                },
+                Command::Input {
+                    event: Key {
+                        key: "delete".into(),
+                        down: true,
+                        modifiers: Modifiers::default(),
+                    },
+                },
+            ],
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err.index, 1);
+    assert!(matches!(err.kind, ErrorKind::Busy { .. }));
+    assert_eq!(s.editor_state(), before);
+    assert!(s.node(&id).is_some());
+}
+
+#[test]
+fn foreign_input_cannot_drive_a_drag_preview() {
+    let s = Session::new();
+    key(&s, "r", true, false);
+    down(&s, 10., 10., false);
+    drag(&s, 50., 50.);
+    let preview = s.snapshot().overlay.creation_preview;
+    let send_foreign = |event| s.dispatch(Origin::Cli, vec![Command::Input { event }], None);
+    send_foreign(Hover { x: 0., y: 0. }).unwrap();
+    send_foreign(Pinch {
+        x: 0.,
+        y: 0.,
+        delta: 0.5,
+        phase: Phase::Update,
+    })
+    .unwrap();
+    assert!(s.snapshot().camera.zoom > 1.);
+    let err = send_foreign(PointerMove {
+        x: 300.,
+        y: 300.,
+        modifiers: Modifiers::default(),
+    })
+    .unwrap_err();
+    assert!(matches!(err.kind, ErrorKind::Busy { .. }));
+    assert_eq!(s.snapshot().overlay.creation_preview, preview);
+    send(&s, PointerCancel);
+}
+
+#[test]
 fn batched_agent_input_uses_the_draft_and_rolls_back_atomically() {
     let s = Session::new();
     let agent = Origin::Agent {

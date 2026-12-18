@@ -345,6 +345,7 @@ impl Session {
         while let Some((i, cmd)) = pending.pop_front() {
             if let Some(g) = &draft.state.gesture
                 && !cmd.editor_only()
+                && !matches!(&cmd, Command::Input { event } if draft.state.input.allows_foreign_input(event))
                 && (g.origin != origin
                     || cmd.standalone()
                     || matches!(cmd, Command::BeginGesture { .. }))
