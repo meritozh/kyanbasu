@@ -5,9 +5,13 @@ use kyanbasu_core::{
 };
 use kyanbasu_render::{Offscreen, Region};
 use rmcp::{
-    Json, ServerHandler,
-    handler::server::{tool::schema_for_output, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock},
+    Json, RoleServer, ServerHandler,
+    handler::server::{
+        tool::{ToolCallContext, schema_for_output},
+        wrapper::Parameters,
+    },
+    model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock},
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
 use schemars::JsonSchema;
@@ -168,20 +172,45 @@ impl Agent {
                 label,
             ) {
                 Ok(ok) => CallToolResult::structured(json!(ok)),
-                Err(err) => CallToolResult::structured_error(json!(err)),
+                Err(err) => tool_error(json!(err)),
             }
         })
         .await
-        .unwrap_or_else(failure)
+        .unwrap_or_else(|err| failure("internal", err))
     }
 }
 
-fn failure(error: impl std::fmt::Display) -> CallToolResult {
-    CallToolResult::structured_error(json!({"message": error.to_string()}))
+// Clients validate any structuredContent against the success schema, even on errors.
+fn tool_error(error: Value) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(
+        json!({"error": error}).to_string(),
+    )])
+}
+
+fn failure(kind: &str, message: impl std::fmt::Display) -> CallToolResult {
+    tool_error(json!({"kind": kind, "message": message.to_string()}))
 }
 
 #[tool_handler(name = "kyanbasu")]
-impl ServerHandler for Agent {}
+impl ServerHandler for Agent {
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, rmcp::ErrorData> {
+        let call = ToolCallContext::new(self, request, context);
+        let response = Self::tool_router().call(call).await?;
+        // rmcp 3.16 turns Parameters decoding failures into plain text before the handler runs.
+        if let CallToolResponse::Complete(result) = &response
+            && result.is_error == Some(true)
+            && let Some(text) = result.content.first().and_then(|block| block.as_text())
+            && text.text.starts_with("failed to deserialize parameters:")
+        {
+            return Ok(failure("invalid_arguments", &text.text).into());
+        }
+        Ok(response)
+    }
+}
 
 #[tool_router]
 impl Agent {
@@ -200,13 +229,12 @@ impl Agent {
     }
 
     /// Inspect a node by stable ID, including world bounds and text metrics.
-    #[tool]
-    fn get_node(&self, Parameters(p): Parameters<NodeRequest>) -> Result<Json<NodeInfo>, String> {
-        self.connection
-            .session
-            .node(&p.id)
-            .map(Json)
-            .ok_or_else(|| format!("Node not found: {}", p.id))
+    #[tool(output_schema = schema_for_output::<NodeInfo>())]
+    fn get_node(&self, Parameters(p): Parameters<NodeRequest>) -> CallToolResult {
+        match self.connection.session.node(&p.id) {
+            Some(node) => CallToolResult::structured(json!(node)),
+            None => failure("not_found", format!("Node not found: {}", p.id)),
+        }
     }
 
     /// Apply an atomic command batch. Use expected_rev to reject stale writes.
@@ -293,7 +321,7 @@ impl Agent {
                 tokio::time::timeout(Duration::from_secs(5), ready).await,
                 Ok(Some(()))
             ) {
-                return failure("timed out waiting for the first canvas layout");
+                return failure("export", "timed out waiting for the first canvas layout");
             }
         }
         let mut exporter = self.exporter.clone().lock_owned().await;
@@ -301,13 +329,13 @@ impl Agent {
         tokio::task::spawn_blocking(move || {
             let image = match exporter.render_png(&snapshot, p.region, p.scale, p.background) {
                 Ok(image) => image,
-                Err(err) => return failure(err),
+                Err(err) => return failure("export", err),
             };
             drop(exporter);
             if let Some(path) = p.path
                 && let Err(err) = std::fs::write(path, &image.bytes)
             {
-                return failure(err);
+                return failure("io", err);
             }
             let mut result = CallToolResult::structured(json!(ImageInfo {
                 width: image.width,
@@ -321,7 +349,7 @@ impl Agent {
             result
         })
         .await
-        .unwrap_or_else(failure)
+        .unwrap_or_else(|err| failure("internal", err))
     }
 
     /// Save the document to a .kyan file or its existing path.

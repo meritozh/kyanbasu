@@ -62,7 +62,8 @@ the CLI and the e2e test.
 
 ### CLI
 
-The same tools without an MCP client. Output is the tool result as JSON.
+On success, `--cli call` prints the MCP tool result as JSON. On tool failure, both CLI commands print
+the [error envelope](#errors) directly to stderr and exit with status 1.
 
 ```sh
 app=/Applications/Kyanbasu.app/Contents/MacOS/Kyanbasu
@@ -117,7 +118,7 @@ and `text_metrics` (null for non-text; `{width, height, lines:[{baseline, height
 
 ### `get_node { id }`
 
-One `NodeInfo`. Unknown id returns an error: `Node not found: <id>`.
+One `NodeInfo`. An unknown ID returns a `not_found` error.
 
 ### `dispatch { commands, expected_rev?, label? }`
 
@@ -302,14 +303,26 @@ Closing the connection also cancels its gesture.
 
 ## Errors
 
-A failed `dispatch`, `undo`, `redo`, `simulate_input`, `save` or `open` returns `isError: true` with structured content
-`DispatchError`:
+On success, `structuredContent` matches the tool's advertised `outputSchema`. On failure, the tool sets
+`isError: true`, omits `structuredContent` and returns one text block. Parse `content[0].text` as JSON
+and read its `error` field. This keeps clients that validate every structured payload from rejecting
+the error against the success schema.
+
+For example, deleting an unknown node in the second command returns this MCP result (metadata omitted).
 
 ```json
-{"index": 1, "kind": "not_found", "message": "unknown node missing"}
+{"isError":true,"content":[{"type":"text","text":"{\"error\":{\"index\":1,\"kind\":\"not_found\",\"message\":\"unknown node missing\"}}"}]}
 ```
 
-`index` is the position of the failing command in the batch. `kind` is one of:
+A blocked edit yields this decoded envelope. The CLI prints the same JSON directly.
+
+```json
+{"error":{"index":0,"kind":{"busy":{"gesture_label":"Inspector"}},"message":"gesture in progress"}}
+```
+
+For `dispatch`, `undo`, `redo`, `simulate_input`, `save` and `open`, a core rejection preserves the full
+`DispatchError`. The zero-based `index` identifies the failing command (or event), with 0 for a batch-level
+failure such as `stale_revision`. Match on `error.kind` and read `error.message` for details.
 
 | `kind` | Meaning |
 |---|---|
@@ -328,17 +341,17 @@ A failed `dispatch`, `undo`, `redo`, `simulate_input`, `save` or `open` returns 
 fail with `busy`. Nested gestures, history and file commands are also blocked while a gesture is open.
 Editor-only commands and reads remain available. Check `get_editor_state` before retrying a blocked edit.
 
-Other failures (`get_node` not found, export errors, a lost task) return an error with a plain text or
-`{"message": "..."}` body.
+Errors outside the command batch omit `index`. The same envelope carries `not_found` for a missing
+`get_node` ID, `invalid_arguments` for arguments the tool cannot decode, `export` for rendering or
+layout failures, `io` for PNG write failures and `internal` for a failed worker task.
+
+```json
+{"error":{"kind":"export","message":"invalid region or scale"}}
+```
 
 ## Known limitations
 
-These findings from the [M0 review](reviews/m0-review.md) remain open.
+The following [M0 review](reviews/m0-review.md) finding remains open.
 
-- **Error structure and strict MCP clients.** Error results carry `structuredContent` alongside `isError`, and the
-  tools declare an `outputSchema` for the success shape. A client that validates `structuredContent` before checking
-  `isError` (reviewed: TypeScript `@modelcontextprotocol/sdk` 1.26–1.30) can report a schema mismatch and drop the
-  `index` and `kind`. Not run against such a client. Claude Code's behaviour was not tested either; read
-  `get_editor_state` and `get_changes` if an error body looks empty.
 - **Inspector edits by the user are not revision-checked.** A user edit made at the same moment as an agent edit can
   overwrite the agent's value for the properties it touches.

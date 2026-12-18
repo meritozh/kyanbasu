@@ -6,6 +6,7 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     env, fs,
     io::Cursor,
     os::unix::{fs::MetadataExt, net::UnixListener},
@@ -53,19 +54,49 @@ fn agent_e2e() {
         });
 }
 
-async fn call(client: &Peer<RoleClient>, tool: &'static str, args: Value) -> CallToolResult {
-    client
+struct Client<'a> {
+    peer: &'a Peer<RoleClient>,
+    schemas: &'a HashMap<String, jsonschema::Validator>,
+}
+
+async fn call(client: &Client<'_>, tool: &'static str, args: Value) -> CallToolResult {
+    let result = client
+        .peer
         .call_tool(
             CallToolRequestParams::new(tool).with_arguments(serde_json::from_value(args).unwrap()),
         )
         .await
-        .unwrap()
+        .unwrap();
+    if result.is_error == Some(true) {
+        assert!(result.structured_content.is_none(), "{tool}: {result:?}");
+    } else {
+        let value = result
+            .structured_content
+            .as_ref()
+            .expect("missing success payload");
+        client.schemas[tool]
+            .validate(value)
+            .unwrap_or_else(|err| panic!("{tool}: {err}"));
+    }
+    result
 }
 
-async fn ok(client: &Peer<RoleClient>, tool: &'static str, args: Value) -> Value {
+async fn ok(client: &Client<'_>, tool: &'static str, args: Value) -> Value {
     let result = call(client, tool, args).await;
     assert_ne!(result.is_error, Some(true), "{tool}: {result:?}");
     result.structured_content.unwrap()
+}
+
+async fn error(client: &Client<'_>, tool: &'static str, args: Value) -> Value {
+    let result = call(client, tool, args).await;
+    assert_eq!(result.is_error, Some(true), "{tool}: {result:?}");
+    assert_eq!(result.content.len(), 1);
+    let text = &result.content[0].as_text().unwrap().text;
+    let envelope: Value = serde_json::from_str(text).unwrap();
+    let error = &envelope["error"];
+    assert!(error["message"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(!error["kind"].is_null());
+    error.clone()
 }
 
 fn card() -> Value {
@@ -88,10 +119,23 @@ fn card() -> Value {
 }
 
 async fn exercise(path: &Path, session: &Session) {
-    let client = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
-    let tools = client.list_all_tools().await.unwrap();
+    let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
+    let tools = service.list_all_tools().await.unwrap();
     assert_eq!(tools.len(), 13);
-    assert!(tools.iter().all(|t| t.output_schema.is_some()));
+    let schemas = tools
+        .iter()
+        .map(|tool| {
+            let schema = Value::Object(tool.output_schema.as_deref().unwrap().clone());
+            (
+                tool.name.to_string(),
+                jsonschema::validator_for(&schema).unwrap(),
+            )
+        })
+        .collect();
+    let client = Client {
+        peer: &service,
+        schemas: &schemas,
+    };
     let dispatch = tools.iter().find(|t| t.name == "dispatch").unwrap();
     assert!(
         serde_json::to_string(&dispatch.input_schema)
@@ -123,7 +167,7 @@ async fn exercise(path: &Path, session: &Session) {
     );
 
     let before = ok(&client, "get_document", json!({})).await;
-    let failed = call(
+    let failed = error(
         &client,
         "dispatch",
         json!({"commands":[
@@ -132,11 +176,11 @@ async fn exercise(path: &Path, session: &Session) {
         ]}),
     )
     .await;
-    assert_eq!(failed.is_error, Some(true));
-    assert_eq!(failed.structured_content.unwrap()["index"], 1);
+    assert_eq!(failed["index"], 1);
+    assert_eq!(failed["kind"], "not_found");
     assert_eq!(ok(&client, "get_document", json!({})).await, before);
-    let stale = call(&client, "dispatch", card()).await;
-    assert_eq!(stale.structured_content.unwrap()["kind"], "stale_revision");
+    let stale = error(&client, "dispatch", card()).await;
+    assert_eq!(stale["kind"], "stale_revision");
 
     session
         .dispatch(
@@ -147,17 +191,22 @@ async fn exercise(path: &Path, session: &Session) {
             None,
         )
         .unwrap();
-    let busy = call(
+    let busy = error(
         &client,
         "dispatch",
         json!({"commands":[{"type":"delete_nodes","ids":["dot"]}]}),
     )
     .await;
-    assert_eq!(busy.is_error, Some(true));
-    assert_eq!(
-        busy.structured_content.unwrap()["kind"]["busy"]["gesture_label"],
-        "Inspector"
-    );
+    assert_eq!(busy["kind"]["busy"]["gesture_label"], "Inspector");
+    let blocked = error(
+        &client,
+        "simulate_input",
+        json!({"events":[
+            {"type":"pointer_down","x":57,"y":61,"clicks":1}
+        ]}),
+    )
+    .await;
+    assert_eq!(blocked["kind"]["busy"]["gesture_label"], "Inspector");
     session
         .dispatch(Origin::Ui, vec![Command::CancelGesture], None)
         .unwrap();
@@ -190,6 +239,21 @@ async fn exercise(path: &Path, session: &Session) {
     for (i, entry) in entries.iter().enumerate() {
         assert_eq!(entry["seq"], i + 1);
     }
+    let missing = error(&client, "get_node", json!({"id":"missing"})).await;
+    assert_eq!(missing["kind"], "not_found");
+    for tool in ["hit_test", "get_changes"] {
+        assert_eq!(
+            error(&client, tool, json!({})).await["kind"],
+            "invalid_arguments"
+        );
+    }
+    let invalid = error(
+        &client,
+        "export_png",
+        json!({"region":{"type":"node","id":"card"},"scale":0}),
+    )
+    .await;
+    assert_eq!(invalid["kind"], "export");
     let png = path.with_extension("png");
     let export = call(
         &client,
@@ -236,6 +300,14 @@ async fn exercise(path: &Path, session: &Session) {
     );
 
     let file = path.with_extension("kyan");
+    assert_eq!(
+        error(&client, "save", json!({})).await["kind"]["validation"]["path"],
+        "path"
+    );
+    assert_eq!(
+        error(&client, "open", json!({"path":file})).await["kind"],
+        "io"
+    );
     ok(&client, "save", json!({"path":file})).await;
     ok(&client, "undo", json!({})).await;
     ok(&client, "open", json!({"path":file})).await;
@@ -247,7 +319,11 @@ async fn exercise(path: &Path, session: &Session) {
     let (output, stdout) = duplex(256);
     let socket = UnixStream::connect(path).await.unwrap();
     let pipe = tokio::spawn(kyanbasu_agent::bridge(input, output, socket));
-    let mut other = ().serve((stdout, stdin)).await.unwrap();
+    let mut bridged = ().serve((stdout, stdin)).await.unwrap();
+    let other = Client {
+        peer: &bridged,
+        schemas: &schemas,
+    };
     assert_eq!(
         ok(&other, "get_node", json!({"id":"dot"})).await["bounds"]["x"],
         82.
@@ -258,13 +334,28 @@ async fn exercise(path: &Path, session: &Session) {
         json!({"commands":[{"type":"begin_gesture","label":"Remote"}]}),
     )
     .await;
-    let busy = call(&client, "undo", json!({})).await;
-    assert_eq!(
-        busy.structured_content.unwrap()["kind"]["busy"]["gesture_label"],
-        "Remote"
-    );
-    other.close().await.unwrap();
-    drop(other);
+    let busy = error(&client, "undo", json!({})).await;
+    assert_eq!(busy["kind"]["busy"]["gesture_label"], "Remote");
+    session
+        .dispatch(Origin::Ui, vec![Command::CancelGesture], None)
+        .unwrap();
+    let cancelled = error(
+        &other,
+        "dispatch",
+        json!({"commands":[{"type":"commit_gesture"}]}),
+    )
+    .await;
+    assert_eq!(cancelled["kind"], "no_active_gesture");
+    assert_eq!(cancelled["index"], 0);
+
+    ok(
+        &other,
+        "dispatch",
+        json!({"commands":[{"type":"begin_gesture","label":"Disconnect"}]}),
+    )
+    .await;
+    bridged.close().await.unwrap();
+    drop(bridged);
     pipe.await.unwrap().unwrap();
     while session.editor_state().gesture.is_some() {
         tokio::time::sleep(Duration::from_millis(10)).await;

@@ -68,7 +68,7 @@ pub async fn bridge(
 
 type Error = Box<dyn std::error::Error>;
 
-async fn run(mode: &str, args: &[String]) -> Result<(), Error> {
+async fn run(mode: &str, args: &[String]) -> Result<i32, Error> {
     let request = match (mode, args) {
         ("--mcp", []) => None,
         ("--cli", [cmd, tool, params]) if cmd == "call" => Some(
@@ -97,7 +97,8 @@ async fn run(mode: &str, args: &[String]) -> Result<(), Error> {
         .map_err(|_| format!("timed out waiting for Kyanbasu at {}", path.display()))??;
     let Some(request) = request else {
         let (stdin, stdout) = rmcp::transport::stdio();
-        return Ok(bridge(stdin, stdout, socket).await?);
+        bridge(stdin, stdout, socket).await?;
+        return Ok(0);
     };
     let (read, write) = socket.into_split();
     // Even an incompressible 4096² RGBA export fits after base64 encoding.
@@ -105,14 +106,20 @@ async fn run(mode: &str, args: &[String]) -> Result<(), Error> {
     let client = ().serve(transport).await?;
     let result = client.call_tool(request).await?;
     if result.is_error == Some(true) {
-        return Err(serde_json::to_string(&result)?.into());
+        let text = result
+            .content
+            .first()
+            .and_then(|block| block.as_text())
+            .ok_or("missing tool error text")?;
+        eprintln!("{}", text.text);
+        return Ok(1);
     }
     if args[0] == "snapshot" {
         println!("{}", serde_json::to_string(&result.structured_content)?);
     } else {
         println!("{}", serde_json::to_string(&result)?);
     }
-    Ok(())
+    Ok(0)
 }
 
 /// Called before registering any native components or allocating a Session.
@@ -132,7 +139,7 @@ pub fn run_from_env() -> Option<i32> {
             result
         });
     match result {
-        Ok(()) => Some(0),
+        Ok(code) => Some(code),
         Err(err) => {
             eprintln!("Kyanbasu {mode}: {err}");
             Some(1)
