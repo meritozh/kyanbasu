@@ -7,11 +7,13 @@ use std::{
 };
 use thiserror::Error;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Region {
     Viewport,
     Node {
         id: NodeId,
+        #[serde(default)]
         padding: f64,
     },
     Rect {

@@ -12,8 +12,21 @@ use std::sync::{Arc, OnceLock};
 
 #[native_module("kyanbasu-native")]
 fn native(registry: &mut Registry) {
+    if let Some(code) = kyanbasu_agent::run_from_env() {
+        std::process::exit(code);
+    }
     registry.register::<Canvas>();
     registry.module::<Kyanbasu>();
+    // nsh 0.10 also invokes this entry in its declaration and headless test helpers.
+    if std::env::current_exe().is_ok_and(|exe| {
+        exe.ends_with("nsh-app-kyanbasu-native-describe")
+            || exe.ends_with("nsh-app-kyanbasu-native-test")
+    }) {
+        return;
+    }
+    if let Err(error) = kyanbasu_agent::start(session().clone()) {
+        eprintln!("Kyanbasu agent unavailable: {error}");
+    }
 }
 
 static SESSION: OnceLock<Arc<Session>> = OnceLock::new();

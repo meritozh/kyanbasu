@@ -36,7 +36,7 @@ pub struct Overlay {
     pub handles: Vec<(Handle, Point)>,
     pub creation_preview: Option<Rect>,
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct History {
     pub can_undo: bool,
     pub can_redo: bool,
@@ -45,7 +45,7 @@ pub struct History {
     pub undo_label: Option<String>,
     pub redo_label: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct DocMeta {
     pub id: String,
     pub name: String,
@@ -53,12 +53,12 @@ pub struct DocMeta {
     pub path: Option<PathBuf>,
     pub dirty: bool,
 }
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct GestureInfo {
     pub origin: Origin,
     pub label: String,
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct EditorState {
     pub selection: Vec<NodeId>,
     pub hover: Option<NodeId>,
@@ -87,7 +87,7 @@ pub struct LayerRow {
     pub locked: bool,
     pub selected: bool,
 }
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct NodeInfo {
     #[serde(flatten)]
     pub node: Arc<Node>,
@@ -110,7 +110,7 @@ pub enum Space {
     View,
     World,
 }
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Hit {
     pub id: NodeId,
     pub handle: Option<Handle>,

@@ -1,8 +1,9 @@
 //! Input is staged in the same transaction as the commands it produces.
 use crate::*;
+use schemars::JsonSchema;
 use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorKind {
     #[default]
@@ -15,7 +16,7 @@ pub enum CursorKind {
     Resize(Handle),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct InputState {
     pub modifiers: Modifiers,
     pub space: bool,
@@ -23,7 +24,7 @@ pub struct InputState {
     drag: Option<Drag>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 struct Drag {
     start: Point,
     last: Point,
@@ -31,7 +32,7 @@ struct Drag {
     action: Action,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 enum Action {
     Pan,
     Draw {
@@ -49,7 +50,7 @@ enum Action {
 }
 
 // Freeze world bounds and local origins, even if the selection changes mid-drag.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 struct Target {
     id: NodeId,
     rect: Rect,

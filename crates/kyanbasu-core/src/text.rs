@@ -4,6 +4,7 @@ use parley::{
     Alignment, FontContext, FontFamily, FontWeight, Layout, LayoutContext, LineHeight,
     PositionedLayoutItem, StyleProperty, fontique::Blob,
 };
+use schemars::JsonSchema;
 use serde::Serialize;
 use std::{collections::HashMap, sync::Arc};
 
@@ -41,13 +42,13 @@ impl FontRegistry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct TextMetrics {
     pub width: f32,
     pub height: f32,
     pub lines: Vec<LineMetrics>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct LineMetrics {
     pub baseline: f32,
     pub height: f32,

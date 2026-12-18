@@ -11,5 +11,7 @@ bytemuck = { version = "1", features = ["derive"] }
 png = "0.18"
 pollster = "0.4"
 thiserror = "2"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
 swash = "0.2.11"
 etagere = "0.3"

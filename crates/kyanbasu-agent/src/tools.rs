@@ -1,0 +1,340 @@
+use base64::prelude::*;
+use kyanbasu_core::{
+    Changes, Command, DispatchOk, DocMeta, EditorState, History, Hit, InputEvent, NodeFilter,
+    NodeInfo, Origin, Point, Session, Space,
+};
+use kyanbasu_render::{Offscreen, Region};
+use rmcp::{
+    Json, ServerHandler,
+    handler::server::{tool::schema_for_output, wrapper::Parameters},
+    model::{CallToolResult, ContentBlock},
+    tool, tool_handler, tool_router,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::sync::Mutex;
+
+#[derive(Deserialize, JsonSchema)]
+struct DocumentRequest {
+    depth: Option<usize>,
+}
+
+// document_tree returns JSON with nested children instead of the flat node store.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct DocumentTree {
+    id: String,
+    name: String,
+    version: u32,
+    rev: u64,
+    children: Vec<serde_json::Map<String, Value>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct NodeRequest {
+    id: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Nodes {
+    nodes: Vec<NodeInfo>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Batch {
+    commands: Vec<Command>,
+    expected_rev: Option<u64>,
+    label: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Editor {
+    rev: u64,
+    seq: u64,
+    #[serde(flatten)]
+    state: EditorState,
+    history: History,
+    meta: DocMeta,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Since {
+    since_seq: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct HitRequest {
+    x: f64,
+    y: f64,
+    space: Space,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct HitResult {
+    hit: Option<Hit>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Input {
+    events: Vec<InputEvent>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Export {
+    region: Region,
+    /// Pixels per point.
+    scale: f64,
+    /// RGBA bytes. Defaults to the workspace colour for viewport, transparent for crops.
+    background: Option<[u8; 4]>,
+    path: Option<PathBuf>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ImageInfo {
+    width: u32,
+    height: u32,
+    rev: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Save {
+    path: Option<PathBuf>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Open {
+    path: PathBuf,
+}
+
+struct Connection {
+    session: Arc<Session>,
+    origin: Origin,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        // A disconnected owner must not leave the editor permanently Busy.
+        if self
+            .session
+            .snapshot()
+            .state
+            .gesture
+            .as_ref()
+            .is_some_and(|g| g.origin == self.origin)
+        {
+            let _ = self
+                .session
+                .dispatch(self.origin.clone(), vec![Command::CancelGesture], None);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Agent {
+    connection: Arc<Connection>,
+    exporter: Arc<Mutex<Offscreen>>,
+}
+
+impl Agent {
+    pub(super) fn new(
+        session: Arc<Session>,
+        exporter: Arc<Mutex<Offscreen>>,
+        client: String,
+    ) -> Self {
+        Self {
+            connection: Arc::new(Connection {
+                session,
+                origin: Origin::Agent { client },
+            }),
+            exporter,
+        }
+    }
+
+    async fn apply(
+        &self,
+        commands: Vec<Command>,
+        rev: Option<u64>,
+        label: Option<String>,
+    ) -> CallToolResult {
+        let connection = self.connection.clone();
+        // Open/save and text layout may block. Keep the socket reactor free.
+        tokio::task::spawn_blocking(move || {
+            match connection.session.dispatch_labeled(
+                connection.origin.clone(),
+                commands,
+                rev,
+                label,
+            ) {
+                Ok(ok) => CallToolResult::structured(json!(ok)),
+                Err(err) => CallToolResult::structured_error(json!(err)),
+            }
+        })
+        .await
+        .unwrap_or_else(failure)
+    }
+}
+
+fn failure(error: impl std::fmt::Display) -> CallToolResult {
+    CallToolResult::structured_error(json!({"message": error.to_string()}))
+}
+
+#[tool_handler(name = "kyanbasu")]
+impl ServerHandler for Agent {}
+
+#[tool_router]
+impl Agent {
+    /// Read the document tree and current revision. Depth 1 returns root nodes.
+    #[tool(output_schema = schema_for_output::<DocumentTree>())]
+    fn get_document(&self, Parameters(p): Parameters<DocumentRequest>) -> CallToolResult {
+        CallToolResult::structured(self.connection.session.document_tree(p.depth))
+    }
+
+    /// Search in document order with world-space bounds and text metrics.
+    #[tool]
+    fn query_nodes(&self, Parameters(filter): Parameters<NodeFilter>) -> Json<Nodes> {
+        Json(Nodes {
+            nodes: self.connection.session.query_nodes(filter),
+        })
+    }
+
+    /// Inspect a node by stable ID, including world bounds and text metrics.
+    #[tool]
+    fn get_node(&self, Parameters(p): Parameters<NodeRequest>) -> Result<Json<NodeInfo>, String> {
+        self.connection
+            .session
+            .node(&p.id)
+            .map(Json)
+            .ok_or_else(|| format!("Node not found: {}", p.id))
+    }
+
+    /// Apply an atomic command batch. Use expected_rev to reject stale writes.
+    #[tool(output_schema = schema_for_output::<DispatchOk>())]
+    async fn dispatch(&self, Parameters(p): Parameters<Batch>) -> CallToolResult {
+        self.apply(p.commands, p.expected_rev, p.label).await
+    }
+
+    /// Undo the most recent document edit.
+    #[tool(output_schema = schema_for_output::<DispatchOk>())]
+    async fn undo(&self) -> CallToolResult {
+        self.apply(vec![Command::Undo], None, None).await
+    }
+
+    /// Redo the last undone edit.
+    #[tool(output_schema = schema_for_output::<DispatchOk>())]
+    async fn redo(&self) -> CallToolResult {
+        self.apply(vec![Command::Redo], None, None).await
+    }
+
+    /// Read selection, tool, camera, gesture, history and file state at one revision.
+    #[tool]
+    fn get_editor_state(&self) -> Json<Editor> {
+        let s = self.connection.session.snapshot();
+        Json(Editor {
+            rev: s.rev,
+            seq: s.seq,
+            state: s.state.clone(),
+            history: s.history.clone(),
+            meta: s.meta.clone(),
+        })
+    }
+
+    /// Read changes after since_seq. Refresh the document on resync_required.
+    #[tool]
+    fn get_changes(&self, Parameters(p): Parameters<Since>) -> Json<Changes> {
+        Json(self.connection.session.changes_since(p.since_seq))
+    }
+
+    /// Find the topmost editable node or resize handle at a view or world point.
+    #[tool]
+    fn hit_test(&self, Parameters(p): Parameters<HitRequest>) -> Json<HitResult> {
+        Json(HitResult {
+            hit: self
+                .connection
+                .session
+                .hit_test(Point { x: p.x, y: p.y }, p.space),
+        })
+    }
+
+    /// Send a sequence of editor input events in view points.
+    #[tool(output_schema = schema_for_output::<DispatchOk>())]
+    async fn simulate_input(&self, Parameters(p): Parameters<Input>) -> CallToolResult {
+        self.apply(
+            p.events
+                .into_iter()
+                .map(|event| Command::Input { event })
+                .collect(),
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Render a viewport, node subtree or world rectangle without editor overlays.
+    #[tool(output_schema = schema_for_output::<ImageInfo>())]
+    async fn export_png(&self, Parameters(p): Parameters<Export>) -> CallToolResult {
+        let session = &self.connection.session;
+        // The socket is available before AppKit publishes its first canvas layout.
+        // Subscribe before rechecking so a layout during startup cannot be missed.
+        let has_viewport = || {
+            let size = session.snapshot().viewport;
+            size.width > 0. && size.height > 0.
+        };
+        if matches!(p.region, Region::Viewport) && !has_viewport() {
+            let mut changes = session.subscribe();
+            let ready = async {
+                while !has_viewport() {
+                    changes.recv().await?;
+                }
+                Some(())
+            };
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(5), ready).await,
+                Ok(Some(()))
+            ) {
+                return failure("timed out waiting for the first canvas layout");
+            }
+        }
+        let mut exporter = self.exporter.clone().lock_owned().await;
+        let snapshot = session.snapshot();
+        tokio::task::spawn_blocking(move || {
+            let image = match exporter.render_png(&snapshot, p.region, p.scale, p.background) {
+                Ok(image) => image,
+                Err(err) => return failure(err),
+            };
+            drop(exporter);
+            if let Some(path) = p.path
+                && let Err(err) = std::fs::write(path, &image.bytes)
+            {
+                return failure(err);
+            }
+            let mut result = CallToolResult::structured(json!(ImageInfo {
+                width: image.width,
+                height: image.height,
+                rev: snapshot.rev,
+            }));
+            result.content.push(ContentBlock::image(
+                BASE64_STANDARD.encode(image.bytes),
+                "image/png",
+            ));
+            result
+        })
+        .await
+        .unwrap_or_else(failure)
+    }
+
+    /// Save the document to a .kyan file or its existing path.
+    #[tool(output_schema = schema_for_output::<DispatchOk>())]
+    async fn save(&self, Parameters(p): Parameters<Save>) -> CallToolResult {
+        self.apply(vec![Command::Save { path: p.path }], None, None)
+            .await
+    }
+
+    /// Open a .kyan file, replacing the current document.
+    #[tool(output_schema = schema_for_output::<DispatchOk>())]
+    async fn open(&self, Parameters(p): Parameters<Open>) -> CallToolResult {
+        self.apply(vec![Command::Open { path: p.path }], None, None)
+            .await
+    }
+}
