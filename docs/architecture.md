@@ -264,7 +264,7 @@ from `schemars`.
 
 | Group | Commands |
 |---|---|
-| Document | `create_node{id?, parent?, index?, node: NodeInit}`, `delete_nodes{ids}`, `update_node{id, patch: NodePatch}` (`patch` is all-optional fields), `move_nodes{ids, parent?, index?, preserve_world: bool}` (reparent and reorder), `duplicate_nodes{ids}`, `set_document_name{name}` |
+| Document | `create_node{id?, parent?, index?, node: NodeInit}`, `delete_nodes{ids}`, `update_node{id, patch: NodePatch}` (`patch` is all-optional fields), `edit_paint{id, edit: PaintEdit}`, `move_nodes{ids, parent?, index?, preserve_world: bool}` (reparent and reorder), `duplicate_nodes{ids}`, `set_document_name{name}` |
 | Editor (not undoable) | `set_selection{ids, mode: replace\|add\|toggle}`, `set_hover{id?}`, `set_tool{tool: select\|frame\|rectangle\|ellipse\|text\|hand}`, `set_camera{x, y, zoom}`, `zoom_to_fit{ids?}`, `set_viewport_size{width, height}`, `set_layer_expanded{ids, expanded}` |
 | Gesture | `begin_gesture{label}`, `commit_gesture`, `cancel_gesture`. Document commands dispatched by the gesture's own origin while it is open apply live and publish, but collapse into one undo entry on commit. Cancel restores the pre-gesture versions. |
 | Input | `input{event: InputEvent}` with `InputEvent = PointerDown{x, y, clicks, modifiers} \| PointerMove{x, y, modifiers} \| PointerUp{x, y} \| PointerCancel \| Hover{x, y} \| Wheel{x, y, dx, dy, mode, modifiers} \| Pinch{x, y, delta, phase} \| Key{key, down, modifiers}`, all in view points. The tool machine lowers input to gestures and document or editor commands. |
@@ -466,10 +466,19 @@ swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.0` in `ext/kyanbasu-native
   SDK 1.30.0 clients using the deployed `Kyanbasu --mcp` bridge recovered the Busy gesture label and
   validation field path. The CLI returned exit status 1 with JSON on stderr for validation and export failures.
 
+**Fixed in `4141fd0`**
+
+- **N2** The inspector sends one [`edit_paint`](agent-api.md#document-undoable) operation per selected node in
+  one batch. Rust applies it to the current draft inside `Session::dispatch`. A stale projection can no longer
+  supply the other fills, gradient stops, stroke or shadow fields. A missing edit target fails the batch and
+  the inspector displays the dispatch error. Fill indices refer to the order at dispatch time.
+- Field edits allow unrelated agent changes without rejecting the UI batch. They also avoid a new node
+  version counter and retry path. The existing `Node.rev` travels with saved nodes and undo snapshots.
+  Opacity scrubs still use scalar `update_node` commands inside a single gesture.
+
 **Open review findings**
 
-Non-blocking: inspector edits dispatch without `expected_rev` and can
-overwrite concurrent agent edits (N2); an agent selection change during an opacity scrub cancels the scrub (N3);
+Non-blocking: an agent selection change during an opacity scrub cancels the scrub (N3);
 pinch and Cmd+wheel open no gesture, so glyph buckets are re-rasterized every frame (N4, contrary to §2.2);
 the editor mutex is held across open/save I/O (N7); a multi-selection containing a locked node fails the whole
 `PointerDown` (N8).
