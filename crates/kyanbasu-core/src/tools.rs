@@ -60,12 +60,15 @@ struct Target {
 impl InputState {
     // Lowered commands are checked separately. Protect drag state that
     // lowering can change directly, including previews and pan gestures.
-    pub(crate) fn allows_foreign_input(&self, event: &InputEvent) -> bool {
+    pub(crate) fn allows_foreign_input(&self, origin: &Origin, event: &InputEvent) -> bool {
         self.drag.is_none()
             || matches!(
                 event,
                 InputEvent::Hover { .. } | InputEvent::Wheel { .. } | InputEvent::Pinch { .. }
             )
+            || (*origin == Origin::Input
+                && (matches!(event, InputEvent::PointerCancel)
+                    || matches!(event, InputEvent::Key { key, down: true, .. } if key.eq_ignore_ascii_case("escape"))))
     }
 
     pub(crate) fn preview(&self) -> Option<Rect> {
@@ -74,12 +77,21 @@ impl InputState {
             _ => None,
         }
     }
-    pub(crate) fn finish(&mut self) {
-        self.drag = None;
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
     }
 }
 
 impl EditorState {
+    pub(crate) fn finish_gesture(&mut self, cancel: bool) {
+        if let Some(drag) = self.input.drag.take()
+            && cancel
+            && matches!(drag.action, Action::Pan)
+        {
+            self.camera = drag.camera;
+        }
+    }
+
     pub(crate) fn cursor_kind(&self) -> CursorKind {
         use CursorKind::*;
         match self.input.drag.as_ref().map(|d| &d.action) {
@@ -106,7 +118,7 @@ impl EditorState {
             PointerDown {
                 x, y, modifiers, ..
             } => {
-                require(self.input.drag.is_none(), "pointer_down")?;
+                debug_assert!(!self.input.dragging());
                 self.input.modifiers = modifiers;
                 self.input.handle = None;
                 out.push(Command::SetHover { id: None });
@@ -131,7 +143,11 @@ impl EditorState {
             }
             PointerCancel => {
                 self.cancel(&mut out);
-                self.input = InputState::default();
+                // Keep the drag until CancelGesture restores a pan's camera.
+                self.input = InputState {
+                    drag: self.input.drag.take(),
+                    ..Default::default()
+                };
                 out.push(Command::SetHover { id: None });
             }
             Wheel {
@@ -195,11 +211,8 @@ impl EditorState {
         });
     }
 
-    fn cancel(&mut self, out: &mut Vec<Command>) {
-        if let Some(drag) = self.input.drag.take() {
-            if matches!(drag.action, Action::Pan) {
-                out.push(camera(drag.camera));
-            }
+    fn cancel(&self, out: &mut Vec<Command>) {
+        if self.gesture.is_some() {
             out.push(Command::CancelGesture);
         }
     }

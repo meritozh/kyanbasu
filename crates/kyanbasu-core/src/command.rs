@@ -221,6 +221,7 @@ pub enum ErrorKind {
     Validation { path: String },
     StaleRevision,
     Busy { gesture_label: String },
+    NoActiveGesture,
     Io,
     NotImplemented,
 }

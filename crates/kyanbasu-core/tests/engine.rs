@@ -471,8 +471,9 @@ fn publish_and_ring() {
     apply(&s, rect(None));
     assert_eq!(rx.try_recv().unwrap().seq, 1);
     drop(rx);
-    for _ in 0..4096 {
-        apply(&s, Command::SetTool { tool: Tool::Select });
+    for i in 0..4096 {
+        let tool = if i % 2 == 0 { Tool::Hand } else { Tool::Select };
+        apply(&s, Command::SetTool { tool });
     }
     assert!(s.changes_since(0).resync_required);
     assert_eq!(s.changes_since(1).changes.len(), 4096);
@@ -539,4 +540,81 @@ fn validation_and_ownership() {
         serde_json::from_value::<NodeInit>(json!({"kind":"rectangle","children":["orphan"]}))
             .is_err()
     );
+}
+
+#[test]
+fn no_op_batches_do_not_publish_or_wake() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let s = Session::new();
+    apply(&s, rect(Some("a")));
+    let original = s.snapshot();
+    let mut rx = s.subscribe();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = wakes.clone();
+    s.register_waker(
+        1,
+        Box::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }),
+    );
+    for i in 0..5000 {
+        let event = InputEvent::Hover {
+            x: 150. + (i % 2) as f64,
+            y: 5.,
+        };
+        let ok = s
+            .dispatch(Origin::Input, vec![Command::Input { event }], None)
+            .unwrap();
+        assert_eq!((ok.rev, ok.seq), (1, 1));
+    }
+    apply(&s, Command::SetTool { tool: Tool::Select });
+    s.dispatch(
+        Origin::Ui,
+        vec![begin(), edit("a", 3.), Command::CancelGesture],
+        None,
+    )
+    .unwrap();
+    assert!(Arc::ptr_eq(&original, &s.snapshot()));
+    assert!(!s.changes_since(1).resync_required);
+    assert!(s.changes_since(1).changes.is_empty());
+    assert!(rx.try_recv().is_err());
+    assert_eq!(wakes.load(Ordering::Relaxed), 0);
+
+    let ok = apply(&s, Command::SetTool { tool: Tool::Hand });
+    assert_eq!((ok.rev, ok.seq), (1, 2));
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Changed {
+            seq: 2,
+            kinds: vec![ChangeKind::Editor]
+        }
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    assert_eq!(s.changes_since(1).changes.len(), 1);
+}
+
+#[test]
+fn changing_hover_publishes_without_evicting_edits() {
+    let s = Session::new();
+    apply(&s, rect(Some("a")));
+    for i in 0..5000 {
+        let event = InputEvent::PointerMove {
+            x: if i % 2 == 0 { 50. } else { 150. },
+            y: 50.,
+            modifiers: Modifiers::default(),
+        };
+        s.dispatch(Origin::Input, vec![Command::Input { event }], None)
+            .unwrap();
+    }
+    let c = s.changes_since(0);
+    assert_eq!(c.seq, 5001);
+    assert!(!c.resync_required);
+    assert_eq!(c.changes.len(), 1);
+    assert_eq!(c.changes[0].changed_ids, ["a"]);
+    assert!(!s.changes_since(c.seq).resync_required);
+    assert!(s.changes_since(c.seq + 1).resync_required);
+    apply(&s, edit("a", 5.));
+    assert_eq!(s.changes_since(1).changes[0].seq, 5002);
 }

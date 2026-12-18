@@ -9,10 +9,12 @@ use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 const LOG_SIZE: usize = 4096;
+const AGENT_GESTURE_LEASE: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Change {
     pub seq: u64,
@@ -41,6 +43,14 @@ pub struct Changed {
     pub kinds: Vec<ChangeKind>,
 }
 
+fn no_active_gesture(index: usize) -> DispatchError {
+    DispatchError::new(
+        ErrorKind::NoActiveGesture,
+        "no active gesture for this origin",
+    )
+    .at(index)
+}
+
 type Waker = dyn Fn() + Send + Sync;
 pub struct Session {
     editor: Mutex<Editor>,
@@ -54,6 +64,8 @@ struct Editor {
     undo: Vec<Entry>,
     redo: Vec<Entry>,
     log: VecDeque<Change>,
+    evicted_through: u64,
+    agent_activity: Instant,
     subscribers: Vec<UnboundedSender<Changed>>,
 }
 impl Editor {
@@ -231,6 +243,8 @@ impl Session {
                 undo: vec![],
                 redo: vec![],
                 log: VecDeque::new(),
+                evicted_through: 0,
+                agent_activity: Instant::now(),
                 subscribers: vec![],
             }),
             published: ArcSwap::from_pointee(snapshot),
@@ -258,8 +272,9 @@ impl Session {
     }
     pub fn changes_since(&self, seq: u64) -> Changes {
         let e = self.editor.lock();
-        let latest = e.log.back().map_or(0, |c| c.seq);
-        let resync_required = seq > latest || e.log.front().is_some_and(|c| seq < c.seq - 1);
+        // Hover-only publications leave intentional gaps in the log.
+        let latest = self.published.load().seq;
+        let resync_required = seq > latest || seq < e.evicted_through;
         Changes {
             seq: latest,
             resync_required,
@@ -279,7 +294,7 @@ impl Session {
         }
     }
     /// Applies an atomic batch. The optional revision checks document edits only.
-    /// Every successful batch advances seq, including view-only changes.
+    /// Only observable changes advance seq, including view-only changes.
     pub fn dispatch(
         &self,
         origin: Origin,
@@ -298,6 +313,46 @@ impl Session {
         // Keep writers serialized through publication. Readers retain an immutable
         // snapshot even during open/save. Wakers may re-enter dispatch.
         let mut editor = self.editor.lock();
+        let seq = self.published.load().seq;
+        // Expiry is independent of the incoming batch, even if that batch fails
+        // validation. An explicit user cancel already performs the rollback.
+        if let Some(g) = &editor.current.state.gesture
+            && matches!(g.origin, Origin::Agent { .. })
+            && g.origin != origin
+            && editor.agent_activity.elapsed() >= AGENT_GESTURE_LEASE
+            && !(matches!(origin, Origin::Ui | Origin::Input)
+                && matches!(cmds.as_slice(), [Command::CancelGesture])
+                && expected_rev.is_none_or(|r| r == self.published.load().rev))
+        {
+            let owner = g.origin.clone();
+            self.apply_locked(
+                &mut editor,
+                owner,
+                vec![Command::CancelGesture],
+                None,
+                Some("Gesture expired".into()),
+            )?;
+        }
+        let result = self.apply_locked(&mut editor, origin, cmds, expected_rev, label);
+        let published = self.published.load().seq != seq;
+        drop(editor);
+        if published {
+            let wakes: Vec<_> = self.wakers.lock().values().cloned().collect();
+            for wake in wakes {
+                wake();
+            }
+        }
+        result
+    }
+
+    fn apply_locked(
+        &self,
+        editor: &mut Editor,
+        origin: Origin,
+        cmds: Vec<Command>,
+        expected_rev: Option<u64>,
+        label: Option<String>,
+    ) -> ResultOf<DispatchOk> {
         let previous = self.snapshot();
         if expected_rev.is_some_and(|r| r != previous.rev) {
             return Err(DispatchError::new(
@@ -339,24 +394,56 @@ impl Session {
         let mut reset = false;
         let mut history_op = None;
         let count = cmds.len();
+        let hover_only = cmds.iter().all(|cmd| match cmd {
+            Command::SetHover { .. }
+            | Command::Input {
+                event: InputEvent::Hover { .. },
+            } => true,
+            Command::Input {
+                event: InputEvent::PointerMove { .. },
+            } => !draft.state.input.dragging(),
+            _ => false,
+        });
         // Lower against the current draft (including earlier commands in this
         // batch), then apply through the same validation and history path.
         let mut pending: VecDeque<_> = cmds.into_iter().enumerate().collect();
-        while let Some((i, cmd)) = pending.pop_front() {
-            if let Some(g) = &draft.state.gesture
-                && !cmd.editor_only()
-                && !matches!(&cmd, Command::Input { event } if draft.state.input.allows_foreign_input(event))
-                && (g.origin != origin
-                    || cmd.standalone()
-                    || matches!(cmd, Command::BeginGesture { .. }))
-            {
-                return Err(DispatchError::new(
-                    ErrorKind::Busy {
-                        gesture_label: g.label.clone(),
-                    },
-                    "gesture in progress",
-                )
-                .at(i));
+        while let Some((i, mut cmd)) = pending.pop_front() {
+            if let Some(g) = &draft.state.gesture {
+                let owner = g.origin == origin;
+                let foreign_agent = !owner && matches!(origin, Origin::Agent { .. });
+                match &cmd {
+                    // Retry the press against the restored document and camera.
+                    Command::Input {
+                        event: InputEvent::PointerDown { .. },
+                    } if (owner && draft.state.input.dragging())
+                        || (origin == Origin::Input
+                            && matches!(g.origin, Origin::Agent { .. })) =>
+                    {
+                        pending.push_front((i, cmd));
+                        cmd = Command::CancelGesture;
+                    }
+                    // Late agent events must never drive a replacement drag.
+                    Command::Input {
+                        event: InputEvent::PointerMove { .. } | InputEvent::PointerUp { .. },
+                    } if foreign_agent && draft.state.input.dragging() => continue,
+                    Command::CommitGesture if foreign_agent => return Err(no_active_gesture(i)),
+                    Command::CancelGesture if matches!(origin, Origin::Ui | Origin::Input) => {}
+                    Command::Input { event }
+                        if draft.state.input.allows_foreign_input(&origin, event) => {}
+                    _ if cmd.editor_only() => {}
+                    _ if owner
+                        && !cmd.standalone()
+                        && !matches!(cmd, Command::BeginGesture { .. }) => {}
+                    _ => {
+                        return Err(DispatchError::new(
+                            ErrorKind::Busy {
+                                gesture_label: g.label.clone(),
+                            },
+                            "gesture in progress",
+                        )
+                        .at(i));
+                    }
+                }
             }
             match cmd {
                 Command::Input { event } => {
@@ -386,13 +473,16 @@ impl Session {
                     });
                 }
                 Command::CommitGesture | Command::CancelGesture => {
-                    let g = draft.state.gesture.take().ok_or_else(|| {
-                        DispatchError::invalid("gesture", "no active gesture").at(i)
-                    })?;
+                    let g = draft
+                        .state
+                        .gesture
+                        .take()
+                        .ok_or_else(|| no_active_gesture(i))?;
                     let start = draft.gesture_start.take().unwrap();
-                    draft.state.input.finish();
+                    let cancel = matches!(cmd, Command::CancelGesture);
+                    draft.state.finish_gesture(cancel);
                     let entry = Entry::between(&start, &draft.version, g.label, g.origin);
-                    if matches!(cmd, Command::CancelGesture) {
+                    if cancel {
                         if let Some(entry) = entry {
                             entry.restore(&mut draft.version, false);
                             rebuild = true;
@@ -458,21 +548,53 @@ impl Session {
                 ));
             }
         }
+        let ids = if rebuild {
+            changed(&previous.document, &draft.version.doc)
+        } else {
+            vec![]
+        };
+        // A batch can edit and cancel within one dispatch. Keep the old
+        // version if even the ID allocator and tombstones are unchanged.
+        if rebuild
+            && !reset
+            && history_op.is_none()
+            && entries.is_empty()
+            && ids.is_empty()
+            && draft.version.doc == previous.document
+        {
+            draft.version = editor.current.version.clone();
+            rebuild = false;
+        }
         let doc = &draft.version.doc;
         draft.meta.name.clone_from(&doc.name);
         draft.meta.dirty = draft.version.token != draft.saved;
         let rev = previous.rev + u64::from(rebuild);
         let seq = previous.seq + 1;
-        let ids = if rebuild {
-            changed(&previous.document, doc)
-        } else {
-            vec![]
-        };
-        let scene = self.scene(doc);
         draft.state.cursor = draft.state.cursor_kind();
+        if matches!(origin, Origin::Agent { .. })
+            && draft
+                .state
+                .gesture
+                .as_ref()
+                .is_some_and(|g| g.origin == origin)
+        {
+            editor.agent_activity = Instant::now();
+        }
+        if !rebuild
+            && entries.is_empty()
+            && draft.state == previous.state
+            && draft.meta == previous.meta
+        {
+            return Ok(DispatchOk {
+                seq: previous.seq,
+                rev: previous.rev,
+                created_ids: created,
+                changed_ids: ids,
+            });
+        }
         let history =
             editor.commit_history(reset, history_op, entries, draft.state.gesture.is_none());
-        let snapshot = scene.snapshot(
+        let snapshot = self.scene(doc).snapshot(
             rev,
             seq,
             doc.clone(),
@@ -494,24 +616,21 @@ impl Session {
             kinds.push(ChangeKind::Meta);
         }
         editor.current = draft;
-        if editor.log.len() == LOG_SIZE {
-            editor.log.pop_front();
+        if !hover_only {
+            if editor.log.len() == LOG_SIZE {
+                editor.evicted_through = editor.log.pop_front().unwrap().seq;
+            }
+            editor.log.push_back(Change {
+                seq,
+                rev,
+                origin,
+                label,
+                changed_ids: ids.clone(),
+            });
         }
-        editor.log.push_back(Change {
-            seq,
-            rev,
-            origin,
-            label,
-            changed_ids: ids.clone(),
-        });
         self.published.store(Arc::new(snapshot));
         let event = Changed { seq, kinds };
         editor.subscribers.retain(|s| s.send(event.clone()).is_ok());
-        drop(editor);
-        let wakes: Vec<_> = self.wakers.lock().values().cloned().collect();
-        for wake in wakes {
-            wake();
-        }
         Ok(DispatchOk {
             seq,
             rev,
