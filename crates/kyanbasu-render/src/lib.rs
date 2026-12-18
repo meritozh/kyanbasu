@@ -1,4 +1,5 @@
 //! Native GPU canvas and PNG export share the same frame path.
+mod atlas;
 mod offscreen;
 mod scene;
 mod stream;
@@ -27,7 +28,7 @@ enum Source {
 
 pub struct CanvasRenderer {
     source: Source,
-    _fonts: Arc<FontRegistry>,
+    fonts: Arc<FontRegistry>,
     scene: Option<SceneRenderer>,
     options: DrawOptions,
     failed: bool,
@@ -41,7 +42,7 @@ impl CanvasRenderer {
                 session,
                 key: NEXT_KEY.fetch_add(1, Ordering::Relaxed),
             },
-            _fonts: fonts,
+            fonts,
             scene: None,
             options: DrawOptions {
                 overlays: true,
@@ -64,7 +65,7 @@ impl CanvasRenderer {
         let scale = frame.scale();
         let scene = self
             .scene
-            .get_or_insert_with(|| SceneRenderer::new(&device, format));
+            .get_or_insert_with(|| SceneRenderer::with_fonts(&device, format, self.fonts.clone()));
         scene.draw(
             &device,
             &queue,
@@ -90,7 +91,11 @@ impl GpuRenderer for CanvasRenderer {
             }
             Source::Export(_) => offscreen_format(),
         };
-        self.scene = Some(SceneRenderer::new(cx.device(), format));
+        self.scene = Some(SceneRenderer::with_fonts(
+            cx.device(),
+            format,
+            self.fonts.clone(),
+        ));
     }
 
     fn animating(&self) -> bool {

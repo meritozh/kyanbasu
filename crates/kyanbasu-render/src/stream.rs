@@ -1,4 +1,5 @@
-//! World-space instance stream. Only consecutive equal scissors may be batched.
+//! World-space instance stream. Only consecutive matching scissors and atlas pages may be batched.
+use crate::atlas::GlyphFrame;
 use bytemuck::{Pod, Zeroable};
 use kyanbasu_core::{DisplayItem, NodeKind, Overlay, Paint, Rect, StrokeAlign};
 use std::ops::Range;
@@ -7,6 +8,7 @@ const SHAPE: u32 = 0;
 const SHADOW: u32 = 1;
 const OUTLINE: u32 = 2;
 const HANDLE: u32 = 3;
+const GLYPH: u32 = 4;
 
 // Keep these layouts in sync with scene.wgsl.
 #[repr(C)]
@@ -42,6 +44,7 @@ pub(super) struct Stop {
 }
 
 pub(super) struct Batch {
+    pub page: usize,
     pub clip: Option<Rect>,
     pub range: Range<u32>,
 }
@@ -52,6 +55,8 @@ pub(super) struct Stream {
     pub brushes: Vec<Brush>,
     pub stops: Vec<Stop>,
     pub batches: Vec<Batch>,
+    pub has_text: bool,
+    page: usize,
 }
 
 fn rect(r: Rect) -> [f32; 4] {
@@ -101,23 +106,41 @@ impl Stream {
         self.instances.push(instance);
         if let Some(batch) = self.batches.last_mut()
             && batch.clip == clip
+            && batch.page == self.page
         {
             batch.range.end += 1;
         } else {
             self.batches.push(Batch {
+                page: self.page,
                 clip,
                 range: start..start + 1,
             });
         }
     }
 
-    pub fn build(items: &[DisplayItem]) -> Self {
+    pub fn build(items: &[DisplayItem], glyphs: &mut GlyphFrame<'_>) -> Self {
         let mut stream = Self::default();
         for item in items {
             let node = &item.node;
-            if matches!(node.kind, NodeKind::Text { .. }) {
-                // Emit one glyph instance per item.text run glyph here via
-                // stream.push(glyph, item.clip), preserving exact painter order.
+            if let Some(text) = &item.text {
+                stream.has_text = true;
+                let origin = [item.rect.x as f32, item.rect.y as f32];
+                for run in &text.runs {
+                    glyphs.run(run, origin, |quad| {
+                        stream.page = quad.page;
+                        stream.push(
+                            Instance {
+                                kind: GLYPH,
+                                rect: quad.rect,
+                                radii: quad.texels,
+                                first: u32::from_le_bytes(run.color),
+                                opacity: run.opacity,
+                                ..Default::default()
+                            },
+                            item.clip,
+                        );
+                    });
+                }
                 continue;
             }
             let bounds = rect(item.rect);

@@ -1,6 +1,7 @@
+use crate::atlas::Atlas;
 use crate::stream::{self, Batch, Brush, Instance, Stop, Stream};
 use bytemuck::Pod;
-use kyanbasu_core::{Camera, DisplayItem, Rect, RenderSnapshot};
+use kyanbasu_core::{Camera, DisplayItem, FontRegistry, Rect, RenderSnapshot};
 use nsh_gpu::wgpu::*;
 use std::sync::{Arc, Weak};
 
@@ -119,8 +120,10 @@ fn scissor(
 }
 
 /// Cached resources for one device. Scene data is in world points, including
-/// overlay anchors. Only the uniform and scissors depend on the view.
+/// overlay anchors. Only text masks depend on pixel density.
 pub struct SceneRenderer {
+    pub(super) atlas: Atlas,
+    text_view: Option<(f32, bool)>,
     format: TextureFormat,
     pipeline: RenderPipeline,
     camera: Buffer,
@@ -135,8 +138,16 @@ pub struct SceneRenderer {
 }
 
 impl SceneRenderer {
+    /// For scenes without fonts. Use [Self::with_fonts] for text.
     pub fn new(device: &Device, format: TextureFormat) -> Self {
+        Self::with_fonts(device, format, Arc::default())
+    }
+
+    /// Use the registry that owns the snapshot's font keys for text scenes.
+    pub fn with_fonts(device: &Device, format: TextureFormat, fonts: Arc<FontRegistry>) -> Self {
         Self {
+            atlas: Atlas::new(device, fonts),
+            text_view: None,
             format,
             pipeline: pipeline(device, format),
             camera: buffer(device, 32, BufferUsages::UNIFORM),
@@ -164,26 +175,36 @@ impl SceneRenderer {
         snapshot: &RenderSnapshot,
         opts: DrawOptions,
     ) {
-        if format != self.format {
+        let format_changed = format != self.format;
+        if format_changed {
             self.pipeline = pipeline(device, format);
             self.format = format;
             self.bindings = None;
         }
         let c = snapshot.camera;
+        let density = c.zoom as f32 * scale;
         let uniform = [
             size_px.0 as f32,
             size_px.1 as f32,
             c.x as f32 * scale,
             c.y as f32 * scale,
-            c.zoom as f32 * scale,
+            density,
             scale,
             0.,
             0.,
         ];
         queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
 
-        // Also distinguish independent sessions and subtree exports at the same rev.
-        let changed = self.rev != Some(snapshot.rev)
+        // A zoom within an active gesture can reuse masks until commit or
+        // cancel. Pan and unrelated gestures leave the stream untouched.
+        let reuse = snapshot.state.gesture.is_some()
+            && self
+                .text_view
+                .is_some_and(|(old, reusing)| old != density || reusing);
+        let text_view = (density, reuse);
+        // Distinguish independent sessions and subtree exports at the same rev.
+        let changed = self.text_view.is_some_and(|old| old != text_view)
+            || self.rev != Some(snapshot.rev)
             || self.list.as_ptr() != Arc::as_ptr(&snapshot.display_list);
         let overlay = if opts.overlays {
             stream::overlays(&snapshot.overlay)
@@ -191,7 +212,10 @@ impl SceneRenderer {
             vec![]
         };
         if changed {
-            let stream = Stream::build(&snapshot.display_list);
+            let mut frame = self.atlas.frame(device, queue, density, reuse);
+            let stream = Stream::build(&snapshot.display_list, &mut frame);
+            self.text_view = stream.has_text.then_some(text_view);
+            self.atlas.trim();
             self.batches = stream.batches;
             // Reserve space after the scene for three outlines and eight handles.
             let capacity = stream.instances.len() + 11;
@@ -219,6 +243,7 @@ impl SceneRenderer {
             }
             self.overlay = overlay;
         }
+        self.atlas.bind(device, &self.pipeline, format_changed);
         let bindings = self.bindings.get_or_insert_with(|| {
             let buffers = [&self.camera, &self.instances, &self.brushes, &self.stops];
             let entries = std::array::from_fn::<_, 4, _>(|binding| BindGroupEntry {
@@ -236,10 +261,15 @@ impl SceneRenderer {
             let mut scene = pass(encoder, target, LoadOp::Clear(clear));
             scene.set_pipeline(&self.pipeline);
             scene.set_bind_group(0, &*bindings, &[]);
+            let mut page = None;
             for batch in &self.batches {
                 let (x, y, w, h) = scissor(batch.clip, c, scale, size_px);
                 if w == 0 || h == 0 {
                     continue;
+                }
+                if page != Some(batch.page) {
+                    scene.set_bind_group(1, self.atlas.binding(batch.page), &[]);
+                    page = Some(batch.page);
                 }
                 scene.set_scissor_rect(x, y, w, h);
                 scene.draw(0..6, batch.range.clone());
@@ -249,6 +279,7 @@ impl SceneRenderer {
             let mut ui = pass(encoder, target, LoadOp::Load);
             ui.set_pipeline(&self.pipeline);
             ui.set_bind_group(0, &*bindings, &[]);
+            ui.set_bind_group(1, self.atlas.binding(0), &[]);
             ui.draw(0..6, end..end + self.overlay.len() as u32);
         }
     }

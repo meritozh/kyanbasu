@@ -216,7 +216,7 @@ impl Gpu {
         .map_err(gpu_error)?;
         let mut canvas = CanvasRenderer {
             source: Source::Export(None),
-            _fonts: fonts,
+            fonts,
             scene: None,
             options: DrawOptions::default(),
             failed: false,

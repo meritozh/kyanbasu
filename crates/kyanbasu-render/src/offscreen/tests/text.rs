@@ -1,0 +1,322 @@
+use super::*;
+use crate::{SceneRenderer, atlas::Atlas};
+
+fn text(content: &str, x: f64, y: f64, font_size: f32) -> NodeInit {
+    NodeInit {
+        x,
+        y,
+        kind: NodeKind::Text {
+            content: content.into(),
+            font_family: "Inter".into(),
+            font_size,
+            font_weight: 400,
+            line_height: None,
+            letter_spacing: 0.,
+            align: TextAlign::Left,
+            sizing: TextSizing::AutoWidth,
+        },
+        fills: vec![solid("#ff4000ff")],
+        ..Default::default()
+    }
+}
+
+fn read(
+    gpu: &mut Gpu,
+    session: &Session,
+    scale: f32,
+    format: TextureFormat,
+    w: u32,
+    h: u32,
+) -> Vec<u8> {
+    let px = |n| (n as f32 * scale).round() as u32;
+    let mut raw = gpu
+        .read(
+            session.snapshot(),
+            (px(w), px(h)),
+            scale,
+            format,
+            DrawOptions {
+                background: Some([0; 4]),
+                overlays: false,
+            },
+        )
+        .unwrap();
+    if format == TextureFormat::Bgra8Unorm {
+        for p in raw.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+        }
+    }
+    raw
+}
+
+fn atlas(gpu: &Gpu) -> &Atlas {
+    &gpu.canvas.scene.as_ref().unwrap().atlas
+}
+
+fn cases() -> impl Iterator<Item = (TextureFormat, f32)> {
+    [TextureFormat::Rgba8Unorm, TextureFormat::Bgra8Unorm]
+        .into_iter()
+        .flat_map(|format| [1., 2., 1.6].into_iter().map(move |scale| (format, scale)))
+}
+
+#[test]
+fn ink_bounds_japanese_painter_order_and_frame_scissor() {
+    let session = Session::new();
+    let label = |y| text("Hamburg", 10., y, 32.);
+    let panel = |y| NodeInit {
+        x: 5.,
+        y,
+        width: 190.,
+        height: 50.,
+        fills: vec![solid("#0000ffff")],
+        ..Default::default()
+    };
+    session
+        .dispatch(
+            Origin::Ui,
+            vec![
+                create("latin", None, label(10.)),
+                create("jp", None, text("キャンバス", 10., 70., 32.)),
+                create("behind", None, label(130.)),
+                create("cover", None, panel(125.)),
+                create("base", None, panel(185.)),
+                create("above", None, label(190.)),
+                create(
+                    "clip",
+                    None,
+                    NodeInit {
+                        x: 40.,
+                        y: 250.,
+                        width: 60.,
+                        height: 50.,
+                        kind: NodeKind::Frame {
+                            children: vec![],
+                            clip_content: true,
+                        },
+                        opacity: 0.5,
+                        fills: vec![],
+                        ..Default::default()
+                    },
+                ),
+                create("child", Some("clip"), text("Hamburg", -30., 0., 32.)),
+            ],
+            None,
+        )
+        .unwrap();
+    let snapshot = session.snapshot();
+    let runs = |i: usize| &snapshot.display_list[i].text.as_ref().unwrap().runs;
+    let font = session.fonts().get(runs(0)[0].font).unwrap();
+    assert_eq!(
+        font.as_ref().as_ref(),
+        include_bytes!("../../../../../assets/fonts/Inter-Regular.ttf")
+    );
+    assert!(
+        runs(1)
+            .iter()
+            .flat_map(|r| r.glyphs.iter())
+            .all(|g| g.id != 0)
+    );
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let gpu = export.gpu().unwrap();
+    for (format, scale) in cases() {
+        eprintln!("Text pixels {format:?} at {scale}x");
+        let raw = read(gpu, &session, scale, format, 200, 300);
+        let px = |p: f32| (p * scale).round() as usize;
+        let pixel = |x, y| -> [u8; 4] {
+            let offset: usize = (y * px(200.) + x) * 4;
+            raw[offset..offset + 4].try_into().unwrap()
+        };
+        for (row, id) in [(0, "latin"), (1, "jp")] {
+            let bounds = snapshot.node(id).unwrap().bounds;
+            let mut ink = 0;
+            for y in row * px(60.)..(row + 1) * px(60.) {
+                for x in 0..px(200.) {
+                    if pixel(x, y)[3] > 0 {
+                        assert!(
+                            bounds.contains(Point {
+                                x: (x as f64 + 0.5) / scale as f64,
+                                y: (y as f64 + 0.5) / scale as f64,
+                            }),
+                            "{id} ink ({x},{y}) outside {bounds:?}"
+                        );
+                        ink += 1;
+                    }
+                }
+            }
+            assert!(ink > 300, "{id} had only {ink} ink pixels");
+        }
+        let mut clipped_ink = 0;
+        let mut masked = 0;
+        for y in 0..px(60.) {
+            for x in 0..px(200.) {
+                let reference = pixel(x, y);
+                let clipped = pixel(x, y + px(240.));
+                if (px(40.)..px(100.)).contains(&x) {
+                    if reference[3] == 255 {
+                        // Half coverage may round either way after filtering.
+                        assert!((127..=128).contains(&clipped[3]));
+                        assert_eq!(clipped, [clipped[3], 32, 0, clipped[3]]);
+                        clipped_ink += 1;
+                    }
+                } else {
+                    assert_eq!(clipped, [0; 4]);
+                    masked += usize::from(reference[3] == 255);
+                }
+                if reference[3] == 255 {
+                    assert_eq!(pixel(x, y + px(120.)), [0, 0, 255, 255]);
+                    assert_eq!(pixel(x, y + px(180.)), [255, 64, 0, 255]);
+                }
+            }
+        }
+        assert!(clipped_ink > 50 && masked > 50);
+    }
+    let image = export
+        .render_png(
+            &snapshot,
+            Region::Node {
+                id: "behind".into(),
+                padding: 0.,
+            },
+            2.,
+            None,
+        )
+        .unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(image.bytes))
+        .read_info()
+        .unwrap();
+    let mut data = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut data).unwrap();
+    assert!(data.as_chunks::<4>().0.contains(&[255, 64, 0, 255]));
+}
+
+#[test]
+fn atlas_pressure_preserves_all_glyphs() {
+    let session = Session::new();
+    session
+        .dispatch(
+            Origin::Ui,
+            vec![
+                create("first", None, text("ABCDEFGHIJKLM", 5., 0., 40.)),
+                create("second", None, text("NOPQRSTUVWXYZ", 5., 55., 40.)),
+                create("again", None, text("ABCDEFGHIJKLM", 5., 110., 40.)),
+            ],
+            None,
+        )
+        .unwrap();
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let gpu = export.gpu().unwrap();
+    for (format, scale) in cases() {
+        let reference = read(gpu, &session, scale, format, 420, 165);
+        assert!(reference.contains(&255));
+        let scene = gpu.canvas.scene.as_mut().unwrap();
+        *scene = SceneRenderer::with_fonts(&gpu.device, format, session.fonts());
+        scene.atlas = Atlas::with_side(&gpu.device, session.fonts(), 128);
+        // Prime the cache with a different size, then force both stale
+        // eviction and growth while earlier quads are still in the stream.
+        read(gpu, &session, 0.75, format, 420, 165);
+        let actual = read(gpu, &session, scale, format, 420, 165);
+        assert!(atlas(gpu).evictions > 0);
+        assert!(atlas(gpu).page_count() > 1);
+        assert!(
+            actual == reference,
+            "atlas changed {format:?} pixels at {scale}x"
+        );
+        gpu.canvas.scene = Some(SceneRenderer::with_fonts(
+            &gpu.device,
+            format,
+            session.fonts(),
+        ));
+    }
+}
+
+#[test]
+fn zoom_reuses_nearest_bucket_until_gesture_ends() {
+    let session = Session::new();
+    let dispatch = |commands| session.dispatch(Origin::Input, commands, None).unwrap();
+    dispatch(vec![create("label", None, text("H", 0., 0., 20.))]);
+    let bounds = session.node("label").unwrap().bounds;
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let gpu = export.gpu().unwrap();
+    let camera = |zoom| Command::SetCamera { x: 0., y: 0., zoom };
+    for (format, scale) in cases() {
+        let mut check = |commands, zoom: f32| {
+            dispatch(commands);
+            let raw = read(gpu, &session, scale, format, 300, 360);
+            assert_eq!(session.node("label").unwrap().bounds, bounds);
+            let ppem = (20. * zoom * scale).round().min(256.) as u16;
+            assert_eq!(atlas(gpu).buckets(), [ppem].into());
+            raw.as_chunks::<4>().0.iter().filter(|p| p[3] > 128).count()
+        };
+        let initial = check(vec![camera(1.)], 1.);
+        assert!(initial > 10);
+        check(vec![camera(2.)], 2.);
+        check(vec![camera(1.)], 1.);
+        let stretched = check(
+            vec![
+                Command::BeginGesture {
+                    label: "Pinch".into(),
+                },
+                camera(1.8),
+            ],
+            2.,
+        );
+        assert!(stretched > 2 * initial);
+        let settled = check(vec![Command::CommitGesture], 1.8);
+        assert!(settled > 2 * initial);
+        assert!(check(vec![camera(16.)], 16.) > 100 * initial);
+        gpu.canvas.scene = Some(SceneRenderer::with_fonts(
+            &gpu.device,
+            format,
+            session.fonts(),
+        ));
+    }
+}
+
+#[test]
+fn horizontal_bins_move_ink_by_quarter_pixels() {
+    let session = Session::new();
+    let commands = (0..4)
+        .map(|bin| {
+            create(
+                &format!("bin{bin}"),
+                None,
+                text("H", 5. + bin as f64 / 4., 50. * bin as f64, 32.),
+            )
+        })
+        .collect();
+    session.dispatch(Origin::Ui, commands, None).unwrap();
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let raw = read(
+        export.gpu().unwrap(),
+        &session,
+        1.,
+        offscreen_format(),
+        40,
+        200,
+    );
+    let centers: Vec<_> = raw
+        .as_chunks::<{ 50 * 40 * 4 }>()
+        .0
+        .iter()
+        .map(|row| {
+            let mut mass = 0.;
+            let mut moment = 0.;
+            for (i, p) in row.as_chunks::<4>().0.iter().enumerate() {
+                mass += p[3] as f32;
+                moment += (i % 40) as f32 * p[3] as f32;
+            }
+            moment / mass
+        })
+        .collect();
+    for pair in centers.windows(2) {
+        assert!((pair[1] - pair[0] - 0.25).abs() < 0.03, "{centers:?}");
+    }
+}

@@ -441,3 +441,5 @@ fn overlay_tracks_camera_and_editor_without_document_edits() {
     assert_eq!(clean(350, 270), [0; 4]);
     assert_ne!(clean(270, 30), blue);
 }
+
+mod text;

@@ -31,6 +31,10 @@ struct Stop { offset: f32, color: u32 }
 @group(0) @binding(2) var<storage, read> brushes: array<Brush>;
 @group(0) @binding(3) var<storage, read> stops: array<Stop>;
 
+@group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(1) @binding(1) var atlasSampler: sampler;
+
+const GLYPH = 4u;
 const SHADOW = 1u;
 const OUTLINE = 2u;
 const HANDLE = 3u;
@@ -46,6 +50,11 @@ struct Vertex {
     let i = instances[index];
     var origin = i.rect.xy * camera.zoom + camera.translation;
     var size = i.rect.zw * camera.zoom;
+    // At native mask size, align texel centres with pixels. Horizontal
+    // subpixel positioning is already baked into the sampled outline.
+    if i.kind == GLYPH && abs(size.x - i.radii.z) < 0.001 {
+        origin = round(origin);
+    }
     if i.kind == OUTLINE {
         size = round(origin + size) - round(origin);
         origin = round(origin);
@@ -56,7 +65,7 @@ struct Vertex {
         size = vec2f(radius * 2.0);
     }
     let corners = array(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));
-    let margin = 1.0 + (i.outer + 4.0*i.sigma) * camera.zoom;
+    let margin = select(1.0 + (i.outer + 4.0*i.sigma) * camera.zoom, 0.0, i.kind == GLYPH);
     let local = corners[vertex] * (0.5 * size + margin);
     let pixel = origin + 0.5 * size + local;
     let clip = (pixel / camera.size * 2.0 - 1.0) * vec2f(1,-1);
@@ -153,6 +162,12 @@ fn paint(index: u32, p: vec2f, size: vec2f) -> vec4f {
     let i = instances[v.index];
     let h = v.halfSize;
     let p = v.local;
+    if i.kind == GLYPH {
+        // Glyphs reuse radii for the atlas rectangle and first for RGBA.
+        let texel = i.radii.xy + (p+h)/(2.0*h) * i.radii.zw;
+        let mask = textureSampleLevel(atlas, atlasSampler, texel/vec2f(textureDimensions(atlas)), 0.0).r;
+        return premul(i.first)*(mask*i.opacity);
+    }
     let r = i.radii*camera.zoom;
     var d = roundedBox(p,h,r);
     if i.ellipse != 0u { d = ellipse(p,h); }
