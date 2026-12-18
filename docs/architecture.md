@@ -1,0 +1,401 @@
+# Kyanbasu (キャンバス) — Architecture decision record, M0
+
+Status: accepted for M0. Sources: three council proposals (`docs/research/explore-opus.md`, `explore-astra.md`,
+`explore-carbon.md`). Each claim below that rests on nsh internals is cited in those files against the installed
+0.10.0 crates at `~/.cargo/registry/src/mirrors.ustc.edu.cn-38d0e5eb5da2abae/` (abbreviated `REG`). nsh agent docs:
+`~/Develop/stranger/.agents/skills/nsh/` (SKILL.md, references/mixed.md, tsx.md, rust.md, tooling.md, rust-testing.md).
+
+## 0. Goal, non-goals, invariants
+
+**M0 goal (acceptance story).** A user or an agent builds a frame containing a rounded rectangle, an ellipse and a
+text node. Either side inspects and edits the same stable nodes. The user can select, move, resize, reorder, pan and
+zoom, undo/redo, save and reopen. An agent can export the canvas or one subtree to PNG. Styling: solid fills and
+2+-stop linear gradients, one stroke (inside/center/outside), corner radius, opacity, one drop shadow. Shell: toolbar,
+layers panel, inspector. Every edit done through the UI is visible to the agent, and the reverse.
+
+**Non-goals for M0** (each is a later milestone; the schema `version` gate makes them additive):
+rotation (all geometry is axis-aligned), pen/path tool and boolean ops, inline on-canvas text editing (text content is
+edited in the inspector; the native-input overlay over the gpuView is M1), marquee selection, multi-page, components,
+auto-layout, images, layer blur, drop shadows on text, the multi-pass mask+blur effect graph, colour emoji, MCP
+resource notifications, Streamable HTTP transport, multi-window, collaboration/CRDT, App Sandbox.
+
+**Invariants (non-negotiable).**
+1. `kyanbasu-core::Session::dispatch` is the **only** mutation path for document and editor state. TSX, canvas input,
+   keyboard shortcuts, menus, MCP and CLI all call it. TSX holds no document or editor state of its own beyond
+   transient text in an input field before commit.
+2. Every value shown anywhere in the UI (tool, selection, hover, camera, viewport size, layer expansion, undo
+   availability, doc path/dirty, active gesture) is readable through a query and changeable through a `Command`.
+3. The renderer only reads immutable snapshots. It never mutates and never holds a lock across `render`.
+4. Never bump or downgrade nsh, wgpu, Rust toolchain or apple-ship. `nsh.json` pins `"nsh": ">=0.10, <0.11"`;
+   Rust deps use `nsh-core = "0.10.0"` / `nsh-gpu = "0.10.0"` (caret). If a crate does not resolve to the single
+   `wgpu 30.x` that nsh-gpu uses, stop and report instead of upgrading anything.
+
+## 1. Where the council agreed (adopted as-is)
+
+| Topic | Agreed decision |
+|---|---|
+| State → renderer | No document data through gpuView JSON props. Publish an immutable `Arc<RenderSnapshot>` into an `ArcSwap`, call every registered `GpuWaker::wake()` after the publish, outside locks. `render()` does one `load_full()` and holds that Arc for the whole frame. `animating()` returns false when idle. Waker is re-registered on every `prepare` (a fresh one per mount). |
+| Pixels | Camera lives in **points**. `pixel = point × frame.scale()`; never the window's backing scale (the 4096-px `MAX_SIDE` cap can lower `frame.scale()`). Output premultiplied sRGB, blend `One, OneMinusSrcAlpha`, clear the target, rebuild pipelines when `frame.format()` changes (Bgra8Unorm on the macOS IOSurface, Rgba8Unorm in readback/offscreen). |
+| Shapes | Own analytic renderer: instanced quads with SDF coverage for rect / rounded rect (4 radii) / ellipse, fwidth AA, stroke as inner/outer coverage difference, linear gradients evaluated per fragment, rectangular frame clip via scissor. |
+| Hit-testing & tools | Pure Rust in core, CPU, against document geometry: handles first (screen-space radius ÷ zoom), then reverse paint order honouring clip, visibility and lock. Tool state machine in core, driven by a serializable `InputEvent`, so tests and agents can drive it. |
+| Offscreen | PNG export and tests render on a **private, lazily created wgpu device** (pollster), not through the live view (hidden views do not render). Same renderer code as the live view, driven through the public `GpuContext::new` + `GpuFrame::new(GpuFrameParts::new(..))`. Readback rows padded to 256 B, un-premultiply, encode with `png`. |
+| Agent transport | In-app MCP server (rmcp) on a user-only **Unix socket**; stdio MCP clients reach it through a stdio↔socket bridge. Change observation by polling a monotonic change log. `export_png` returns MCP image content. |
+| Undo | One undo entry per atomic batch; a drag/resize/scrub is one gesture → one entry; camera, selection, hover, tool are not in history. Batches are atomic: any failing command leaves the document unchanged and the error names the command index. |
+| TSX bridge | Rust owns everything; TSX reads granular read-only signal projections (layer rows, selection, inspector, history, tool/camera, doc meta) and writes only through `Kyanbasu.dispatch`. Engine-thread drain task (`spawn`) feeds signals from a tokio unbounded channel (biblio precedent `~/Develop/biblio/crates/biblio-ui/src/runtime.rs:143-158`), compare-before-set. Layers panel uses the virtualized `List` keyed by node id. |
+| Panic safety | `renderer.render` is called without `catch_unwind` in nsh (one panic kills every GPU view of the surface). Wrap the body of `CanvasRenderer::render` in `catch_unwind` and draw an error colour. Never set `panic = "abort"` in the app's profiles. |
+| Distribution | `apple-ship dev` / `apple-ship deploy --platform macos` / `apple-ship ship --platform macos --channel developer-id`, manifest `apple-ship.toml` like `~/Develop/omnia/apple-ship.toml`. Unsandboxed Developer-ID build (no socket entitlement needed). |
+
+## 2. Disagreements settled
+
+### 2.1 Who owns state, and how agent writes are serialized
+- Opus: `Send` `Session { Mutex<Editor>, ArcSwap<RenderSnapshot>, wakers, subscribers }`, called directly from any thread.
+- Astra: a dedicated actor thread with a bounded queue.
+- Carbon: forward every agent request to an `nsh_core::spawn` loop on the engine thread.
+
+**Decision: Opus's `Session` with a short `Mutex<Editor>`.** The mandated agent E2E test runs under plain `cargo test`
+with no nsh engine thread, which rules out Carbon's engine-thread owner. TSX `dispatch` is a synchronous nsh call, and
+a direct mutex keeps it synchronous with no reply plumbing, which Astra's actor would need. The mutex gives the same
+total order an actor would. Critical sections are short: apply the commands, build the snapshot, publish. Reads by
+agents and the renderer use the published snapshot and do not take the lock.
+
+**Mid-gesture writes.** When a gesture is active (drag, resize, inspector scrub), a dispatch from another origin that
+contains document commands fails with typed `Busy { gesture_label }` and changes nothing. Agents retry. Editor-only
+commands and reads are always allowed. This is deterministic and testable. Queueing (Opus) is deferred.
+
+### 2.2 Text on wgpu 30
+- Opus: own R8 glyph atlas (swash + etagere) inside the same instance stream.
+- Astra: glyphon 0.12, with one pooled `TextRenderer` per contiguous text run.
+- Carbon: vello 0.12 + parley, glyphs drawn as vector outlines.
+
+**Decision (revised 2026-12-19, user's choice): text layout uses parley 0.14 in core; glyphs are drawn from our own
+atlas (swash 0.2.11 + etagere 0.3) in render. glyphon and cosmic-text are not used.**
+- **Why parley.** The user chose it. It covers rich text with styled spans (`RangedBuilder`/`TreeBuilder`), shaping
+  through HarfRust, ICU segmentation, bidi, alignment and system font fallback (fontique over CoreText). It also has
+  the cursor and selection geometry that inline text editing will need later. It is CPU only and does not depend on
+  wgpu, so it lives in `kyanbasu-core`.
+- **Why the rasterizer changes too.** glyphon's `TextArea` takes a `cosmic_text::Buffer`
+  (`glyphon-0.12.0/src/lib.rs:109-111`), so it cannot draw parley layouts. vello stays rejected: it is alpha software, it
+  writes un-premultiplied Rgba8Unorm through a storage texture that needs an extra premultiplying blit, and it locks
+  every wgpu major. parley changes none of that. The atlas is
+  Opus's option A (`docs/research/explore-opus.md:137-144`) with parley as the shaper instead of cosmic-text.
+- **Verified 2026-12-19** in a scratch crate on rustc 1.100.1 (parley 0.14 needs Rust 1.96 or newer):
+  - parley 0.14.0 and swash 0.2.11 resolve together. Both use skrifa 0.50.0; parley also pulls harfrust 0.16.2 and
+    fontique 0.14.0. No text crate depends on wgpu.
+  - `FontContext: Send`, `LayoutContext<[u8;4]>: Send` and `Layout<[u8;4]>: Send + Sync` all compile.
+  - A string mixing Latin, CJK, kana and Hebrew laid out with system fallback (Helvetica, PingFang SC, Lucida
+    Grande). swash rasterized every non-space glyph to a non-empty alpha mask.
+  - swash takes i16 coords: `run.normalized_coords().iter().map(|c| c.to_bits())`.
+- **Layout (core).** `TextService { font_cx: parley::FontContext, layout_cx: parley::LayoutContext<Brush> }` lives behind
+  a Mutex in core.
+  - Lay out in document points: `layout_cx.ranged_builder(&mut font_cx, text, 1.0, false)`, with display scale 1.0
+    and quantize off. Line breaks and bounds must never change with zoom or HiDPI scale.
+  - Fixed and AutoHeight sizing call `break_all_lines(Some(width))`; AutoWidth calls `break_all_lines(None)`. Then
+    `align(..)`.
+  - Cache the `Layout` by (content, style, width). Its bounds and line metrics feed hit-test, `node()` and the
+    inspector.
+- **Snapshot.** Core flattens each laid-out text node into `TextRun`s in the display list:
+  - a font key (blob id plus face index), resolved through a shared `FontRegistry` of `Arc` font bytes, so the
+    renderer can build a `swash::FontRef` without parley;
+  - font size, normalized coords as i16, synthesis (embolden/skew), and colour and opacity;
+  - glyphs as (id, x, y) in node-local points.
+
+  The renderer depends on swash and etagere only, not parley.
+- **Raster (render).**
+  - swash `ScaleContext` with `Source::Outline` renders `Format::Alpha` masks at `font_size × zoom × frame.scale()`.
+    Sizes are quantized to buckets, with 4 horizontal subpixel bins.
+  - The atlas is an `R8Unorm` texture packed by an etagere `AtlasAllocator`. Eviction is LRU by frame generation; the
+    atlas grows or flushes when full.
+  - Glyph quads are a `glyph` instance kind in the same painter-ordered instance stream as shapes, so text and
+    shapes keep exact z-order and no per-run renderer pool is needed. Coverage blends in premultiplied sRGB, like
+    shapes. Text clip is the ancestor frame's scissor rect.
+  - Raster is capped at 256 px/em. Above the cap glyphs are drawn as scaled bitmaps, which look soft at extreme zoom;
+    that is accepted for M0. During a pinch the nearest bucket is reused, and glyphs are re-rasterized when the
+    gesture ends.
+  - Colour emoji are out of M0, as in §0.
+- **Fonts and determinism.** Tests register a fixed font file with
+  `font_cx.collection.register_fonts(Blob::new(Arc::new(bytes)), None)` (`fontique-0.14.0/src/collection/mod.rs:217`)
+  and select it by family name. Prefer an OFL font committed under `assets/fonts/`, for example Inter plus a Noto Sans
+  JP subset, if one can be obtained offline. Otherwise use named macOS system fonts and keep glyph assertions tolerant.
+- **Later.** Glyph outlines above the raster cap (swash or skrifa outlines through lyon, or SDF), colour emoji in an
+  RGBA atlas, and inline editing on parley's cursor and selection API.
+
+### 2.3 Drop shadow
+**Decision:**
+- **Rect / rounded rect / frame:** an analytic Gaussian (erf closed form, with the standard rounded-corner
+  approximation), emitted as a `shadow` instance just before its node, in the same pass.
+- **Ellipse:** the same analytic path, using the ellipse SDF softened by sigma, an approximation that is accepted for M0.
+- **Text:** no shadows.
+- **Later:** the general offscreen mask + separable-blur effect graph (Opus and Carbon) is M1. It reuses the pass
+  structure that the renderer must already have: scene pass, then overlay pass.
+
+### 2.4 Canvas host and input
+Astra wanted TSX handlers on `gpuView` forwarding to Rust. Opus and Carbon wanted a Rust `#[component]`.
+
+**Decision: a Rust `#[component] Canvas` exported by `kyanbasu-native`, used from TSX as
+`<Canvas class="flex-1" />`.**
+- **Component.** It builds `gpu_view().renderer(move || CanvasRenderer::new(session.clone(), fonts.clone()))` and
+  attaches `.focusable(true)`, touch/responder drag handlers (`claim_touches` / `on_touch`), `on_mouse_move`,
+  `on_wheel`, `on_pinch`, `on_key_down`/`on_key_up` and a reactive `.cursor(..)`.
+- **Never attach `on_press`.** Carbon found it blocks pointer-to-keyboard focus on focusable views. Click count comes
+  from `on_press_down`.
+- **Routing.** Each handler converts the nsh event into a core `InputEvent` and calls
+  `session.dispatch(Origin::Input, [Command::Input { event }])`.
+- **Fallback, decided in advance.** If a Rust component's gpu_view or its handlers misbehave in the mixed host, switch
+  to the TSX `gpuView("kyanbasu/canvas")` registered with `registry.gpu_renderer`, with TSX handlers calling
+  `Kyanbasu.input(event)`. That reaches the same `Command::Input`, so nothing in core changes.
+- **Coordinates.** Event positions are view-local points, y down.
+- **Wheel.** Points-mode wheel pans. Cmd or Ctrl + wheel zooms about the cursor.
+- **Pinch.** Zooms about its position by `(1 + delta)`. Zoom is clamped to [0.02, 256]. The anchored-zoom formula:
+  `world = (p − t)/z`, `z′ = clamp(z(1+δ))`, `t′ = p − world·z′`.
+- **Modifiers.** Responder modifiers are frozen at press time. Mid-drag Shift is read from the live modifier state
+  updated by `on_mouse_move` and key events.
+- **Viewport size.** The component reports it with `Command::SetViewportSize`.
+
+### 2.5 Agent transport details
+- Carbon adds Streamable HTTP plus a bearer-token file. **Rejected for M0.**
+- Astra wants a separate helper binary. **Rejected:** apple-ship bundling/signing of a second executable is
+  unestablished.
+- **Decision: same-binary bridge, stranger pattern.**
+  - **Entry.** `#[native_module]` runs before AppKit (`~/Develop/stranger/ext/stranger-native/src/lib.rs:28-34`,
+    `cli.rs:25-37`). If argv contains `--mcp`, it runs the bridge; if it contains `--cli <subcommand>`, it runs the
+    CLI. Then it `exit`s.
+  - **Bridge.** A pure byte pipe stdin/stdout ↔ socket: both sides are newline-delimited JSON-RPC. If the socket is
+    absent, it runs `open -b dev.kyanbasu.app` and waits for the socket with a timeout. It fails clearly, with stderr
+    diagnostics and stdout reserved for protocol bytes.
+  - **Server.** rmcp **3.16.0** (the version Opus's probe compiled together with nsh-gpu 0.10; it is in the local
+    registry; Astra's 1.8.0 citation is older). Features `server`, `transport-io`, `transport-async-rw` (plus `client`
+    for tests). It runs on its own `std::thread` with its own tokio runtime, started once through a `OnceLock`, so TSX
+    hot reload does not restart it.
+  - **Socket.** `~/Library/Application Support/dev.kyanbasu.app/agent.sock`: dir 0700, socket 0600, peer-UID check.
+    The path can be overridden by `KYANBASU_AGENT_SOCKET`, which tests use. A stale socket is unlinked only after a
+    failed connect.
+  - **Registration.** `claude mcp add kyanbasu -- /Applications/Kyanbasu.app/Contents/MacOS/Kyanbasu --mcp`; the same
+    command form works for Codex and T3.
+
+### 2.6 IDs
+**Decision: client-supplied ids, no temp-id map.** `create_node` takes an optional `id` matching
+`^[A-Za-z0-9_-]{1,64}$` that must be unique in the document. An absent id is generated as `n<counter>` from the
+persisted `next_id`. Ids are never reused. A batch can reference ids it created earlier in the same batch. This is one
+mechanism, not two.
+
+### 2.7 Store and undo representation
+**Decision: flat node map, with undo by node-version swap (Carbon's scheme).**
+- **Document.** `{ version: 1, id, name, next_id, roots: Vec<NodeId>, nodes: HashMap<NodeId, Arc<Node>> }`. Only
+  Frames own `children: Vec<NodeId>`. `parent` is stored and validated: unique ids, one parent, no cycles, reachable,
+  finite numbers, sizes ≥ 0.01.
+- **Undo.** An undo entry is `{label, origin, changes: Vec<(NodeId, before: Option<Arc<Node>>, after: Option<Arc<Node>>)>, roots_before/after}`.
+  Undo swaps in `before`; redo swaps in `after`. There is no inverse arithmetic, so nothing drifts, and memory is
+  O(changed nodes).
+- **Map type.** M0 uses a plain `HashMap<NodeId, Arc<Node>>`, cloned per publish: O(N) refcount copies. It sits behind
+  a `NodeStore` type so `imbl` can replace it if the 10k-node bench exceeds budget.
+- **Display list.** Core builds the `RenderSnapshot` display list (painter's order, world rects, clip rects, paints,
+  text layout refs, overlays) in O(N) per commit. Budget: ≤ 2 ms at 10k nodes in release. Incremental rebuild comes
+  only if measured.
+
+## 3. Chosen architecture
+
+### 3.1 Repository layout
+
+```
+kyanbasu/
+  nsh.json                 # name "Kyanbasu", id "dev.kyanbasu.app", "nsh": ">=0.10, <0.11", deps { "kyanbasu-native": { "path": "ext/kyanbasu-native" } }
+  nsh.lock  apple-ship.toml  packaging/developer-id.entitlements (copy shape from ~/Develop/omnia)
+  App.tsx  App.test.tsx  tsconfig.json  src/ui/  src/panels/{Toolbar,Layers,Inspector}.tsx  src/store/editor.ts
+  Cargo.toml               # virtual workspace: members = ["crates/*"], exclude = ["ext"]
+  crates/kyanbasu-core/    # NO nsh, NO wgpu. model, Command, Session, undo, log, file I/O, camera, hit-test, tools, text layout (parley 0.14), font registry, projections
+  crates/kyanbasu-render/  # nsh-gpu 0.10 (uses nsh_gpu::wgpu — no separate wgpu dep), swash 0.2.11, etagere 0.3, png, pollster. SceneRenderer, CanvasRenderer: GpuRenderer, Offscreen
+  crates/kyanbasu-agent/   # rmcp 3.16 server (tools below), unix listener, stdio bridge, CLI client
+  ext/kyanbasu-native/     # template's standalone crate ([workspace] kept). #[native_module]: Canvas component, Kyanbasu module, --mcp/--cli switch. Path deps ../../crates/*
+  docs/architecture.md  docs/research/*.md
+```
+
+**Workspace gate passed on 2026-12-19** with nsh 0.10.0 and rustc 1.100.1. The root virtual workspace includes
+`crates/*` and excludes `ext`. The native crate keeps its own `[workspace]` and links core and render through
+`../../crates/` paths. All four commands below passed. The headless TSX test read the default document name
+from core and the offscreen format from render through `Kyanbasu.placeholder()`. This verifies linkage only.
+Both Cargo workspaces resolve a single `wgpu 30.0.2` through `nsh-gpu 0.10.0`. Keep both Cargo lockfiles and
+`nsh.lock` under version control. The layout above includes the planned M0 features beyond these stubs.
+
+`apple-ship deploy --platform macos --no-launch` built and signed the development bundle at
+`target/apple-ship/macos-dev/Kyanbasu.app`. Its signature passed `codesign --verify --strict`.
+The scaffold check did not launch the app or exercise the GPU.
+
+**Verification commands (every node must leave all green):**
+
+```sh
+cargo test --workspace                                  # repo root: core, render (offscreen GPU), agent (E2E)
+cargo test --manifest-path ext/kyanbasu-native/Cargo.toml   # glue crate (may have few tests)
+nsh check
+nsh test                                                # App.test.tsx, headless
+```
+
+### 3.2 Core (`kyanbasu-core`)
+
+**Model.**
+- `NodeKind = Frame{children, clip_content} | Rectangle | Ellipse | Text{content, font_family, font_size, font_weight, line_height, letter_spacing, align, sizing: Fixed|AutoWidth|AutoHeight}`.
+- Common fields:
+  - geometry: `x, y, width, height` (f64, parent-relative), `corner_radius: [f32;4]` (Rectangle and Frame)
+  - flags: `opacity, visible, locked, name, rev`
+  - `fills: Vec<Paint>` with `Paint = Solid{color:"#rrggbbaa"} | LinearGradient{from:[f32;2], to:[f32;2] (node-relative 0..1), stops:[{offset,color}]}`
+  - `stroke: Option<Stroke{paint, width, align: Inside|Center|Outside}>`
+  - `shadow: Option<DropShadow{color, x, y, blur, spread, visible}>`
+
+**Commands.** One `Command` enum, `#[derive(Serialize, Deserialize, JsonSchema)]` with
+`#[serde(tag = "type", rename_all = "snake_case")]`. It is shared by TSX, input, MCP and the CLI. JSON Schema comes
+from `schemars`.
+
+| Group | Commands |
+|---|---|
+| Document | `create_node{id?, parent?, index?, node: NodeInit}`, `delete_nodes{ids}`, `update_node{id, patch: NodePatch}` (`patch` is all-optional fields), `move_nodes{ids, parent?, index?, preserve_world: bool}` (reparent and reorder), `duplicate_nodes{ids}`, `set_document_name{name}` |
+| Editor (not undoable) | `set_selection{ids, mode: replace\|add\|toggle}`, `set_hover{id?}`, `set_tool{tool: select\|frame\|rectangle\|ellipse\|text\|hand}`, `set_camera{x, y, zoom}`, `zoom_to_fit{ids?}`, `set_viewport_size{width, height}`, `set_layer_expanded{ids, expanded}` |
+| Gesture | `begin_gesture{label}`, `commit_gesture`, `cancel_gesture`. Document commands dispatched by the gesture's own origin while it is open apply live and publish, but collapse into one undo entry on commit. Cancel restores the pre-gesture versions. |
+| Input | `input{event: InputEvent}` with `InputEvent = PointerDown{x, y, clicks, modifiers} \| PointerMove{x, y, modifiers} \| PointerUp{x, y} \| PointerCancel \| Hover{x, y} \| Wheel{x, y, dx, dy, mode, modifiers} \| Pinch{x, y, delta, phase} \| Key{key, down, modifiers}`, all in view points. The tool machine lowers input to gestures and document or editor commands. |
+| History and file | `undo`, `redo`, `new_document`, `open{path}`, `save{path?}`. These are standalone: a batch containing them must contain nothing else. |
+
+**Dispatch.**
+- Signature: `Session::dispatch(origin: Origin, cmds: Vec<Command>, expected_rev: Option<u64>) -> Result<DispatchOk, DispatchError>`,
+  where `Origin = Ui | Input | Agent{client} | Cli`.
+- `DispatchOk{rev, seq, created_ids, changed_ids}`.
+- `DispatchError{index, kind: NotFound|Locked|InvalidParent|DuplicateId|Validation{path}|StaleRevision|Busy|Io, message}`.
+- Each commit appends `{seq, rev, origin, label, changed_ids}` to a bounded ring buffer (4096). `changes_since(seq)`
+  reports `resync_required` on overflow.
+
+**Session.** `Session: Send + Sync` holds `Mutex<Editor>`, `ArcSwap<RenderSnapshot>`, a waker registry and change
+subscribers.
+- **Waker registry.** `register_waker(key, Box<dyn Fn() + Send + Sync>)` / `unregister(key)`. Core has no nsh
+  dependency, so the renderer wraps `GpuWaker`.
+- **Subscribers.** `subscribe() -> UnboundedReceiver<Changed{seq, kinds}>`, with closed senders pruned.
+
+**Snapshot.** `RenderSnapshot{rev, seq, camera, viewport, display_list, overlay{hover, selection bounds, handles, creation preview}, background}`.
+
+**Queries** (pure functions on the snapshot or editor; MCP and TSX use the same ones):
+- `document_tree(depth?)`, `query_nodes(filter)`, `node(id)` (props plus world bounds plus text metrics), `editor_state()`
+- `hit_test(point, space)`
+- projections: `layer_rows()`, `inspector()`, `history()`, `tool_camera()`, `doc_meta()`
+
+**File.** Pretty, deterministic, nested-tree JSON: `{"format":"kyanbasu","version":1,"document":{…,"children":[…]}}`,
+extension `.kyan`.
+- Save writes a temp sibling file, then renames it over the target.
+- Open loads into staging, validates, then swaps; it bumps the generation and clears undo and selection.
+- An unknown `version` is rejected.
+
+### 3.3 Render (`kyanbasu-render`)
+- **`SceneRenderer::draw(device, queue, encoder, target_view, format, size_px, scale, &RenderSnapshot, opts{overlays, background})`.**
+  It runs one instanced SDF pipeline per target format, glyph quads from the own atlas in the same painter-ordered instance stream, and an overlay pass
+  last (selection, hover and handles at 1 device px).
+  - Instance fields: kind, rect, radii, fill (solid, or a gradient index into a storage/uniform buffer), stroke,
+    opacity, shadow, clip index.
+  - Pipelines and buffers persist across frames. Rebuild them when the format changes.
+  - Upload instance data when `snapshot.rev` changes. A camera-only change updates one uniform.
+- **`CanvasRenderer: nsh_gpu::GpuRenderer`.** It takes `Arc<Session>` and the core's `FontRegistry` (font bytes by blob id, for swash). On `prepare` it builds the
+  pipelines and registers the waker. Each `render` loads the snapshot and calls `SceneRenderer::draw` on
+  `frame.target()` inside `catch_unwind`. `animating() = false`.
+- **`Offscreen`.** It lazily creates its own device, then
+  `render_png(snapshot, Region::Viewport | Region::Node{id, padding} | Region::Rect{..}, scale, background) -> PngImage{bytes, width, height}`.
+  It drives the real `CanvasRenderer` path through `GpuContext::new` + `GpuFrame::new`. The pixel area is capped at
+  4096², with a structured error above that.
+- **Tests (`cargo test -p kyanbasu-render`).** Render the real `CanvasRenderer` offscreen into Rgba8Unorm and
+  Bgra8Unorm at scale 1, 2 and 1.6. Probe:
+  - interior colour (exact premultiplied sRGB)
+  - AA edge coverage (0 < a < 255)
+  - corner transparency
+  - gradient endpoints and monotonic interpolation
+  - stroke align
+  - frame clip
+  - shadow offset and monotonic falloff
+  - text ink inside core layout bounds
+
+  If no adapter is available, print "SKIP: no GPU adapter" and return. This Mac must actually run them.
+
+### 3.4 Native glue (`ext/kyanbasu-native`)
+- **Process-wide session.** `static SESSION: OnceLock<Arc<Session>>`; the session owns the `TextService` and shares its `FontRegistry` with the renderer.
+- **`#[native_module("kyanbasu-native")]`:**
+  1. Check for `--mcp` / `--cli` first.
+  2. Register `Canvas` and the `Kyanbasu` module.
+  3. Start the agent server once.
+- **`Kyanbasu` `#[module]`.**
+  - Writes: `dispatch(commands: JsonValue) -> Result<JsonValue, String>` (sync, mutates the Session only) and
+    `input(event)` (fallback path).
+  - Signal accessors via `cx`: `layers(cx)`, `selection(cx)`, `inspector(cx)`, `history(cx)`, `toolCamera(cx)`,
+    `docMeta(cx)`, each a separate `global::<T>()` signal.
+  - `start(cx)` creates a fresh subscription and a `spawn` drain task each call, so hot reload is safe.
+- **Shortcuts.** Canvas-focused keys go through the Rust tool machine: V/F/R/O/T/H tools, Delete/Backspace,
+  arrows (1 pt, or 10 pt with Shift), Escape, and Space-hold pan. App-wide Cmd+Z, Shift+Cmd+Z, Cmd+S, Cmd+O and
+  Cmd+Shift+S come from `nsh/desktop` menus or keymap in TSX, and each calls `Kyanbasu.dispatch`. Verify the API names
+  against `.nsh/types` before use.
+
+### 3.5 Agent (`kyanbasu-agent`)
+
+**MCP tools** (inputs and outputs typed by schemars):
+
+| Tool | Purpose |
+|---|---|
+| `get_document{depth?}` | the document tree |
+| `query_nodes{ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit?}` | node search |
+| `get_node{id}` | one node in full |
+| `dispatch{commands, expected_rev?, label?}` | the batch tool; it returns `DispatchOk` or a structured error |
+| `undo`, `redo` | history |
+| `get_editor_state` | editor state |
+| `get_changes{since_seq}` | the change log |
+| `hit_test{x, y, space}` | the same hit test the mouse uses |
+| `simulate_input{events}` | drives the same tool machine as the mouse |
+| `export_png{region, scale, background?, path?}` | returns image content plus `{width, height, rev}` |
+| `save{path?}`, `open{path}` | file operations |
+
+Every handler calls `Session` APIs. None of them has its own mutation logic.
+
+**CLI.** `Kyanbasu --cli call <tool> '<json>'` and `--cli snapshot <out.png>`, over the same socket.
+
+## 4. Testing summary
+1. **Core unit and property tests (no GPU, no nsh):**
+   - serde round-trip of every Command
+   - batch atomicity (failing command k ⇒ the document is byte-identical)
+   - the undo/redo law (proptest over random sequences)
+   - gesture coalescing and cancel
+   - Busy rejection
+   - id rules
+   - hit-test (z-order, clip, locked, hidden, handles)
+   - tool machine driven by synthetic `InputEvent`s (create rect, move, resize with Shift)
+   - anchored zoom
+   - file round-trip
+   - text bounds
+   - changes ring overflow
+2. **Offscreen wgpu render-to-texture tests** (§3.3).
+3. **`nsh test` App.test.tsx:**
+   - press tools
+   - dispatch through `Kyanbasu.dispatch`
+   - layers rows appear
+   - select a row and see the inspector values
+   - edit an inspector field, and the node changes
+   - undo
+   - press every Select or menu the shell adds
+4. **Agent E2E (`cargo test -p kyanbasu-agent`).** An in-process Session plus the server on a temp `KYANBASU_AGENT_SOCKET`,
+   connected with an rmcp client over `UnixStream`:
+   1. `tools/list`
+   2. `dispatch` a card (frame, gradient rounded rect with shadow, ellipse, text with Japanese characters)
+   3. `query_nodes` / `get_node` bounds
+   4. a failing batch leaves `rev` unchanged
+   5. `undo` / `redo`
+   6. `simulate_input` drag-moves a node
+   7. `get_changes` order
+   8. `export_png`: decode the PNG and probe pixels
+   9. the stdio bridge function piped through a duplex
+
+   A separate smoke test runs the bundled binary with `--mcp` after `apple-ship deploy`.
+
+## 5. Risks (top)
+| Risk | Mitigation |
+|---|---|
+| Rust `#[component]` gpu_view input in the mixed host is unverified at runtime | Pre-decided TSX fallback (§2.4). Log every event type in the canvas node. |
+| Path dependencies under the nsh host build | Verified by the scaffold gate (§3.1). Repeat the four checks after dependency changes. |
+| parley `FontContext`/`LayoutContext` Send-ness | Verified 2026-12-19 (§2.2). Keep the compile-time asserts in core. |
+| parley 0.14 needs Rust 1.96 or newer (this machine: 1.100.1) | Never pin a lower toolchain. If something forces a lower one, stop and ask the user. |
+| The own glyph atlas is new code (packing, eviction, size buckets, subpixel bins) | Its own `text` implement node with offscreen ink tests (§4). |
+| wgpu drift: wgpu 31 is out | Use only `nsh_gpu::wgpu`. No text crate depends on wgpu. Never bump. |
+| Signing identities may be missing for apple-ship | Report the exact error. No ad-hoc signing scripts. |
+| Renderer panic | `catch_unwind` (§1). |
+
+## 6. Open decisions for the user (not blocking M0)
+- Bundled font choice and licence (default: an OFL font if one is available offline, else system fonts).
+- Whether to add the Streamable HTTP transport later.
+- When to lift rotation and the inline text overlay out of the non-goals.

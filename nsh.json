@@ -1,0 +1,21 @@
+{
+  "name": "Kyanbasu",
+  "id": "dev.kyanbasu.app",
+  "version": "0.1.0",
+  "build": 1,
+  "nsh": ">=0.10, <0.11",
+  "appearance": "system",
+  "window": {
+    "title": "Kyanbasu",
+    "defaultSize": {
+      "width": 1440,
+      "height": 900
+    },
+    "resizable": true
+  },
+  "dependencies": {
+    "kyanbasu-native": {
+      "path": "ext/kyanbasu-native"
+    }
+  }
+}
