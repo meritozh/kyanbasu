@@ -6,3 +6,8 @@ publish.workspace = true
 
 [dependencies]
 nsh-gpu = "0.10.0"
+kyanbasu-core = { path = "../kyanbasu-core" }
+bytemuck = { version = "1", features = ["derive"] }
+png = "0.18"
+pollster = "0.4"
+thiserror = "2"
