@@ -125,7 +125,7 @@ impl Document {
         }
     }
     // Normalize a selection containing both a frame and its descendants.
-    fn top_level(&self, ids: &[NodeId]) -> ResultOf<Vec<NodeId>> {
+    pub(crate) fn top_level(&self, ids: &[NodeId]) -> ResultOf<Vec<NodeId>> {
         require(!ids.is_empty(), "ids")?;
         self.check_ids(ids)?;
         let set: HashSet<_> = ids.iter().collect();

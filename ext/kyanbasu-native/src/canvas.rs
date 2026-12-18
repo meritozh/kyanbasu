@@ -1,0 +1,194 @@
+use super::session;
+use kyanbasu_core::{Command, CursorKind, Handle, InputEvent, Modifiers, Origin, Phase, WheelMode};
+use kyanbasu_render::CanvasRenderer;
+use nsh_core::{TouchEvent, TouchPhase, keymap::Keystroke, prelude::*};
+use nsh_gpu::GpuViewExt;
+
+fn modifiers(m: nsh_core::keymap::Modifiers) -> Modifiers {
+    Modifiers {
+        shift: m.shift,
+        ctrl: m.ctrl,
+        meta: m.cmd,
+        alt: m.alt,
+    }
+}
+
+fn cursor(kind: CursorKind) -> Cursor {
+    use Handle::*;
+    match kind {
+        CursorKind::Default => Cursor::Default,
+        CursorKind::Move => Cursor::Move,
+        CursorKind::Crosshair => Cursor::Crosshair,
+        CursorKind::Text => Cursor::Text,
+        CursorKind::Grab => Cursor::Grab,
+        CursorKind::Grabbing => Cursor::Grabbing,
+        CursorKind::Resize(Top | Bottom) => Cursor::NsResize,
+        CursorKind::Resize(Left | Right) => Cursor::EwResize,
+        CursorKind::Resize(TopLeft | BottomRight) => Cursor::NwseResize,
+        CursorKind::Resize(TopRight | BottomLeft) => Cursor::NeswResize,
+    }
+}
+
+fn dispatch(command: Command) {
+    if let Err(e) = session().dispatch(Origin::Input, vec![command], None) {
+        eprintln!("canvas: {e}");
+    }
+}
+
+fn input(source: &str, event: InputEvent) {
+    if std::env::var_os("KYANBASU_DEBUG_INPUT").is_some() {
+        eprintln!("canvas {source} {event:?}");
+    }
+    dispatch(Command::Input { event });
+}
+
+fn key(e: &KeyEvent, down: bool) {
+    input(
+        "key",
+        InputEvent::Key {
+            key: e.key.to_string(),
+            down,
+            modifiers: modifiers(e.modifiers),
+        },
+    );
+}
+
+fn touch(e: &TouchEvent) {
+    // AppKit reports Start before PressDown. Only PressDown has the click count.
+    if e.phase == TouchPhase::Start {
+        if std::env::var_os("KYANBASU_DEBUG_INPUT").is_some() {
+            eprintln!("canvas touch Start");
+        }
+        return;
+    }
+    if e.phase == TouchPhase::Cancel {
+        return input("touch", InputEvent::PointerCancel);
+    }
+    let Some(p) = e.points.iter().find(|p| p.changed) else {
+        return;
+    };
+    let (x, y) = (p.location.x.0 as f64, p.location.y.0 as f64);
+    let event = if e.phase == TouchPhase::End {
+        InputEvent::PointerUp { x, y }
+    } else {
+        // The touch carries stale press-time flags. Key and mouse events have
+        // the live ones, including Shift transitions during a captured drag.
+        InputEvent::PointerMove {
+            x,
+            y,
+            modifiers: session().snapshot().state.input.modifiers,
+        }
+    };
+    input("touch", event);
+}
+
+/// The interactive GPU surface, in view-local logical points.
+#[component]
+pub fn Canvas() -> impl IntoElement {
+    let s = session();
+    let mut changes = s.subscribe();
+    let current = signal(cursor(s.snapshot().state.cursor));
+    spawn(async move {
+        while changes.recv().await.is_some() {
+            let next = cursor(s.snapshot().state.cursor);
+            if next != current.get_untracked() {
+                current.set(next);
+            }
+        }
+    });
+    let keys = [
+        "v",
+        "f",
+        "r",
+        "o",
+        "t",
+        "h",
+        "space",
+        "backspace",
+        "delete",
+        "escape",
+        "left",
+        "right",
+        "up",
+        "down",
+        "shift+left",
+        "shift+right",
+        "shift+up",
+        "shift+down",
+    ];
+    gpu_view()
+        .renderer(move || CanvasRenderer::new(s.clone(), s.fonts()))
+        .focusable(true)
+        .capture_keys(KeyCapture::keys(
+            keys.map(|k| Keystroke::parse_with(k, true).unwrap()),
+        ))
+        .cursor(current)
+        .on_layout(|b: &Bounds<Points>| {
+            let width = b.size.width.0 as f64;
+            let height = b.size.height.0 as f64;
+            if std::env::var_os("KYANBASU_DEBUG_INPUT").is_some() {
+                eprintln!("canvas layout {width}x{height}");
+            }
+            dispatch(Command::SetViewportSize { width, height });
+        })
+        .claim_touches(TouchClaim::on_start())
+        .on_touch(touch)
+        .on_press_down(|e: &PressEvent| {
+            input(
+                "press_down",
+                InputEvent::PointerDown {
+                    x: e.position.x.0 as f64,
+                    y: e.position.y.0 as f64,
+                    clicks: e.clicks,
+                    modifiers: modifiers(e.modifiers),
+                },
+            )
+        })
+        .on_mouse_move(|e: &MouseEvent| {
+            input(
+                "mouse_move",
+                InputEvent::PointerMove {
+                    x: e.position.x.0 as f64,
+                    y: e.position.y.0 as f64,
+                    modifiers: modifiers(e.modifiers),
+                },
+            )
+        })
+        .on_wheel(|e: &WheelEvent| {
+            let (dx, dy, mode) = match e.delta {
+                WheelDelta::Points(p) => (p.x.0, p.y.0, WheelMode::Points),
+                WheelDelta::Lines(p) => (p.x, p.y, WheelMode::Lines),
+            };
+            input(
+                "wheel",
+                InputEvent::Wheel {
+                    x: e.position.x.0 as f64,
+                    y: e.position.y.0 as f64,
+                    dx: dx as f64,
+                    dy: dy as f64,
+                    mode,
+                    modifiers: modifiers(e.modifiers),
+                },
+            );
+        })
+        .on_pinch(|e: &PinchEvent| {
+            let phase = match e.phase {
+                PinchPhase::Start => Phase::Start,
+                PinchPhase::Move => Phase::Update,
+                PinchPhase::End => Phase::End,
+                _ => Phase::Cancel,
+            };
+            input(
+                "pinch",
+                InputEvent::Pinch {
+                    x: e.position.x.0 as f64,
+                    y: e.position.y.0 as f64,
+                    delta: e.delta.0 as f64,
+                    phase,
+                },
+            );
+        })
+        .on_key_down(|e: &KeyEvent| key(e, true))
+        .on_key_up(|e: &KeyEvent| key(e, false))
+        .on_blur(|| input("blur", InputEvent::PointerCancel))
+}

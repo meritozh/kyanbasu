@@ -1,18 +1,16 @@
 //! Native exports for the TSX shell.
+mod canvas;
+
+use canvas::Canvas;
 use kyanbasu_core::{
     Command, DropShadow, GradientStop, NodeInit, NodeKind, Origin, Paint, Session,
 };
-use kyanbasu_render::CanvasRenderer;
 use nsh_core::prelude::*;
-use nsh_gpu::GpuRegistry;
 use std::sync::{Arc, OnceLock};
 
 #[native_module("kyanbasu-native")]
 fn native(registry: &mut Registry) {
-    registry.gpu_renderer("kyanbasu/canvas", || {
-        let session = session();
-        CanvasRenderer::new(session.clone(), session.fonts())
-    });
+    registry.register::<Canvas>();
     registry.module::<Kyanbasu>();
 }
 

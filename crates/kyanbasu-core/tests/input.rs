@@ -1,0 +1,284 @@
+use InputEvent::*;
+use kyanbasu_core::*;
+
+fn send(s: &Session, event: InputEvent) -> DispatchOk {
+    s.dispatch(Origin::Input, vec![Command::Input { event }], None)
+        .unwrap()
+}
+fn key(s: &Session, key: &str, down: bool, shift: bool) {
+    send(
+        s,
+        Key {
+            key: key.into(),
+            down,
+            modifiers: Modifiers {
+                shift,
+                ..Default::default()
+            },
+        },
+    );
+}
+fn down(s: &Session, x: f64, y: f64, shift: bool) {
+    send(
+        s,
+        PointerDown {
+            x,
+            y,
+            clicks: 1,
+            modifiers: Modifiers {
+                shift,
+                ..Default::default()
+            },
+        },
+    );
+}
+fn drag(s: &Session, x: f64, y: f64) {
+    send(
+        s,
+        PointerMove {
+            x,
+            y,
+            modifiers: Modifiers::default(),
+        },
+    );
+}
+fn up(s: &Session, x: f64, y: f64) -> DispatchOk {
+    send(s, PointerUp { x, y })
+}
+fn draw(s: &Session, k: &str, x: f64, y: f64, w: f64, h: f64) -> NodeId {
+    key(s, k, true, false);
+    down(s, x, y, false);
+    drag(s, x + w, y + h);
+    assert!(s.snapshot().overlay.creation_preview.is_some());
+    let id = up(s, x + w, y + h).created_ids.remove(0);
+    assert!(s.snapshot().overlay.creation_preview.is_none());
+    assert_eq!(s.editor_state().selection, std::slice::from_ref(&id));
+    assert_eq!(s.editor_state().tool, Tool::Select);
+    id
+}
+fn undo(s: &Session) {
+    s.dispatch(Origin::Ui, vec![Command::Undo], None).unwrap();
+}
+
+#[test]
+fn draw_move_threshold_cancel_and_history() {
+    let s = Session::new();
+    let id = draw(&s, "R", 110., 70., -100., -50.);
+    let r = Rect {
+        x: 10.,
+        y: 20.,
+        width: 100.,
+        height: 50.,
+    };
+    assert_eq!(s.node(&id).unwrap().bounds, r);
+    send(&s, Hover { x: 50., y: 50. });
+    assert_eq!(s.snapshot().overlay.hover, Some(r));
+    assert_eq!(s.editor_state().cursor, CursorKind::Move);
+    down(&s, 50., 50., false);
+    drag(&s, 51., 51.);
+    assert_eq!(s.node(&id).unwrap().bounds, r);
+    drag(&s, 52., 50.);
+    assert_eq!(s.node(&id).unwrap().bounds.x, 12.);
+    key(&s, "Escape", true, false);
+    assert_eq!(s.node(&id).unwrap().bounds, r);
+    up(&s, 70., 60.);
+    down(&s, 50., 50., false);
+    drag(&s, 65., 60.);
+    drag(&s, 75., 80.);
+    up(&s, 85., 95.);
+    assert_eq!(
+        s.node(&id).unwrap().bounds,
+        Rect {
+            x: 45.,
+            y: 65.,
+            ..r
+        }
+    );
+    undo(&s);
+    assert_eq!(s.node(&id).unwrap().bounds, r);
+    undo(&s);
+    assert!(s.node(&id).is_none());
+    assert!(!s.history().can_undo);
+}
+
+#[test]
+fn all_handles_lock_live_and_keep_the_opposite_anchor() {
+    let s = Session::new();
+    let id = draw(&s, "r", 10., 20., 100., 50.);
+    let handles = s.snapshot().overlay.handles.clone();
+    assert_eq!(handles.len(), 8);
+    for (handle, p) in handles {
+        send(&s, Hover { x: p.x, y: p.y });
+        assert_eq!(s.editor_state().cursor, CursorKind::Resize(handle));
+        down(&s, p.x, p.y, false);
+        let x = p.x + (p.x - 60.) * 0.4;
+        let y = p.y + (p.y - 45.) * 0.8;
+        drag(&s, x, y);
+        key(&s, "Shift", true, true);
+        let b = s.node(&id).unwrap().bounds;
+        assert_eq!(b.width, 2. * b.height);
+        assert!(b.width > 100.);
+        assert_eq!(b.x + (110. - p.x) * b.width / 100., 120. - p.x);
+        assert_eq!(b.y + (70. - p.y) * b.height / 50., 90. - p.y);
+        up(&s, x, y);
+        assert_eq!(s.node(&id).unwrap().bounds, b);
+        undo(&s);
+        assert_eq!(s.node(&id).unwrap().bounds.width, 100.);
+    }
+}
+
+#[test]
+fn clipped_child_hits_through_and_selection_shortcuts() {
+    let s = Session::new();
+    let behind = draw(&s, "r", 120., 0., 100., 100.);
+    let frame = draw(&s, "f", 0., 0., 100., 100.);
+    let child = draw(&s, "o", 50., 10., 140., 80.);
+    assert_eq!(s.node(&child).unwrap().node.parent.as_ref(), Some(&frame));
+    down(&s, 150., 50., false);
+    up(&s, 150., 50.);
+    assert_eq!(s.editor_state().selection, std::slice::from_ref(&behind));
+    down(&s, 80., 50., true);
+    up(&s, 80., 50.);
+    assert_eq!(s.editor_state().selection, [behind.clone(), child.clone()]);
+    key(&s, "ArrowRight", true, true);
+    key(&s, "ArrowUp", true, false);
+    assert_eq!(s.node(&child).unwrap().bounds.x, 60.);
+    assert_eq!(s.node(&behind).unwrap().bounds.y, -1.);
+    down(&s, 80., 50., true);
+    up(&s, 80., 50.);
+    key(&s, "Backspace", true, false);
+    assert!(s.node(&behind).is_none());
+    assert!(s.node(&child).is_some());
+    key(&s, "t", true, false);
+    down(&s, 20., 30., false);
+    up(&s, 20., 30.);
+    assert!(matches!(&s.inspector()[0].node.kind,NodeKind::Text {content,..} if content=="Text"));
+    down(&s, 500., 500., false);
+    up(&s, 500., 500.);
+    assert!(s.editor_state().selection.is_empty());
+}
+
+#[test]
+fn hand_space_wheel_and_anchored_zoom() {
+    let s = Session::new();
+    key(&s, "h", true, false);
+    down(&s, 0., 0., false);
+    drag(&s, 20., 30.);
+    send(&s, PointerCancel);
+    assert_eq!(s.snapshot().camera, Camera::default());
+    key(&s, "v", true, false);
+    key(&s, " ", true, false);
+    down(&s, 20., 30., false);
+    assert_eq!(s.editor_state().cursor, CursorKind::Grabbing);
+    up(&s, 50., 80.);
+    key(&s, " ", false, false);
+    assert_eq!(s.editor_state().cursor, CursorKind::Default);
+    let p = Point { x: 120., y: 70. };
+    let wheel = |ctrl, meta| Wheel {
+        x: p.x,
+        y: p.y,
+        dx: 10.,
+        dy: -20.,
+        mode: WheelMode::Points,
+        modifiers: Modifiers {
+            ctrl,
+            meta,
+            ..Default::default()
+        },
+    };
+    send(&s, wheel(false, false));
+    assert_eq!(s.snapshot().camera, Camera::new(20., 70., 1.));
+    let world = s.snapshot().camera.view_to_world(p);
+    for event in [
+        wheel(true, false),
+        wheel(false, true),
+        Pinch {
+            x: p.x,
+            y: p.y,
+            delta: 0.5,
+            phase: Phase::Update,
+        },
+    ] {
+        let z = s.snapshot().camera.zoom;
+        send(&s, event);
+        let c = s.snapshot().camera;
+        assert!(c.zoom > z);
+        let q = c.view_to_world(p);
+        assert!((q.x - world.x).hypot(q.y - world.y) < 1e-9);
+    }
+    assert!(!s.history().can_undo);
+}
+
+#[test]
+fn batched_agent_input_uses_the_draft_and_rolls_back_atomically() {
+    let s = Session::new();
+    let agent = Origin::Agent {
+        client: "test".into(),
+    };
+    let input = |event| Command::Input { event };
+    let mut batch = vec![
+        Command::CreateNode {
+            id: Some("a".into()),
+            parent: None,
+            index: None,
+            node: NodeInit::default(),
+        },
+        input(PointerDown {
+            x: 50.,
+            y: 50.,
+            clicks: 1,
+            modifiers: Modifiers::default(),
+        }),
+        input(PointerMove {
+            x: 55.,
+            y: 55.,
+            modifiers: Modifiers::default(),
+        }),
+        Command::DeleteNodes {
+            ids: vec!["a".into()],
+        },
+        input(PointerUp { x: 70., y: 75. }),
+    ];
+    let e = s.dispatch(agent.clone(), batch.clone(), None).unwrap_err();
+    assert_eq!((e.index, e.kind), (4, ErrorKind::NotFound));
+    assert_eq!(s.snapshot().seq, 0);
+    assert_eq!(s.editor_state(), EditorState::default());
+    batch.remove(3);
+    s.dispatch(agent.clone(), batch, None).unwrap();
+    assert_eq!(s.node("a").unwrap().bounds.x, 20.);
+    assert_eq!(s.history().undo_origin, Some(agent));
+    undo(&s);
+    assert_eq!(s.node("a").unwrap().bounds.x, 0.);
+}
+
+#[test]
+fn zoomed_drag_is_in_view_points_and_blocks_unrelated_edits() {
+    let s = Session::new();
+    let id = draw(&s, "r", 10., 20., 100., 50.);
+    s.dispatch(
+        Origin::Ui,
+        vec![Command::SetCamera {
+            x: 10.,
+            y: 5.,
+            zoom: 4.,
+        }],
+        None,
+    )
+    .unwrap();
+    down(&s, 210., 205., false);
+    drag(&s, 212., 205.);
+    assert_eq!(s.node(&id).unwrap().bounds.x, 10.5);
+    let err = s
+        .dispatch(
+            Origin::Cli,
+            vec![Command::DeleteNodes {
+                ids: vec![id.clone()],
+            }],
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(err.kind, ErrorKind::Busy { .. }));
+    send(&s, PointerCancel);
+    assert_eq!(s.node(&id).unwrap().bounds.x, 10.);
+    assert!(s.editor_state().gesture.is_none());
+}

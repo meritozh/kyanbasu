@@ -151,6 +151,11 @@ Astra wanted TSX handlers on `gpuView` forwarding to Rust. Opus and Carbon wante
   updated by `on_mouse_move` and key events.
 - **Viewport size.** The component reports it with `Command::SetViewportSize`.
 
+**Implemented path.** The mixed host mounts the Rust `Canvas` directly. On macOS, touch start precedes
+press-down. Press-down supplies the single pointer down with its click count, and captured touches supply
+move, up and cancel. Set `KYANBASU_DEBUG_INPUT=1` for event and layout logs. A bounded development launch
+with synthetic AppKit input confirmed touch, key, wheel and pinch delivery through this path.
+
 ### 2.5 Agent transport details
 - Carbon adds Streamable HTTP plus a bearer-token file. **Rejected for M0.**
 - Astra wants a separate helper binary. **Rejected:** apple-ship bundling/signing of a second executable is

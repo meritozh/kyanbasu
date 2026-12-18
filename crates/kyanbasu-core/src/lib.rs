@@ -17,6 +17,7 @@ mod model;
 mod session;
 mod snapshot;
 mod text;
+mod tools;
 
 pub use command::*;
 pub use geometry::*;
@@ -24,6 +25,7 @@ pub use model::*;
 pub use session::*;
 pub use snapshot::*;
 pub use text::*;
+pub use tools::{CursorKind, InputState};
 
 pub fn default_document_name() -> &'static str {
     "Untitled"

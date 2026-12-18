@@ -1,8 +1,6 @@
-import { gpuView, mount, Text, View } from "nsh";
+import { mount, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { Kyanbasu } from "kyanbasu-native";
-
-const Canvas = gpuView("kyanbasu/canvas", { props: [] });
+import { Canvas, Kyanbasu } from "kyanbasu-native";
 
 function App() {
   return (

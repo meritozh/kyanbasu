@@ -67,6 +67,8 @@ pub struct EditorState {
     pub camera: Camera,
     pub viewport: Viewport,
     pub gesture: Option<GestureInfo>,
+    pub input: InputState,
+    pub cursor: CursorKind,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ToolCamera {
@@ -299,7 +301,7 @@ impl Scene {
             hover,
             selection_bounds,
             handles,
-            creation_preview: None,
+            creation_preview: state.input.preview(),
         }
     }
     pub fn snapshot(
@@ -418,32 +420,54 @@ impl RenderSnapshot {
             Space::World => point,
             Space::View => self.camera.view_to_world(point),
         };
-        if let Some(id) = self.state.selection.first() {
-            let distance = |q: Point| (p.x - q.x).hypot(p.y - q.y);
-            if let Some((h, _)) = self
-                .overlay
-                .handles
-                .iter()
-                .filter(|(_, q)| distance(*q) <= 5. / self.camera.zoom)
-                .min_by(|(_, a), (_, b)| distance(*a).total_cmp(&distance(*b)))
-            {
-                return Some(Hit {
-                    id: id.clone(),
-                    handle: Some(*h),
-                });
-            }
-        }
-        self.display_list
+        hit(&self.display_list, &self.overlay, &self.state, p)
+    }
+}
+impl Scene {
+    pub(crate) fn hit(&self, state: &EditorState, p: Point) -> Option<Hit> {
+        hit(&self.list, &self.overlay(state), state, p)
+    }
+    pub(crate) fn rect(&self, id: &str) -> ResultOf<Rect> {
+        self.geometry
+            .get(id)
+            .map(|g| g.rect)
+            .ok_or_else(|| DispatchError::new(ErrorKind::NotFound, format!("unknown node {id}")))
+    }
+    pub(crate) fn frame_at(&self, p: Point) -> Option<NodeId> {
+        self.list
             .iter()
             .rev()
             .find(|item| {
-                !item.locked && item.clip.is_none_or(|c| c.contains(p)) && item.contains(p)
+                matches!(item.node.kind, NodeKind::Frame { .. })
+                    && !item.locked
+                    && item.clip.is_none_or(|c| c.contains(p))
+                    && item.rect.contains(p)
             })
-            .map(|item| Hit {
-                id: item.node.id.clone(),
-                handle: None,
-            })
+            .map(|item| item.node.id.clone())
     }
+}
+fn hit(list: &[DisplayItem], overlay: &Overlay, state: &EditorState, p: Point) -> Option<Hit> {
+    if let Some(id) = state.selection.first() {
+        let distance = |q: Point| (p.x - q.x).hypot(p.y - q.y);
+        if let Some((h, _)) = overlay
+            .handles
+            .iter()
+            .filter(|(_, q)| distance(*q) <= 5. / state.camera.zoom)
+            .min_by(|(_, a), (_, b)| distance(*a).total_cmp(&distance(*b)))
+        {
+            return Some(Hit {
+                id: id.clone(),
+                handle: Some(*h),
+            });
+        }
+    }
+    list.iter()
+        .rev()
+        .find(|item| !item.locked && item.clip.is_none_or(|c| c.contains(p)) && item.contains(p))
+        .map(|item| Hit {
+            id: item.node.id.clone(),
+            handle: None,
+        })
 }
 impl DisplayItem {
     fn contains(&self, p: Point) -> bool {

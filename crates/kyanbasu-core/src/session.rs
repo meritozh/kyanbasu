@@ -338,7 +338,10 @@ impl Session {
         let mut reset = false;
         let mut history_op = None;
         let count = cmds.len();
-        for (i, cmd) in cmds.into_iter().enumerate() {
+        // Lower against the current draft (including earlier commands in this
+        // batch), then apply through the same validation and history path.
+        let mut pending: VecDeque<_> = cmds.into_iter().enumerate().collect();
+        while let Some((i, cmd)) = pending.pop_front() {
             if let Some(g) = &draft.state.gesture
                 && !cmd.editor_only()
                 && (g.origin != origin
@@ -354,12 +357,16 @@ impl Session {
                 .at(i));
             }
             match cmd {
-                Command::Input { .. } => {
-                    return Err(DispatchError::new(
-                        ErrorKind::NotImplemented,
-                        "input tool machine unavailable",
-                    )
-                    .at(i));
+                Command::Input { event } => {
+                    draft.prune();
+                    let doc = &draft.version.doc;
+                    let commands = draft
+                        .state
+                        .lower(event, doc, &self.scene(doc))
+                        .map_err(|e| e.at(i))?;
+                    for command in commands.into_iter().rev() {
+                        pending.push_front((i, command));
+                    }
                 }
                 Command::BeginGesture {
                     label: gesture_label,
@@ -381,6 +388,7 @@ impl Session {
                         DispatchError::invalid("gesture", "no active gesture").at(i)
                     })?;
                     let start = draft.gesture_start.take().unwrap();
+                    draft.state.input.finish();
                     let entry = Entry::between(&start, &draft.version, g.label, g.origin);
                     if matches!(cmd, Command::CancelGesture) {
                         if let Some(entry) = entry {
@@ -459,6 +467,7 @@ impl Session {
             vec![]
         };
         let scene = self.scene(doc);
+        draft.state.cursor = draft.state.cursor_kind();
         let history =
             editor.commit_history(reset, history_op, entries, draft.state.gesture.is_none());
         let snapshot = scene.snapshot(
