@@ -357,7 +357,7 @@ extension `.kyan`.
 | `get_document{depth?}` | the document tree |
 | `query_nodes{ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit?}` | node search |
 | `get_node{id}` | one node in full |
-| `dispatch{commands, expected_rev?, label?}` | the batch tool; it returns `DispatchOk` or a structured error |
+| `dispatch{commands, expected_rev?, label?}` | apply a batch and return `DispatchOk` or a typed error |
 | `undo`, `redo` | history |
 | `get_editor_state` | editor state |
 | `get_changes{since_seq}` | the change log (ring of 4096; `resync_required` on overflow) |
@@ -370,7 +370,12 @@ Every handler calls `Session` APIs. None of them has its own mutation logic.
 
 **CLI.** `Kyanbasu --cli call <tool> '<json>'` and `--cli snapshot <out.png>`, over the same socket. Each CLI call is one connection and one origin (`mcp-<n>`); a gesture left open when it closes is cancelled.
 
-**Gesture ownership.** `Connection::drop` cancels a gesture owned by that connection's origin, so a crashed agent cannot leave the editor Busy once its socket closes. Success results carry `structuredContent`; error results carry the `DispatchError` as `structuredContent` with `isError: true` (see §7).
+**Gesture ownership.** `Connection::drop` cancels a gesture owned by that connection's origin, so a crashed agent cannot leave the editor Busy once its socket closes.
+
+**Tool results.** Only successes carry `structuredContent`, validated against the advertised `outputSchema`.
+On failure, `isError: true` accompanies one text block containing the [JSON error envelope](agent-api.md#errors).
+For rejected commands the envelope preserves the full `DispatchError`, including the command index and any
+gesture label. The CLI prints the envelope to stderr and exits with status 1.
 
 ## 4. Testing summary
 1. **Core unit and property tests (no GPU, no nsh):**
@@ -454,13 +459,14 @@ swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.0` in `ext/kyanbasu-native
 - **N1** A fresh press cancels the same origin's unfinished drag before hit-testing.
 - **N10** No-op batches skip publication. Hover changes reach local readers without evicting agent log entries.
 
-**Open review findings**
+**Fixed in `819effa`**
 
-Blocking:
-- **B1** Error results set `structuredContent` together with `isError`, and tools declare success-shaped `outputSchema`s
-  (`crates/kyanbasu-agent/src/tools.rs`). TypeScript MCP SDK clients (1.26–1.30, from source reading) validate
-  `structuredContent` against the schema first, so a `busy` or `stale_revision` error can surface as a schema error.
-  Proposed fix: return text-only error content, or a union output schema.
+- **B1** Tool errors carry typed JSON in a single text block and omit `structuredContent`. The agent e2e
+  validates successes against all 13 advertised schemas and checks the error envelope. Two TypeScript
+  SDK 1.30.0 clients using the deployed `Kyanbasu --mcp` bridge recovered the Busy gesture label and
+  validation field path. The CLI returned exit status 1 with JSON on stderr for validation and export failures.
+
+**Open review findings**
 
 Non-blocking: inspector edits dispatch without `expected_rev` and can
 overwrite concurrent agent edits (N2); an agent selection change during an opacity scrub cancels the scrub (N3);
@@ -468,5 +474,5 @@ pinch and Cmd+wheel open no gesture, so glyph buckets are re-rasterized every fr
 the editor mutex is held across open/save I/O (N7); a multi-selection containing a locked node fails the whole
 `PointerDown` (N8).
 
-Coverage gaps: no output-schema conformance test, the undo property test omits
+Coverage gaps: the undo property test omits
 move/reparent, duplicate and gesture cancel, and nothing tests live format change or atlas trim.
