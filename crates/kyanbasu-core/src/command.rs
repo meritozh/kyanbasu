@@ -1,0 +1,266 @@
+use crate::{NodeId, NodeInit, NodePatch};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Origin {
+    Ui,
+    Input,
+    Agent { client: String },
+    Cli,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    #[default]
+    Select,
+    Frame,
+    Rectangle,
+    Ellipse,
+    Text,
+    Hand,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionMode {
+    #[default]
+    Replace,
+    Add,
+    Toggle,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+    pub meta: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WheelMode {
+    Points,
+    Lines,
+    Pages,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Start,
+    Update,
+    End,
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InputEvent {
+    PointerDown {
+        x: f64,
+        y: f64,
+        clicks: u32,
+        #[serde(default)]
+        modifiers: Modifiers,
+    },
+    PointerMove {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        modifiers: Modifiers,
+    },
+    PointerUp {
+        x: f64,
+        y: f64,
+    },
+    #[serde(deserialize_with = "crate::model::no_fields")]
+    PointerCancel,
+    Hover {
+        x: f64,
+        y: f64,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+        mode: WheelMode,
+        #[serde(default)]
+        modifiers: Modifiers,
+    },
+    Pinch {
+        x: f64,
+        y: f64,
+        delta: f64,
+        phase: Phase,
+    },
+    Key {
+        key: String,
+        down: bool,
+        #[serde(default)]
+        modifiers: Modifiers,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    CreateNode {
+        id: Option<NodeId>,
+        parent: Option<NodeId>,
+        index: Option<usize>,
+        node: NodeInit,
+    },
+    DeleteNodes {
+        ids: Vec<NodeId>,
+    },
+    UpdateNode {
+        id: NodeId,
+        patch: NodePatch,
+    },
+    MoveNodes {
+        ids: Vec<NodeId>,
+        parent: Option<NodeId>,
+        index: Option<usize>,
+        preserve_world: bool,
+    },
+    DuplicateNodes {
+        ids: Vec<NodeId>,
+    },
+    SetDocumentName {
+        name: String,
+    },
+    SetSelection {
+        ids: Vec<NodeId>,
+        #[serde(default)]
+        mode: SelectionMode,
+    },
+    SetHover {
+        id: Option<NodeId>,
+    },
+    SetTool {
+        tool: Tool,
+    },
+    SetCamera {
+        x: f64,
+        y: f64,
+        zoom: f64,
+    },
+    ZoomToFit {
+        ids: Option<Vec<NodeId>>,
+    },
+    SetViewportSize {
+        width: f64,
+        height: f64,
+    },
+    SetLayerExpanded {
+        ids: Vec<NodeId>,
+        expanded: bool,
+    },
+    BeginGesture {
+        label: String,
+    },
+    #[serde(deserialize_with = "crate::model::no_fields")]
+    CommitGesture,
+    #[serde(deserialize_with = "crate::model::no_fields")]
+    CancelGesture,
+    Input {
+        event: InputEvent,
+    },
+    #[serde(deserialize_with = "crate::model::no_fields")]
+    Undo,
+    #[serde(deserialize_with = "crate::model::no_fields")]
+    Redo,
+    #[serde(deserialize_with = "crate::model::no_fields")]
+    NewDocument,
+    Open {
+        path: PathBuf,
+    },
+    Save {
+        path: Option<PathBuf>,
+    },
+}
+impl Command {
+    pub(crate) fn standalone(&self) -> bool {
+        matches!(
+            self,
+            Self::Undo | Self::Redo | Self::NewDocument | Self::Open { .. } | Self::Save { .. }
+        )
+    }
+    pub(crate) fn editor_only(&self) -> bool {
+        matches!(
+            self,
+            Self::SetSelection { .. }
+                | Self::SetHover { .. }
+                | Self::SetTool { .. }
+                | Self::SetCamera { .. }
+                | Self::ZoomToFit { .. }
+                | Self::SetViewportSize { .. }
+                | Self::SetLayerExpanded { .. }
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DispatchOk {
+    pub rev: u64,
+    pub seq: u64,
+    pub created_ids: Vec<NodeId>,
+    pub changed_ids: Vec<NodeId>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    NotFound,
+    Locked,
+    InvalidParent,
+    DuplicateId,
+    Validation { path: String },
+    StaleRevision,
+    Busy { gesture_label: String },
+    Io,
+    NotImplemented,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DispatchError {
+    pub index: usize,
+    pub kind: ErrorKind,
+    pub message: String,
+}
+impl DispatchError {
+    pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self {
+            index: 0,
+            kind,
+            message: message.into(),
+        }
+    }
+    pub(crate) fn invalid(path: &str, message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Validation { path: path.into() }, message)
+    }
+    pub(crate) fn at(mut self, index: usize) -> Self {
+        self.index = index;
+        self
+    }
+}
+impl std::fmt::Display for DispatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "command {} ({:?}): {}",
+            self.index, self.kind, self.message
+        )
+    }
+}
+impl std::error::Error for DispatchError {}
+pub(crate) type ResultOf<T> = Result<T, DispatchError>;
+pub(crate) fn require(ok: bool, path: &str) -> ResultOf<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(DispatchError::invalid(path, format!("invalid {path}")))
+    }
+}

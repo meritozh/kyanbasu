@@ -1,10 +1,30 @@
-//! Document model and editor commands.
+//! Shared document and editor engine. Session::dispatch serializes all writes.
+//! Readers can retain one [Session::snapshot] for consistent multi-query reads.
+//!
+//! A create command uses flat node properties, for example
+//! `{"type":"create_node","id":"card","node":{"kind":"frame","width":320}}`.
+//! Use a second create with `"parent":"card"` to attach a child. Move indices
+//! refer to the destination list after removal. Node-local positions and text
+//! sizes are in points. Camera translation and handle hit radii use view points.
+//! Omit a property to leave it alone, or send null to clear a stroke, shadow
+//! or explicit line height. Undo and cancel never recycle published IDs.
+mod command;
+mod document;
+mod file;
+mod geometry;
+mod history;
+mod model;
+mod session;
+mod snapshot;
+mod text;
+
+pub use command::*;
+pub use geometry::*;
+pub use model::*;
+pub use session::*;
+pub use snapshot::*;
+pub use text::*;
 
 pub fn default_document_name() -> &'static str {
     "Untitled"
-}
-
-#[test]
-fn new_document_has_a_name() {
-    assert!(!default_document_name().is_empty());
 }

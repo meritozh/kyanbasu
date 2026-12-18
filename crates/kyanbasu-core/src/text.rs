@@ -1,0 +1,227 @@
+use crate::{Node, NodeKind, Paint, TextAlign, TextSizing};
+use parking_lot::RwLock;
+use parley::{
+    Alignment, FontContext, FontFamily, FontWeight, Layout, LayoutContext, LineHeight,
+    PositionedLayoutItem, StyleProperty, fontique::Blob,
+};
+use serde::Serialize;
+use std::{collections::HashMap, sync::Arc};
+
+type Brush = [u8; 4];
+const _: fn() = || {
+    fn send<T: Send>() {}
+    fn shared<T: Send + Sync>() {}
+    send::<FontContext>();
+    send::<LayoutContext<Brush>>();
+    shared::<Layout<Brush>>();
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FontKey {
+    pub blob_id: u64,
+    pub index: u32,
+}
+pub type FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+#[derive(Default)]
+pub struct FontRegistry(RwLock<HashMap<FontKey, FontBytes>>);
+impl FontRegistry {
+    pub fn get(&self, key: FontKey) -> Option<FontBytes> {
+        self.0.read().get(&key).cloned()
+    }
+    fn insert(&self, font: &parley::FontData) -> FontKey {
+        let key = FontKey {
+            blob_id: font.data.id(),
+            index: font.index,
+        };
+        self.0
+            .write()
+            .entry(key)
+            .or_insert_with(|| font.data.clone().into_raw_parts().0);
+        key
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TextMetrics {
+    pub width: f32,
+    pub height: f32,
+    pub lines: Vec<LineMetrics>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LineMetrics {
+    pub baseline: f32,
+    pub height: f32,
+    pub advance: f32,
+    pub offset: f32,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Glyph {
+    pub id: u16,
+    pub x: f32,
+    pub y: f32,
+}
+#[derive(Clone, Debug)]
+pub struct TextRun {
+    pub font: FontKey,
+    pub font_size: f32,
+    pub normalized_coords: Vec<i16>,
+    pub embolden: bool,
+    pub skew: Option<f32>,
+    pub color: [u8; 4],
+    pub opacity: f32,
+    pub glyphs: Arc<[Glyph]>,
+}
+#[derive(Debug)]
+pub struct TextLayout {
+    pub metrics: Arc<TextMetrics>,
+    pub runs: Vec<TextRun>,
+}
+#[derive(PartialEq, Eq, Hash)]
+struct LayoutKey {
+    content: String,
+    family: String,
+    size: u32,
+    weight: u16,
+    line_height: Option<u32>,
+    spacing: u32,
+    align: TextAlign,
+    width: Option<u32>,
+}
+
+#[derive(Default)]
+pub(crate) struct TextService {
+    font_cx: FontContext,
+    layout_cx: LayoutContext<Brush>,
+    cache: HashMap<LayoutKey, Layout<Brush>>,
+}
+impl TextService {
+    pub fn new() -> Self {
+        let mut service = Self::default();
+        let bytes = include_bytes!("../../../assets/fonts/Inter-Regular.ttf").as_slice();
+        service
+            .font_cx
+            .collection
+            .register_fonts(Blob::new(Arc::new(bytes)), None);
+        service
+    }
+    pub fn layout(
+        &mut self,
+        n: &Node,
+        opacity: f32,
+        fonts: &FontRegistry,
+    ) -> Option<Arc<TextLayout>> {
+        let NodeKind::Text {
+            content,
+            font_family,
+            font_size,
+            font_weight,
+            line_height,
+            letter_spacing,
+            align,
+            sizing,
+        } = &n.kind
+        else {
+            return None;
+        };
+        let width = (*sizing != TextSizing::AutoWidth).then_some(n.width as f32);
+        let key = LayoutKey {
+            content: content.clone(),
+            family: font_family.clone(),
+            size: font_size.to_bits(),
+            weight: *font_weight,
+            line_height: line_height.map(f32::to_bits),
+            spacing: letter_spacing.to_bits(),
+            align: *align,
+            width: width.map(f32::to_bits),
+        };
+        if self.cache.len() >= 512 && !self.cache.contains_key(&key) {
+            self.cache.clear();
+        }
+        let layout = self.cache.entry(key).or_insert_with(|| {
+            let mut b = self
+                .layout_cx
+                .ranged_builder(&mut self.font_cx, content, 1.0, false);
+            b.push_default(StyleProperty::FontFamily(FontFamily::Source(
+                font_family.as_str().into(),
+            )));
+            b.push_default(StyleProperty::FontSize(*font_size));
+            b.push_default(StyleProperty::FontWeight(FontWeight::new(
+                *font_weight as f32,
+            )));
+            b.push_default(StyleProperty::LetterSpacing(*letter_spacing));
+            if let Some(h) = line_height {
+                b.push_default(StyleProperty::LineHeight(LineHeight::Absolute(*h)));
+            }
+            let mut layout = b.build(content);
+            // Parley 0.14 applies alignment in the line breaker's finish().
+            layout.set_alignment(
+                match align {
+                    TextAlign::Left => Alignment::Left,
+                    TextAlign::Right => Alignment::Right,
+                    TextAlign::Center => Alignment::Center,
+                    TextAlign::Justify => Alignment::Justify,
+                },
+                Default::default(),
+            );
+            layout.break_all_lines(width);
+            layout
+        });
+        let mut metrics = TextMetrics {
+            width: layout.full_width(),
+            height: layout.height(),
+            lines: vec![],
+        };
+        let mut runs = vec![];
+        // The complete paint stack (including gradients) remains on the display item.
+        let color = match n.fills.last() {
+            Some(Paint::Solid { color }) => color_bytes(color),
+            Some(Paint::LinearGradient { stops, .. }) => color_bytes(&stops[0].color),
+            None => [0; 4],
+        };
+        for line in layout.lines() {
+            let m = line.metrics();
+            metrics.lines.push(LineMetrics {
+                baseline: m.baseline,
+                height: m.line_height,
+                advance: m.advance,
+                offset: m.offset,
+            });
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(gr) = item else {
+                    continue;
+                };
+                let run = gr.run();
+                runs.push(TextRun {
+                    font: fonts.insert(run.font()),
+                    font_size: run.font_size(),
+                    normalized_coords: run
+                        .normalized_coords()
+                        .iter()
+                        .map(|c| c.to_bits())
+                        .collect(),
+                    embolden: run.synthesis().embolden(),
+                    skew: run.synthesis().skew(),
+                    color,
+                    opacity,
+                    glyphs: gr
+                        .positioned_glyphs()
+                        .map(|g| Glyph {
+                            id: g.id as u16,
+                            x: g.x,
+                            y: g.y,
+                        })
+                        .collect(),
+                });
+            }
+        }
+        Some(Arc::new(TextLayout {
+            metrics: Arc::new(metrics),
+            runs,
+        }))
+    }
+}
+fn color_bytes(s: &str) -> [u8; 4] {
+    u32::from_str_radix(&s[1..], 16)
+        .expect("validated color")
+        .to_be_bytes()
+}

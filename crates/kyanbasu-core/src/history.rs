@@ -1,0 +1,86 @@
+use crate::*;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct Version {
+    pub doc: Arc<Document>,
+    // Stable identity of this undo position, independent of publication revision.
+    pub token: u64,
+}
+struct Swap {
+    id: NodeId,
+    before: Option<Arc<Node>>,
+    after: Option<Arc<Node>>,
+}
+pub(crate) struct Entry {
+    pub label: String,
+    pub origin: Origin,
+    swaps: Vec<Swap>,
+    roots: Option<[Vec<NodeId>; 2]>,
+    names: [String; 2],
+    tokens: [u64; 2],
+}
+
+pub(crate) fn changed(before: &Document, after: &Document) -> Vec<NodeId> {
+    let mut ids: Vec<_> = before
+        .nodes
+        .iter()
+        .filter(|(id, n)| after.nodes.get(*id).is_none_or(|a| !Arc::ptr_eq(a, n)))
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.extend(
+        after
+            .nodes
+            .keys()
+            .filter(|id| !before.nodes.contains_key(*id))
+            .cloned(),
+    );
+    ids.sort_unstable();
+    ids
+}
+impl Entry {
+    pub fn between(a: &Version, b: &Version, label: String, origin: Origin) -> Option<Self> {
+        if Arc::ptr_eq(&a.doc, &b.doc) {
+            return None;
+        }
+        let (old, new) = (&a.doc, &b.doc);
+        let swaps: Vec<_> = changed(old, new)
+            .into_iter()
+            .map(|id| Swap {
+                id: id.clone(),
+                before: old.nodes.get(&id).cloned(),
+                after: new.nodes.get(&id).cloned(),
+            })
+            .collect();
+        let roots = (old.roots != new.roots).then(|| [old.roots.clone(), new.roots.clone()]);
+        if swaps.is_empty() && roots.is_none() && old.name == new.name {
+            return None;
+        }
+        Some(Self {
+            label,
+            origin,
+            swaps,
+            roots,
+            names: [old.name.clone(), new.name.clone()],
+            tokens: [a.token, b.token],
+        })
+    }
+    pub fn restore(&self, v: &mut Version, redo: bool) {
+        let i = usize::from(redo);
+        let d = Arc::make_mut(&mut v.doc);
+        for s in &self.swaps {
+            if let Some(node) = if redo { &s.after } else { &s.before } {
+                d.nodes.insert(s.id.clone(), node.clone());
+                d.retired.remove(&s.id);
+            } else {
+                d.nodes.remove(&s.id);
+                d.retired.insert(s.id.clone());
+            }
+        }
+        if let Some(roots) = &self.roots {
+            d.roots.clone_from(&roots[i]);
+        }
+        d.name.clone_from(&self.names[i]);
+        v.token = self.tokens[i];
+    }
+}

@@ -1,0 +1,141 @@
+use crate::*;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::{BufReader, BufWriter, Write},
+    path::Path,
+    sync::Arc,
+};
+use tempfile::NamedTempFile;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileData {
+    format: String,
+    version: u32,
+    document: Tree,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tree {
+    id: String,
+    name: String,
+    next_id: u64,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    retired: BTreeSet<NodeId>,
+    children: Vec<Value>,
+}
+
+fn io(e: impl std::fmt::Display) -> DispatchError {
+    DispatchError::new(ErrorKind::Io, e.to_string())
+}
+fn parse(e: serde_json::Error) -> DispatchError {
+    if e.is_io() {
+        io(e)
+    } else {
+        DispatchError::invalid("file", e.to_string())
+    }
+}
+impl Document {
+    pub(crate) fn nested(&self, ids: &[NodeId], depth: usize) -> Vec<Value> {
+        if depth == 0 {
+            return vec![];
+        }
+        ids.iter()
+            .map(|id| {
+                let node = &self.nodes[id];
+                let mut value = serde_json::to_value(node).expect("validated node");
+                value.as_object_mut().unwrap().remove("parent");
+                if let NodeKind::Frame { children, .. } = &node.kind {
+                    value["children"] = Value::Array(self.nested(children, depth - 1));
+                }
+                value
+            })
+            .collect()
+    }
+    pub(crate) fn save(&self, path: &Path) -> ResultOf<()> {
+        require(
+            path.extension().is_some_and(|ext| ext == "kyan"),
+            "path.extension",
+        )?;
+        let data = FileData {
+            format: "kyanbasu".into(),
+            version: self.version,
+            document: Tree {
+                id: self.id.clone(),
+                name: self.name.clone(),
+                next_id: self.next_id,
+                retired: self.retired.clone(),
+                children: self.nested(&self.roots, usize::MAX),
+            },
+        };
+        let mut temp =
+            NamedTempFile::new_in(path.parent().unwrap_or(Path::new("."))).map_err(io)?;
+        {
+            let mut out = BufWriter::new(temp.as_file_mut());
+            serde_json::to_writer_pretty(&mut out, &data).map_err(io)?;
+            out.flush().map_err(io)?;
+        }
+        temp.as_file().sync_all().map_err(io)?;
+        temp.persist(path).map_err(io)?;
+        Ok(())
+    }
+    pub(crate) fn open(path: &Path) -> ResultOf<Self> {
+        let data: FileData = serde_json::from_reader(BufReader::new(File::open(path).map_err(io)?))
+            .map_err(parse)?;
+        require(data.format == "kyanbasu", "format")?;
+        require(data.version == 1, "version")?;
+        let Tree {
+            id,
+            name,
+            next_id,
+            retired,
+            children,
+        } = data.document;
+        let mut doc = Self {
+            version: 1,
+            id,
+            name,
+            next_id,
+            retired,
+            nodes: NodeStore::new(),
+            roots: vec![],
+        };
+        for child in children {
+            let id = doc.import(child, None)?;
+            doc.roots.push(id);
+        }
+        doc.validate()?;
+        Ok(doc)
+    }
+    fn import(&mut self, mut value: Value, parent: Option<NodeId>) -> ResultOf<NodeId> {
+        let obj = value
+            .as_object_mut()
+            .ok_or_else(|| DispatchError::invalid("children", "expected a node"))?;
+        require(!obj.contains_key("parent"), "parent")?;
+        let nested = obj.remove("children");
+        let mut node: Node = serde_json::from_value(value).map_err(parse)?;
+        node.parent = parent;
+        if let Some(nested) = nested {
+            let NodeKind::Frame { children, .. } = &mut node.props.kind else {
+                return Err(DispatchError::invalid(
+                    "children",
+                    "only frames own children",
+                ));
+            };
+            let Value::Array(items) = nested else {
+                return Err(DispatchError::invalid("children", "expected an array"));
+            };
+            for item in items {
+                children.push(self.import(item, Some(node.id.clone()))?);
+            }
+        }
+        let id = node.id.clone();
+        if self.nodes.insert(id.clone(), Arc::new(node)).is_some() {
+            return Err(DispatchError::new(ErrorKind::DuplicateId, id));
+        }
+        Ok(id)
+    }
+}

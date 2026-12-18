@@ -1,0 +1,542 @@
+use crate::{
+    history::{Entry, Version, changed},
+    *,
+};
+use arc_swap::ArcSwap;
+use parking_lot::Mutex;
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
+};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+
+const LOG_SIZE: usize = 4096;
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Change {
+    pub seq: u64,
+    pub rev: u64,
+    pub origin: Origin,
+    pub label: String,
+    pub changed_ids: Vec<NodeId>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Changes {
+    pub seq: u64,
+    pub resync_required: bool,
+    pub changes: Vec<Change>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Document,
+    Editor,
+    History,
+    Meta,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Changed {
+    pub seq: u64,
+    pub kinds: Vec<ChangeKind>,
+}
+
+type Waker = dyn Fn() + Send + Sync;
+pub struct Session {
+    editor: Mutex<Editor>,
+    published: ArcSwap<RenderSnapshot>,
+    wakers: Mutex<HashMap<u64, Arc<Waker>>>,
+    text: Mutex<Option<TextService>>,
+    fonts: Arc<FontRegistry>,
+}
+struct Editor {
+    current: Draft,
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    log: VecDeque<Change>,
+    subscribers: Vec<UnboundedSender<Changed>>,
+}
+impl Editor {
+    fn commit_history(
+        &mut self,
+        reset: bool,
+        history_op: Option<bool>,
+        entries: Vec<Entry>,
+        idle: bool,
+    ) -> History {
+        if reset {
+            self.undo.clear();
+            self.redo.clear();
+        }
+        if let Some(redo) = history_op {
+            if redo {
+                let entry = self.redo.pop().unwrap();
+                self.undo.push(entry);
+            } else {
+                let entry = self.undo.pop().unwrap();
+                self.redo.push(entry);
+            }
+        }
+        if !entries.is_empty() {
+            self.redo.clear();
+            self.undo.extend(entries);
+        }
+        History {
+            can_undo: idle && !self.undo.is_empty(),
+            can_redo: idle && !self.redo.is_empty(),
+            undo_origin: self.undo.last().map(|e| e.origin.clone()),
+            redo_origin: self.redo.last().map(|e| e.origin.clone()),
+            undo_label: self.undo.last().map(|e| e.label.clone()),
+            redo_label: self.redo.last().map(|e| e.label.clone()),
+        }
+    }
+}
+
+// History stacks and the ring stay outside the draft. Only successful transactions
+// splice new entries into the stacks, and standalone undo/redo cannot partially fail.
+#[derive(Clone)]
+struct Draft {
+    version: Version,
+    gesture_start: Option<Version>,
+    state: EditorState,
+    meta: DocMeta,
+    saved: u64,
+    next_token: u64,
+}
+impl Draft {
+    fn new(doc: Document, generation: u64) -> Self {
+        let meta = DocMeta {
+            id: doc.id.clone(),
+            name: doc.name.clone(),
+            generation,
+            path: None,
+            dirty: false,
+        };
+        Self {
+            version: Version {
+                doc: Arc::new(doc),
+                token: 0,
+            },
+            gesture_start: None,
+            state: EditorState::default(),
+            meta,
+            saved: 0,
+            next_token: 1,
+        }
+    }
+    fn prune(&mut self) {
+        let nodes = &self.version.doc.nodes;
+        self.state.selection.retain(|id| nodes.contains_key(id));
+        self.state.expanded.retain(|id| nodes.contains_key(id));
+        if self
+            .state
+            .hover
+            .as_ref()
+            .is_some_and(|id| !nodes.contains_key(id))
+        {
+            self.state.hover = None;
+        }
+    }
+    fn edit_view(&mut self, c: Command, session: &Session) -> ResultOf<()> {
+        let doc = &self.version.doc;
+        let state = &mut self.state;
+        match c {
+            Command::SetSelection { ids, mode } => {
+                doc.check_ids(&ids)?;
+                let mut selected: HashSet<_> = state.selection.iter().cloned().collect();
+                if mode == SelectionMode::Replace {
+                    state.selection = ids;
+                } else {
+                    let mut add = vec![];
+                    for id in ids {
+                        if selected.insert(id.clone()) {
+                            add.push(id);
+                        } else if mode == SelectionMode::Toggle {
+                            selected.remove(&id);
+                        }
+                    }
+                    state.selection.retain(|id| selected.contains(id));
+                    state.selection.extend(add);
+                }
+            }
+            Command::SetHover { id } => {
+                if let Some(id) = &id {
+                    doc.get(id)?;
+                }
+                state.hover = id;
+            }
+            Command::SetTool { tool } => state.tool = tool,
+            Command::SetCamera { x, y, zoom } => {
+                require([x, y, zoom].into_iter().all(f64::is_finite), "camera")?;
+                state.camera = Camera::new(x, y, zoom);
+            }
+            Command::SetViewportSize { width, height } => {
+                require(
+                    [width, height]
+                        .into_iter()
+                        .all(|v| v.is_finite() && v >= 0.),
+                    "viewport",
+                )?;
+                state.viewport = Viewport { width, height };
+            }
+            Command::ZoomToFit { ids } => {
+                if let Some(ids) = &ids {
+                    doc.check_ids(ids)?;
+                }
+                if let Some(r) = session.scene(doc).bounds(ids.as_deref()) {
+                    require(
+                        state.viewport.width > 0. && state.viewport.height > 0.,
+                        "viewport",
+                    )?;
+                    state.camera = Camera::zoom_to_fit(r, state.viewport);
+                }
+            }
+            Command::SetLayerExpanded { ids, expanded } => {
+                for id in ids {
+                    require(
+                        matches!(doc.get(&id)?.kind, NodeKind::Frame { .. }),
+                        "frame",
+                    )?;
+                    if expanded {
+                        state.expanded.insert(id);
+                    } else {
+                        state.expanded.remove(&id);
+                    }
+                }
+            }
+            _ => unreachable!("not an editor command"),
+        }
+        Ok(())
+    }
+}
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Session {
+    pub fn new() -> Self {
+        let draft = Draft::new(Document::default(), 0);
+        let snapshot = Scene::default().snapshot(
+            0,
+            0,
+            draft.version.doc.clone(),
+            draft.state.clone(),
+            draft.meta.clone(),
+            History::default(),
+        );
+        Self {
+            editor: Mutex::new(Editor {
+                current: draft,
+                undo: vec![],
+                redo: vec![],
+                log: VecDeque::new(),
+                subscribers: vec![],
+            }),
+            published: ArcSwap::from_pointee(snapshot),
+            wakers: Mutex::default(),
+            text: Mutex::new(None),
+            fonts: Arc::default(),
+        }
+    }
+    pub fn snapshot(&self) -> Arc<RenderSnapshot> {
+        self.published.load_full()
+    }
+    pub fn fonts(&self) -> Arc<FontRegistry> {
+        self.fonts.clone()
+    }
+    pub fn register_waker(&self, key: u64, wake: Box<Waker>) {
+        self.wakers.lock().insert(key, Arc::from(wake));
+    }
+    pub fn unregister(&self, key: u64) {
+        self.wakers.lock().remove(&key);
+    }
+    pub fn subscribe(&self) -> UnboundedReceiver<Changed> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.editor.lock().subscribers.push(tx);
+        rx
+    }
+    pub fn changes_since(&self, seq: u64) -> Changes {
+        let e = self.editor.lock();
+        let latest = e.log.back().map_or(0, |c| c.seq);
+        let resync_required = seq > latest || e.log.front().is_some_and(|c| seq < c.seq - 1);
+        Changes {
+            seq: latest,
+            resync_required,
+            changes: if resync_required {
+                vec![]
+            } else {
+                e.log.iter().filter(|c| c.seq > seq).cloned().collect()
+            },
+        }
+    }
+    fn scene(&self, doc: &Arc<Document>) -> Scene {
+        let previous = self.published.load();
+        if Arc::ptr_eq(&previous.document, doc) {
+            previous.scene()
+        } else {
+            Scene::build(doc, &mut self.text.lock(), &self.fonts)
+        }
+    }
+    /// Applies an atomic batch. The optional revision checks document edits only.
+    /// Every successful batch advances seq, including view-only changes.
+    pub fn dispatch(
+        &self,
+        origin: Origin,
+        cmds: Vec<Command>,
+        expected_rev: Option<u64>,
+    ) -> ResultOf<DispatchOk> {
+        self.dispatch_labeled(origin, cmds, expected_rev, None)
+    }
+    pub fn dispatch_labeled(
+        &self,
+        origin: Origin,
+        cmds: Vec<Command>,
+        expected_rev: Option<u64>,
+        label: Option<String>,
+    ) -> ResultOf<DispatchOk> {
+        // Keep writers serialized through publication. Readers retain an immutable
+        // snapshot even during open/save. Wakers may re-enter dispatch.
+        let mut editor = self.editor.lock();
+        let previous = self.snapshot();
+        if expected_rev.is_some_and(|r| r != previous.rev) {
+            return Err(DispatchError::new(
+                ErrorKind::StaleRevision,
+                format!("current revision is {}", previous.rev),
+            ));
+        }
+        require(!cmds.is_empty(), "commands")?;
+        if cmds.len() > 1
+            && let Some(i) = cmds.iter().position(Command::standalone)
+        {
+            return Err(DispatchError::invalid(
+                "commands",
+                "history and file commands must be standalone",
+            )
+            .at(i));
+        }
+        let label = label.unwrap_or_else(|| match &cmds[0] {
+            Command::BeginGesture { label } => label.clone(),
+            Command::Undo => "Undo".into(),
+            Command::Redo => "Redo".into(),
+            Command::Open { .. } => "Open".into(),
+            Command::Save { .. } => "Save".into(),
+            Command::NewDocument => "New document".into(),
+            c if c.editor_only() => "Editor".into(),
+            _ => previous
+                .state
+                .gesture
+                .as_ref()
+                .map_or_else(|| "Edit".into(), |g| g.label.clone()),
+        });
+        let mut draft = editor.current.clone();
+        // Consecutive edits form one undo record. Gesture boundaries close a
+        // segment, and an unfinished gesture retains its own original version.
+        let mut base = draft.version.clone();
+        let mut entries = vec![];
+        let mut created = vec![];
+        let mut rebuild = false;
+        let mut reset = false;
+        let mut history_op = None;
+        let count = cmds.len();
+        for (i, cmd) in cmds.into_iter().enumerate() {
+            if let Some(g) = &draft.state.gesture
+                && !cmd.editor_only()
+                && (g.origin != origin
+                    || cmd.standalone()
+                    || matches!(cmd, Command::BeginGesture { .. }))
+            {
+                return Err(DispatchError::new(
+                    ErrorKind::Busy {
+                        gesture_label: g.label.clone(),
+                    },
+                    "gesture in progress",
+                )
+                .at(i));
+            }
+            match cmd {
+                Command::Input { .. } => {
+                    return Err(DispatchError::new(
+                        ErrorKind::NotImplemented,
+                        "input tool machine unavailable",
+                    )
+                    .at(i));
+                }
+                Command::BeginGesture {
+                    label: gesture_label,
+                } => {
+                    entries.extend(Entry::between(
+                        &base,
+                        &draft.version,
+                        label.clone(),
+                        origin.clone(),
+                    ));
+                    draft.gesture_start = Some(draft.version.clone());
+                    draft.state.gesture = Some(GestureInfo {
+                        origin: origin.clone(),
+                        label: gesture_label,
+                    });
+                }
+                Command::CommitGesture | Command::CancelGesture => {
+                    let g = draft.state.gesture.take().ok_or_else(|| {
+                        DispatchError::invalid("gesture", "no active gesture").at(i)
+                    })?;
+                    let start = draft.gesture_start.take().unwrap();
+                    let entry = Entry::between(&start, &draft.version, g.label, g.origin);
+                    if matches!(cmd, Command::CancelGesture) {
+                        if let Some(entry) = entry {
+                            entry.restore(&mut draft.version, false);
+                            rebuild = true;
+                        }
+                        draft.version.token = start.token;
+                    } else {
+                        entries.extend(entry);
+                    }
+                    base = draft.version.clone();
+                }
+                Command::Undo | Command::Redo => {
+                    let redo = matches!(cmd, Command::Redo);
+                    let stack = if redo { &editor.redo } else { &editor.undo };
+                    let entry = stack
+                        .last()
+                        .ok_or_else(|| DispatchError::invalid("history", "empty history"))?;
+                    entry.restore(&mut draft.version, redo);
+                    history_op = Some(redo);
+                    rebuild = true;
+                }
+                Command::Open { .. } | Command::NewDocument => {
+                    let (doc, path) = if let Command::Open { path } = cmd {
+                        (Document::open(&path)?, Some(path))
+                    } else {
+                        (Document::default(), None)
+                    };
+                    let viewport = draft.state.viewport;
+                    draft = Draft::new(doc, draft.meta.generation + 1);
+                    draft.state.viewport = viewport;
+                    draft.meta.path = path;
+                    reset = true;
+                    rebuild = true;
+                }
+                Command::Save { path } => {
+                    let path = path
+                        .or_else(|| draft.meta.path.clone())
+                        .ok_or_else(|| DispatchError::invalid("path", "save needs a path"))?;
+                    draft.version.doc.save(&path)?;
+                    draft.meta.path = Some(path);
+                    draft.saved = draft.version.token;
+                }
+                Command::SetDocumentName { name } if name == draft.version.doc.name => {}
+                c if c.editor_only() => draft.edit_view(c, self).map_err(|e| e.at(i))?,
+                c => {
+                    Arc::make_mut(&mut draft.version.doc)
+                        .apply(c, previous.rev + 1, &mut created)
+                        .map_err(|e| e.at(i))?;
+                    draft.version.token = draft.next_token;
+                    draft.next_token += 1;
+                    rebuild = true;
+                }
+            }
+        }
+        if rebuild {
+            draft.version.doc.validate().map_err(|e| e.at(count - 1))?;
+            draft.prune();
+            if !reset && history_op.is_none() && draft.gesture_start.is_none() {
+                entries.extend(Entry::between(
+                    &base,
+                    &draft.version,
+                    label.clone(),
+                    origin.clone(),
+                ));
+            }
+        }
+        let doc = &draft.version.doc;
+        draft.meta.name.clone_from(&doc.name);
+        draft.meta.dirty = draft.version.token != draft.saved;
+        let rev = previous.rev + u64::from(rebuild);
+        let seq = previous.seq + 1;
+        let ids = if rebuild {
+            changed(&previous.document, doc)
+        } else {
+            vec![]
+        };
+        let scene = self.scene(doc);
+        let history =
+            editor.commit_history(reset, history_op, entries, draft.state.gesture.is_none());
+        let snapshot = scene.snapshot(
+            rev,
+            seq,
+            doc.clone(),
+            draft.state.clone(),
+            draft.meta.clone(),
+            history,
+        );
+        let mut kinds = vec![];
+        if rebuild {
+            kinds.push(ChangeKind::Document);
+        }
+        if previous.state != snapshot.state {
+            kinds.push(ChangeKind::Editor);
+        }
+        if previous.history != snapshot.history {
+            kinds.push(ChangeKind::History);
+        }
+        if previous.meta != snapshot.meta {
+            kinds.push(ChangeKind::Meta);
+        }
+        editor.current = draft;
+        if editor.log.len() == LOG_SIZE {
+            editor.log.pop_front();
+        }
+        editor.log.push_back(Change {
+            seq,
+            rev,
+            origin,
+            label,
+            changed_ids: ids.clone(),
+        });
+        self.published.store(Arc::new(snapshot));
+        let event = Changed { seq, kinds };
+        editor.subscribers.retain(|s| s.send(event.clone()).is_ok());
+        drop(editor);
+        let wakes: Vec<_> = self.wakers.lock().values().cloned().collect();
+        for wake in wakes {
+            wake();
+        }
+        Ok(DispatchOk {
+            seq,
+            rev,
+            created_ids: created,
+            changed_ids: ids,
+        })
+    }
+
+    pub fn document_tree(&self, depth: Option<usize>) -> serde_json::Value {
+        self.published.load().document_tree(depth)
+    }
+    pub fn query_nodes(&self, filter: NodeFilter) -> Vec<NodeInfo> {
+        self.published.load().query_nodes(filter)
+    }
+    pub fn node(&self, id: &str) -> Option<NodeInfo> {
+        self.published.load().node(id)
+    }
+    pub fn editor_state(&self) -> EditorState {
+        self.published.load().state.clone()
+    }
+    pub fn hit_test(&self, point: Point, space: Space) -> Option<Hit> {
+        self.published.load().hit_test(point, space)
+    }
+    pub fn layer_rows(&self) -> Vec<LayerRow> {
+        self.published.load().layer_rows()
+    }
+    pub fn inspector(&self) -> Vec<NodeInfo> {
+        self.published.load().inspector()
+    }
+    pub fn history(&self) -> History {
+        self.published.load().history.clone()
+    }
+    pub fn tool_camera(&self) -> ToolCamera {
+        self.published.load().tool_camera()
+    }
+    pub fn doc_meta(&self) -> DocMeta {
+        self.published.load().meta.clone()
+    }
+}

@@ -1,0 +1,542 @@
+use kyanbasu_core::*;
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use std::{fs, sync::Arc};
+
+fn cmd(v: Value) -> Command {
+    serde_json::from_value(v).unwrap()
+}
+fn apply(s: &Session, c: Command) -> DispatchOk {
+    s.dispatch(Origin::Ui, vec![c], None).unwrap()
+}
+fn batch(s: &Session, v: Value) -> DispatchOk {
+    s.dispatch(Origin::Ui, serde_json::from_value(v).unwrap(), None)
+        .unwrap()
+}
+fn rect(id: Option<&str>) -> Command {
+    Command::CreateNode {
+        id: id.map(str::to_owned),
+        parent: None,
+        index: None,
+        node: NodeInit::default(),
+    }
+}
+fn edit(id: &str, x: f64) -> Command {
+    Command::UpdateNode {
+        id: id.into(),
+        patch: NodePatch {
+            x: Some(x),
+            ..Default::default()
+        },
+    }
+}
+fn begin() -> Command {
+    Command::BeginGesture {
+        label: "Drag".into(),
+    }
+}
+fn select(id: &str) -> Command {
+    Command::SetSelection {
+        ids: vec![id.into()],
+        mode: SelectionMode::Replace,
+    }
+}
+
+#[test]
+fn wire_commands() {
+    let cases = json!([
+    {"type":"create_node","id":"a","node":{"kind":"frame"}},
+    {"type":"update_node","id":"a","patch":{"shadow":null,"line_height":null}},
+    {"type":"delete_nodes","ids":["a"]},{"type":"duplicate_nodes","ids":["a"]},
+    {"type":"move_nodes","ids":["a"],"preserve_world":true},{"type":"set_document_name","name":"N"},
+    {"type":"set_selection","ids":[],"mode":"add"},{"type":"set_hover"},{"type":"set_tool","tool":"hand"},
+    {"type":"set_camera","x":1,"y":0,"zoom":1},{"type":"zoom_to_fit"},{"type":"set_viewport_size","width":20,"height":40},
+    {"type":"set_layer_expanded","ids":[],"expanded":false},
+    {"type":"begin_gesture","label":"Move"},{"type":"commit_gesture"},{"type":"cancel_gesture"},
+    {"type":"input","event":{"type":"pointer_down","x":1,"y":2,"clicks":1}},
+    {"type":"input","event":{"type":"pointer_move","x":1,"y":2}},
+    {"type":"input","event":{"type":"pointer_up","x":1,"y":2}},
+    {"type":"input","event":{"type":"pointer_cancel"}},
+    {"type":"input","event":{"type":"hover","x":1,"y":2}},
+    {"type":"input","event":{"type":"wheel","x":1,"y":2,"dx":3,"dy":4,"mode":"points"}},
+    {"type":"input","event":{"type":"pinch","x":1,"y":2,"delta":0.5,"phase":"start"}},
+    {"type":"input","event":{"type":"key","key":"R","down":true}},
+    {"type":"undo"},{"type":"redo"},{"type":"new_document"},{"type":"open","path":"a.kyan"},{"type":"save"}
+    ]);
+    for v in cases.as_array().unwrap() {
+        let c = cmd(v.clone());
+        assert_eq!(
+            c,
+            serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap()
+        );
+    }
+    let schema = serde_json::to_value(schemars::schema_for!(Command)).unwrap();
+    assert_eq!(
+        schema["$defs"]["NodeInit"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(schema.to_string().contains("create_node"));
+}
+#[test]
+fn rollback_and_ids() {
+    let s = Session::new();
+    let before = s.snapshot();
+    let err = s
+        .dispatch(
+            Origin::Ui,
+            vec![rect(None), select("n1"), begin(), edit("n1", f64::NAN)],
+            Some(0),
+        )
+        .unwrap_err();
+    assert_eq!(err.index, 3);
+    assert!(Arc::ptr_eq(&s.snapshot(), &before));
+    assert!(s.changes_since(0).changes.is_empty());
+    assert!(!s.history().can_undo);
+    for id in ["", "$", "a.b", "a b", "あ", &"a".repeat(65)] {
+        assert!(s.dispatch(Origin::Ui, vec![rect(Some(id))], None).is_err());
+    }
+    let ok = s
+        .dispatch(
+            Origin::Ui,
+            vec![rect(Some("n1")), rect(None), edit("n2", 12.)],
+            Some(0),
+        )
+        .unwrap();
+    assert_eq!(ok.created_ids, ["n1", "n2"]);
+    assert_eq!(s.node("n2").unwrap().node.x, 12.);
+    assert_eq!(
+        s.dispatch(Origin::Ui, vec![Command::Undo], Some(0))
+            .unwrap_err()
+            .kind,
+        ErrorKind::StaleRevision
+    );
+    apply(&s, Command::Undo);
+    assert_eq!(
+        s.dispatch(Origin::Ui, vec![rect(Some("n1"))], None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::DuplicateId
+    );
+    assert_eq!(apply(&s, rect(None)).created_ids, ["n3"]);
+    assert!(!s.history().can_redo);
+    assert!(
+        s.dispatch(Origin::Ui, vec![rect(None), Command::Undo], None)
+            .is_err()
+    );
+}
+#[test]
+fn gesture_and_busy() {
+    let s = Session::new();
+    apply(&s, rect(Some("n")));
+    let initial = s.node("n").unwrap();
+    apply(&s, begin());
+    for i in 1..=10 {
+        apply(&s, edit("n", i as f64));
+    }
+    assert_eq!(s.node("n").unwrap().node.x, 10.);
+    let rev = s.snapshot().rev;
+    let e = s
+        .dispatch(Origin::Cli, vec![select("n"), edit("n", 4.)], None)
+        .unwrap_err();
+    assert_eq!(
+        e.kind,
+        ErrorKind::Busy {
+            gesture_label: "Drag".into()
+        }
+    );
+    assert_eq!(e.index, 1);
+    assert!(s.editor_state().selection.is_empty());
+    s.dispatch(Origin::Cli, vec![select("n")], None).unwrap();
+    assert_eq!(s.snapshot().rev, rev);
+    assert!(
+        s.dispatch(Origin::Cli, vec![Command::CancelGesture], None)
+            .is_err()
+    );
+    assert!(
+        s.dispatch(
+            Origin::Ui,
+            vec![Command::CommitGesture, edit("missing", 1.)],
+            None
+        )
+        .is_err()
+    );
+    assert!(s.editor_state().gesture.is_some());
+    apply(&s, Command::CommitGesture);
+    assert_eq!(s.history().undo_label.as_deref(), Some("Drag"));
+    apply(&s, Command::Undo);
+    assert!(Arc::ptr_eq(&initial.node, &s.node("n").unwrap().node));
+    apply(&s, begin());
+    apply(&s, edit("n", 22.));
+    apply(&s, Command::CancelGesture);
+    assert!(Arc::ptr_eq(&initial.node, &s.node("n").unwrap().node));
+    apply(&s, Command::Redo);
+    assert_eq!(s.node("n").unwrap().node.x, 10.);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn undo_redo(steps in prop::collection::vec((0u8..4, -5000i32..5000), 1..32)) {
+        let s = Session::new();
+        apply(&s, rect(Some("a")));
+        let mut versions = vec![s.snapshot()];
+        for (op, x) in steps {
+            let snap = s.snapshot();
+            let command = match op {
+                0 => rect(None),
+                1 => Command::SetDocumentName { name: format!("{x}-{}", versions.len()) },
+                2 if snap.document.roots.len() > 1 => Command::DeleteNodes {
+                    ids: vec![snap.document.roots.last().unwrap().clone()]
+                },
+                _ => edit("a", x as f64 / 7.),
+            };
+            apply(&s, command);
+            versions.push(s.snapshot());
+        }
+        let undo = versions.iter().rev().skip(1).map(|v| (Command::Undo, v));
+        let redo = versions.iter().skip(1).map(|v| (Command::Redo, v));
+        for (command, expected) in undo.chain(redo) {
+            apply(&s, command);
+            let now = s.snapshot();
+            // Allocated ids stay reserved even when undo removes their nodes.
+            prop_assert_eq!(&now.document.nodes, &expected.document.nodes);
+            prop_assert_eq!(&now.document.roots, &expected.document.roots);
+            prop_assert_eq!(&now.document.name, &expected.document.name);
+        }
+    }
+}
+
+#[test]
+fn tree_move_duplicate_delete() {
+    let s = Session::new();
+    batch(
+        &s,
+        json!([
+        {"type":"create_node","id":"f","node":{"kind":"frame","x":100}},
+        {"type":"create_node","id":"g","parent":"f","node":{"kind":"frame","x":20}},
+        {"type":"create_node","id":"a","parent":"g","node":{"kind":"rectangle","x":4}},
+        {"type":"set_layer_expanded","ids":["f","g"],"expanded":true}
+        ]),
+    );
+    assert_eq!(s.layer_rows()[2].depth, 2);
+    assert_eq!(s.node("a").unwrap().bounds.x, 124.);
+    assert_eq!(
+        s.document_tree(Some(1))["children"][0]["children"],
+        json!([])
+    );
+    assert!(
+        s.dispatch(
+            Origin::Ui,
+            vec![cmd(
+                json!({"type":"move_nodes","ids":["f"],"parent":"g","preserve_world":true})
+            )],
+            None
+        )
+        .is_err()
+    );
+    let result = apply(
+        &s,
+        Command::DuplicateNodes {
+            ids: vec!["g".into(), "a".into()],
+        },
+    );
+    assert_eq!(result.created_ids, ["n1", "n2"]);
+    assert_eq!(s.node("n2").unwrap().node.parent.as_deref(), Some("n1"));
+    apply(
+        &s,
+        cmd(json!({"type":"move_nodes","ids":["a"],"index":0,"preserve_world":true})),
+    );
+    assert_eq!(s.node("a").unwrap().node.x, 124.);
+    assert_eq!(s.snapshot().document.roots, ["a", "f"]);
+    apply(
+        &s,
+        Command::DeleteNodes {
+            ids: vec!["f".into()],
+        },
+    );
+    assert_eq!(s.snapshot().document.nodes.len(), 1);
+    apply(&s, Command::Undo);
+    s.snapshot().document.validate().unwrap();
+    assert_eq!(
+        s.query_nodes(NodeFilter {
+            parent: Some("f".into()),
+            ..Default::default()
+        })
+        .len(),
+        2
+    );
+}
+
+#[test]
+fn hit_camera_and_projections() {
+    let s = Session::new();
+    batch(
+        &s,
+        json!([
+        {"type":"create_node","id":"bottom","node":{"kind":"rectangle","width":300}},
+        {"type":"create_node","id":"f","node":{"kind":"frame","x":20}},
+        {"type":"create_node","parent":"f","id":"e","node":{"kind":"ellipse","x":50}},
+        {"type":"create_node","id":"hidden","node":{"kind":"rectangle","visible":false}},
+        {"type":"create_node","id":"lock","node":{"kind":"rectangle","locked":true}}
+        ]),
+    );
+    let hit = |x, y| s.hit_test(Point { x, y }, Space::World).unwrap().id;
+    assert_eq!(hit(90., 50.), "e");
+    assert_eq!(hit(71., 1.), "f");
+    assert_eq!(hit(130., 50.), "bottom");
+    apply(
+        &s,
+        cmd(json!({"type":"update_node","id":"f","patch":{"locked":true}})),
+    );
+    assert_eq!(hit(90., 50.), "bottom");
+    apply(&s, Command::Undo);
+    apply(&s, select("f"));
+    assert_eq!(s.inspector()[0].node.id, "f");
+    let camera = Camera::new(33., -17., 1.5);
+    let p = Point { x: 80., y: 111. };
+    for delta in [-1., 0.33, 1e5] {
+        let z = camera.anchored_zoom(p, delta);
+        assert!((0.02..=256.).contains(&z.zoom));
+        let q = z.world_to_view(camera.view_to_world(p));
+        assert!((q.x - p.x).abs() + (q.y - p.y).abs() < 1e-9);
+    }
+    batch(
+        &s,
+        json!([{"type":"set_viewport_size","width":400,"height":200},{"type":"zoom_to_fit","ids":["f"]}]),
+    );
+    assert_eq!(s.tool_camera().camera, Camera::new(60., 0., 2.));
+    assert_eq!(
+        s.hit_test(Point { x: 103., y: 0. }, Space::View)
+            .unwrap()
+            .handle,
+        Some(Handle::TopLeft)
+    );
+    assert!(
+        s.hit_test(Point { x: 106., y: 0. }, Space::View)
+            .unwrap()
+            .handle
+            .is_none()
+    );
+}
+
+#[test]
+fn file_roundtrip_and_staging() {
+    let s = Session::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("card.kyan");
+    batch(
+        &s,
+        json!([
+        {"type":"create_node","id":"f","node":{"kind":"frame","clip_content":false}},
+        {"type":"create_node","parent":"f","id":"box","node":{"kind":"rectangle","x":0.1234567890123456,
+        "corner_radius":[1,2,3,4],"fills":[{"type":"linear_gradient","from":[0,0],"to":[1,1],"stops":[{"offset":0,"color":"#000000ff"},{"offset":1,"color":"#ffffffff"}]}],
+        "stroke":{"paint":{"type":"solid","color":"#ffff00ff"},"width":2,"align":"outside"},
+        "shadow":{"color":"#ffaa0077","x":0,"y":2,"blur":4,"spread":1}}},
+        {"type":"create_node","node":{"kind":"text","content":"日本語"}},
+        {"type":"set_selection","ids":["box"]}
+        ]),
+    );
+    let original = s.snapshot();
+    apply(
+        &s,
+        Command::Save {
+            path: Some(path.clone()),
+        },
+    );
+    assert!(!s.doc_meta().dirty);
+    let bytes = fs::read(&path).unwrap();
+    let mut json: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["document"]["children"][0]["children"][0]["id"], "box");
+    apply(
+        &s,
+        cmd(json!({"type":"update_node","id":"box","patch":{"shadow":null}})),
+    );
+    assert!(s.node("box").unwrap().node.shadow.is_none());
+    assert!(s.doc_meta().dirty);
+    apply(&s, Command::Undo);
+    assert!(!s.doc_meta().dirty);
+    apply(&s, Command::Redo);
+    assert!(s.doc_meta().dirty);
+    let open = Command::Open { path: path.clone() };
+    for bad in [
+        json!({"format":"kyanbasu","version":2,"document":json["document"]}),
+        {
+            json["document"]["children"][0]["children"][0]["width"] = json!(0);
+            json
+        },
+    ] {
+        fs::write(&path, bad.to_string()).unwrap();
+        let before = s.snapshot();
+        assert!(s.dispatch(Origin::Ui, vec![open.clone()], None).is_err());
+        assert!(Arc::ptr_eq(&before, &s.snapshot()));
+    }
+    fs::write(&path, &bytes).unwrap();
+    apply(&s, open);
+    assert_eq!(s.snapshot().document, original.document);
+    assert!(s.editor_state().selection.is_empty());
+    assert!(!s.history().can_undo);
+    assert_eq!(s.doc_meta().generation, 1);
+    apply(&s, Command::Save { path: None });
+    assert_eq!(bytes, fs::read(path).unwrap());
+}
+
+#[test]
+fn text_bounds_and_runs() {
+    let s = Session::new();
+    batch(
+        &s,
+        json!([
+        {"type":"create_node","id":"a","node":{"kind":"text","font_family":"Inter","content":"hello hello hello","font_size":20,"width":70,"line_height":28,"opacity":0.5,"fills":[{"type":"solid","color":"#112233ff"}]}},
+        {"type":"create_node","id":"j","node":{"kind":"text","content":"キャンバス 画布","sizing":"auto_width","width":10}},
+        {"type":"set_selection","ids":["a"]}
+        ]),
+    );
+    let a = s.node("a").unwrap();
+    let metrics = a.text_metrics.as_ref().unwrap();
+    assert_eq!(metrics.lines.len(), 3);
+    assert_eq!(a.bounds.width, 70.);
+    assert!((a.bounds.height - 84.).abs() < 1.);
+    assert_eq!(a, s.inspector()[0]);
+    let j = s.node("j").unwrap();
+    assert!(j.bounds.width > 10. && j.bounds.height > 0.);
+    assert_eq!(j.text_metrics.unwrap().lines.len(), 1);
+    let snap = s.snapshot();
+    let runs = &snap.display_list[0].text.as_ref().unwrap().runs;
+    assert!(runs.len() >= 3);
+    let inter = s.fonts().get(runs[0].font).unwrap();
+    assert!(inter.as_ref().as_ref() == include_bytes!("../../../assets/fonts/Inter-Regular.ttf"));
+    #[cfg(target_os = "macos")]
+    assert!(
+        snap.display_list[1]
+            .text
+            .as_ref()
+            .unwrap()
+            .runs
+            .iter()
+            .flat_map(|r| r.glyphs.iter())
+            .filter(|g| g.id != 0)
+            .count()
+            >= 7
+    );
+    for r in runs {
+        assert_eq!(r.font_size, 20.);
+        assert_eq!(r.color, [17, 34, 51, 255]);
+        assert_eq!(r.opacity, 0.5);
+        assert!(s.fonts().get(r.font).unwrap().as_ref().as_ref().len() > 1000);
+        assert!(r.glyphs.iter().any(|g| g.id != 0 && g.y > 0. && g.x >= 0.));
+    }
+    apply(
+        &s,
+        Command::SetCamera {
+            x: 13.,
+            y: 6.,
+            zoom: 200.,
+        },
+    );
+    assert_eq!(a, s.node("a").unwrap());
+    assert!(Arc::ptr_eq(&snap.display_list, &s.snapshot().display_list));
+    apply(
+        &s,
+        cmd(json!({"type":"update_node","id":"a","patch":{"sizing":"auto_width"}})),
+    );
+    let auto = s.node("a").unwrap();
+    assert!(auto.bounds.width > 100.);
+    assert_eq!(auto.text_metrics.unwrap().lines.len(), 1);
+    apply(
+        &s,
+        cmd(json!({"type":"update_node","id":"a","patch":{"sizing":"fixed","height":10}})),
+    );
+    let fixed = s.node("a").unwrap();
+    assert_eq!(fixed.bounds.height, 10.);
+    assert_eq!(fixed.text_metrics.unwrap().lines.len(), 3);
+}
+
+#[test]
+fn publish_and_ring() {
+    let s = Arc::new(Session::new());
+    let mut rx = s.subscribe();
+    let weak = Arc::downgrade(&s);
+    s.register_waker(
+        3,
+        Box::new(move || {
+            let s = weak.upgrade().unwrap();
+            assert_eq!(s.snapshot().seq, 1);
+            assert_eq!(s.changes_since(0).seq, 1);
+            s.unregister(3);
+        }),
+    );
+    apply(&s, rect(None));
+    assert_eq!(rx.try_recv().unwrap().seq, 1);
+    drop(rx);
+    for _ in 0..4096 {
+        apply(&s, Command::SetTool { tool: Tool::Select });
+    }
+    assert!(s.changes_since(0).resync_required);
+    assert_eq!(s.changes_since(1).changes.len(), 4096);
+    assert_eq!(s.changes_since(4096).changes[0].seq, 4097);
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let s = s.clone();
+            std::thread::spawn(move || s.dispatch(Origin::Cli, vec![rect(None)], Some(1)))
+        })
+        .collect();
+    assert_eq!(
+        threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(Result::is_ok)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn validation_and_ownership() {
+    let s = Session::new();
+    for node in [
+        json!({"kind":"rectangle","height":0.009}),
+        json!({"kind":"ellipse","corner_radius":[1,2,3,4]}),
+        json!({"kind":"text","font_size":0}),
+        json!({"kind":"frame","children":["missing"]}),
+        json!({"kind":"text","shadow":{"x":0,"y":0,"blur":1,"spread":0,"color":"#000000ff"}}),
+        json!({"kind":"rectangle","fills":[{"type":"solid","color":"#fff"}]}),
+        json!({"kind":"rectangle","fills":[{"type":"linear_gradient","from":[0,0],"to":[1,1],"stops":[{"offset":1,"color":"#000000ff"},{"offset":0,"color":"#ffffffff"}]}]}),
+    ] {
+        let c = cmd(json!({"type":"create_node","node":node}));
+        assert!(matches!(
+            s.dispatch(Origin::Ui, vec![c], None).unwrap_err().kind,
+            ErrorKind::Validation { .. }
+        ));
+    }
+    batch(
+        &s,
+        json!([
+            {"type":"create_node","id":"f","node":{"kind":"frame"}},
+            {"type":"create_node","parent":"f","id":"a","node":{"kind":"rectangle"}},
+            {"type":"update_node","id":"f","patch":{"locked":true}}
+        ]),
+    );
+    assert_eq!(
+        s.dispatch(Origin::Cli, vec![edit("a", 1.)], None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Locked
+    );
+    apply(
+        &s,
+        cmd(json!({"type":"update_node","id":"f","patch":{"locked":false}})),
+    );
+    apply(&s, edit("a", 1.));
+    let mut d = (*s.snapshot().document).clone();
+    d.roots.push("a".into());
+    assert!(d.validate().is_err());
+    d.roots.clear();
+    assert!(d.validate().is_err());
+    assert!(
+        serde_json::from_value::<NodeInit>(json!({"kind":"rectangle","children":["orphan"]}))
+            .is_err()
+    );
+}
