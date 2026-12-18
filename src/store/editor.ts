@@ -47,10 +47,29 @@ export function dispatch(...commands: Command[]) {
   if (result.message) report(result.message);
 }
 
-export function edit(patch: (n: Node) => Partial<Node>, scrub = false) {
-  const commands: Command[] = nodes().map((n) => ({ type: "update_node", id: n.id, patch: patch(n) }));
+export function edit(patch: Partial<Omit<Node, "fills" | "stroke" | "shadow">>, scrub = false) {
+  const commands: Command[] = nodes().map((n) => ({ type: "update_node", id: n.id, patch }));
   if (scrub && !Kyanbasu.scrubbing()) commands.unshift({ type: "begin_gesture", label: "Opacity" });
   dispatch(...commands);
+}
+
+type PaintEdit =
+  | { append_fill: Paint }
+  | { fill_mode: { index: number; mode: string } }
+  | { fill_color: { index: number; color: string; end: boolean } }
+  | { stroke_enabled: boolean }
+  | { stroke_color: string }
+  | { stroke_width: number }
+  | { stroke_align: string }
+  | { shadow_visible: boolean }
+  | { shadow_color: string }
+  | { shadow_x: number }
+  | { shadow_y: number }
+  | { shadow_blur: number }
+  | { shadow_spread: number };
+
+export function editPaint(edit: PaintEdit) {
+  dispatch(...nodes().map(({ id }) => ({ type: "edit_paint", id, edit })));
 }
 
 export function endScrub(cancel = false) {

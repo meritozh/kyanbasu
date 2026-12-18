@@ -618,3 +618,123 @@ fn changing_hover_publishes_without_evicting_edits() {
     apply(&s, edit("a", 5.));
     assert_eq!(s.changes_since(1).changes[0].seq, 5002);
 }
+
+#[test]
+fn stale_inspector_edits_preserve_agent_paint_and_history() {
+    let s = Session::new();
+    batch(
+        &s,
+        json!([
+            {"type":"create_node","id":"a","node":{"kind":"rectangle"}},
+            {"type":"set_selection","ids":["a"]},
+            {"type":"edit_paint","id":"a","edit":{"stroke_enabled":true}},
+            {"type":"edit_paint","id":"a","edit":{"shadow_visible":true}},
+            {"type":"edit_paint","id":"a","edit":{"fill_mode":{"index":0,"mode":"linear"}}}
+        ]),
+    );
+    let stale = s.inspector().remove(0).node;
+    let agent = Origin::Agent {
+        client: "test".into(),
+    };
+    let patch = json!({
+        "fills":[
+            {"type":"linear_gradient","from":[0,1],"to":[1,0],"stops":[
+                {"offset":0,"color":"#112233ff"},
+                {"offset":0.5,"color":"#abcdef80"},
+                {"offset":1,"color":"#ffffffff"}
+            ]},
+            {"type":"solid","color":"#aabbccff"}
+        ],
+        "stroke":{"paint":{"type":"solid","color":"#00ff00ff"},"align":"outside","width":1},
+        "shadow":{"color":"#00000040","x":9,"y":2,"blur":10,"spread":1,"visible":false}
+    });
+    s.dispatch(
+        agent.clone(),
+        vec![cmd(json!({"type":"update_node","id":"a","patch":patch}))],
+        None,
+    )
+    .unwrap();
+    let latest = s.node("a").unwrap().node;
+    assert_ne!(latest.fills, stale.fills);
+    let width = stale.stroke.as_ref().unwrap().width + 3.;
+    let paint = |edit: Value| cmd(json!({"type":"edit_paint","id":stale.id,"edit":edit}));
+    apply(&s, paint(json!({"stroke_width":width})));
+    let mut expected = latest.props.clone();
+    expected.stroke.as_mut().unwrap().width = width;
+    assert_eq!(s.node("a").unwrap().node.props, expected);
+
+    s.dispatch(
+        Origin::Ui,
+        vec![
+            paint(json!({"fill_color":{"index":0,"end":true,"color":"#ff00ffff"}})),
+            paint(json!({"shadow_blur":24})),
+        ],
+        None,
+    )
+    .unwrap();
+    let Paint::LinearGradient { stops, .. } = &mut expected.fills[0] else {
+        unreachable!()
+    };
+    stops[2].color = "#ff00ffff".into();
+    expected.shadow.as_mut().unwrap().blur = 24.;
+    assert_eq!(s.node("a").unwrap().node.props, expected);
+    apply(&s, Command::Undo);
+    assert_eq!(
+        s.node("a").unwrap().node.stroke.as_ref().unwrap().width,
+        width
+    );
+    apply(&s, Command::Undo);
+    assert_eq!(s.node("a").unwrap().node, latest);
+    assert_eq!(s.history().undo_origin, Some(agent));
+}
+
+#[test]
+fn missing_or_locked_paint_target_rolls_back_the_selection() {
+    let s = Session::new();
+    batch(
+        &s,
+        json!([
+            {"type":"create_node","id":"a","node":{"kind":"rectangle"}},
+            {"type":"create_node","id":"b","node":{"kind":"rectangle","locked":true}},
+            {"type":"edit_paint","id":"a","edit":{"stroke_enabled":true}}
+        ]),
+    );
+    let before = s.snapshot();
+    for (id, edit, kind) in [
+        (
+            "a",
+            json!({"fill_color":{"index":1,"end":false,"color":"#123456ff"}}),
+            ErrorKind::Validation {
+                path: "fills.index".into(),
+            },
+        ),
+        (
+            "a",
+            json!({"shadow_x":7}),
+            ErrorKind::Validation {
+                path: "shadow".into(),
+            },
+        ),
+        (
+            "a",
+            json!({"stroke_width":-1}),
+            ErrorKind::Validation {
+                path: "stroke.width".into(),
+            },
+        ),
+        ("b", json!({"stroke_enabled":true}), ErrorKind::Locked),
+    ] {
+        let err = s
+            .dispatch(
+                Origin::Ui,
+                vec![
+                    cmd(json!({"type":"edit_paint","id":"a","edit":{"stroke_width":3}})),
+                    cmd(json!({"type":"edit_paint","id":id,"edit":edit})),
+                ],
+                None,
+            )
+            .unwrap_err();
+        assert_eq!((err.index, err.kind), (1, kind));
+        assert!(Arc::ptr_eq(&before, &s.snapshot()));
+    }
+}

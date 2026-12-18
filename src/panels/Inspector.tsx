@@ -3,12 +3,11 @@ import { Action, Field, PercentSlider, report, Section } from "../ui/Controls";
 import {
   docMeta,
   edit,
+  editPaint,
   endScrub,
   nodes,
   type Node,
   type Paint,
-  type Shadow,
-  type Stroke,
 } from "../store/editor";
 
 type Value = string | number | boolean | undefined;
@@ -70,20 +69,20 @@ function Choices(props: { options: string[]; value?: string; onChoose: (value: s
 
 function Layout() {
   const opacity = () => common((n) => n.opacity * 100);
-  const setOpacity = (value: number, scrub = false) => edit(() => ({ opacity: value / 100 }), scrub);
+  const setOpacity = (value: number, scrub = false) => edit({ opacity: value / 100 }, scrub);
   cleanup(() => endScrub(true));
   return (
     <Section title={nodes().length === 1 ? "Design" : nodes().length + " selected"}>
       <View class="flex-row">
-        <Field label="Name" value={common((n) => n.name)} onCommit={(name) => edit(() => ({ name }))} />
+        <Field label="Name" value={common((n) => n.name)} onCommit={(name) => edit({ name })} />
       </View>
       <View class="flex-row gap-2">
-        <Numeric label="X" value={common((n) => n.x)} commit={(x) => edit(() => ({ x }))} />
-        <Numeric label="Y" value={common((n) => n.y)} commit={(y) => edit(() => ({ y }))} />
+        <Numeric label="X" value={common((n) => n.x)} commit={(x) => edit({ x })} />
+        <Numeric label="Y" value={common((n) => n.y)} commit={(y) => edit({ y })} />
       </View>
       <View class="flex-row gap-2">
-        <Numeric label="W" value={common((n) => n.width)} commit={(width) => edit(() => ({ width }))} />
-        <Numeric label="H" value={common((n) => n.height)} commit={(height) => edit(() => ({ height }))} />
+        <Numeric label="W" value={common((n) => n.width)} commit={(width) => edit({ width })} />
+        <Numeric label="H" value={common((n) => n.height)} commit={(height) => edit({ height })} />
       </View>
       <View class="flex-row gap-2">
         <Numeric label="Opacity %" value={opacity()} commit={setOpacity} />
@@ -93,7 +92,7 @@ function Layout() {
             value={common((n) =>
               n.corner_radius.every((r) => r === n.corner_radius[0]) ? n.corner_radius[0] : undefined,
             )}
-            commit={(r) => edit(() => ({ corner_radius: [r, r, r, r] }))}
+            commit={(r) => edit({ corner_radius: [r, r, r, r] })}
           />
         </If>
       </View>
@@ -114,25 +113,25 @@ function Typography() {
           label="Content"
           multiline
           value={common((n) => n.content)}
-          onCommit={(content) => edit(() => ({ content }))}
+          onCommit={(content) => edit({ content })}
         />
       </View>
       <View class="flex-row gap-2">
         <Numeric
           label="Size"
           value={common((n) => n.font_size)}
-          commit={(font_size) => edit(() => ({ font_size }))}
+          commit={(font_size) => edit({ font_size })}
         />
         <Numeric
           label="Weight"
           value={common((n) => n.font_weight)}
-          commit={(font_weight) => edit(() => ({ font_weight }))}
+          commit={(font_weight) => edit({ font_weight })}
         />
       </View>
       <Choices
         options={["Left", "Center", "Right", "Justify"]}
         value={common((n) => title(n.align))}
-        onChoose={(value) => edit(() => ({ align: value.toLowerCase() }))}
+        onChoose={(value) => edit({ align: value.toLowerCase() })}
       />
     </Section>
   );
@@ -142,8 +141,6 @@ function title(value?: string) {
   return value && value[0].toUpperCase() + value.slice(1);
 }
 
-const ink = "#222233ff";
-const solid = (color: string): Paint => ({ type: "solid", color });
 function colorOf(p?: Paint, end = false) {
   if (p?.type === "linear_gradient") return p.stops[end ? p.stops.length - 1 : 0].color;
   return p?.color;
@@ -153,39 +150,11 @@ function Fill(props: { index: number }) {
   const paint = (n: Node) => n.fills[props.index];
   const mode = () =>
     common((n) => (paint(n)?.type === "linear_gradient" ? "Linear" : paint(n) ? "Solid" : "None"));
-  function replace(change: (previous?: Paint) => Paint | null) {
-    edit((n) => {
-      const fills = n.fills.slice();
-      const next = change(paint(n));
-      if (next) fills.splice(props.index, 1, next);
-      else fills.splice(props.index, 1);
-      return { fills };
-    });
-  }
   function choose(next: string) {
-    replace((previous) => {
-      if (next === "None") return null;
-      const start = colorOf(previous) ?? ink;
-      if (next === "Solid") return solid(start);
-      if (previous?.type === "linear_gradient") return previous;
-      return {
-        type: "linear_gradient",
-        from: [0, 0],
-        to: [1, 1],
-        stops: [
-          { offset: 0, color: start },
-          { offset: 1, color: "#ffffffff" },
-        ],
-      };
-    });
+    editPaint({ fill_mode: { index: props.index, mode: next.toLowerCase() } });
   }
   function recolor(color: string, end: boolean) {
-    replace((previous) => {
-      if (previous?.type !== "linear_gradient") return solid(color);
-      const index = end ? previous.stops.length - 1 : 0;
-      const stops = previous.stops.map((s, i) => (i === index ? { ...s, color } : s));
-      return { ...previous, stops };
-    });
+    editPaint({ fill_color: { index: props.index, color, end } });
   }
   return (
     <View class="gap-2">
@@ -229,7 +198,7 @@ function Fills() {
           label="Add fill"
           variant="compact"
           icon="add"
-          onPress={() => edit((n) => ({ fills: [...n.fills, solid(ink)] }))}
+          onPress={() => editPaint({ append_fill: { type: "solid", color: "#222233ff" } })}
         />
       }
     >
@@ -240,7 +209,6 @@ function Fills() {
 
 function Outline() {
   const enabled = () => common((n) => !!n.stroke);
-  const update = (patch: Partial<Stroke>) => edit((n) => ({ stroke: { ...n.stroke!, ...patch } }));
   return (
     <Section
       title={enabled() === undefined ? "Stroke · Mixed" : "Stroke"}
@@ -249,11 +217,7 @@ function Outline() {
           variant="compact"
           label={enabled() ? "Remove stroke" : "Add stroke"}
           icon={enabled() ? "remove" : "add"}
-          onPress={() =>
-            edit((n) => ({
-              stroke: enabled() ? null : (n.stroke ?? { paint: solid(ink), width: 1, align: "inside" }),
-            }))
-          }
+          onPress={() => editPaint({ stroke_enabled: !enabled() })}
         />
       }
     >
@@ -262,20 +226,20 @@ function Outline() {
           <Color
             label="Stroke color"
             value={common((n) => colorOf(n.stroke?.paint))}
-            commit={(c) => update({ paint: solid(c) })}
+            commit={(c) => editPaint({ stroke_color: c })}
           />
         </View>
         <View class="flex-row">
           <Numeric
             label="Stroke width"
             value={common((n) => n.stroke?.width)}
-            commit={(width) => update({ width })}
+            commit={(width) => editPaint({ stroke_width: width })}
           />
         </View>
         <Choices
           options={["Inside", "Center", "Outside"]}
           value={common((n) => title(n.stroke?.align))}
-          onChoose={(value) => update({ align: value.toLowerCase() })}
+          onChoose={(value) => editPaint({ stroke_align: value.toLowerCase() })}
         />
       </If>
     </Section>
@@ -284,21 +248,13 @@ function Outline() {
 
 function DropShadow() {
   const enabled = () => common((n) => !!n.shadow?.visible);
-  const update = (patch: Partial<Shadow>) => edit((n) => ({ shadow: { ...n.shadow!, ...patch } }));
   return (
     <Section
       title={enabled() === undefined ? "Drop shadow · Mixed" : "Drop shadow"}
       action={
         <Action
           label={enabled() ? "Turn off" : "Turn on"}
-          onPress={() =>
-            edit((n) => ({
-              shadow: {
-                ...(n.shadow ?? { color: "#00000040", x: 0, y: 4, blur: 12, spread: 0 }),
-                visible: !enabled(),
-              },
-            }))
-          }
+          onPress={() => editPaint({ shadow_visible: !enabled() })}
         />
       }
     >
@@ -307,19 +263,31 @@ function DropShadow() {
           <Color
             label="Shadow color"
             value={common((n) => n.shadow?.color)}
-            commit={(color) => update({ color })}
+            commit={(color) => editPaint({ shadow_color: color })}
           />
         </View>
         <View class="flex-row gap-2">
-          <Numeric label="Shadow X" value={common((n) => n.shadow?.x)} commit={(x) => update({ x })} />
-          <Numeric label="Shadow Y" value={common((n) => n.shadow?.y)} commit={(y) => update({ y })} />
+          <Numeric
+            label="Shadow X"
+            value={common((n) => n.shadow?.x)}
+            commit={(x) => editPaint({ shadow_x: x })}
+          />
+          <Numeric
+            label="Shadow Y"
+            value={common((n) => n.shadow?.y)}
+            commit={(y) => editPaint({ shadow_y: y })}
+          />
         </View>
         <View class="flex-row gap-2">
-          <Numeric label="Blur" value={common((n) => n.shadow?.blur)} commit={(blur) => update({ blur })} />
+          <Numeric
+            label="Blur"
+            value={common((n) => n.shadow?.blur)}
+            commit={(blur) => editPaint({ shadow_blur: blur })}
+          />
           <Numeric
             label="Spread"
             value={common((n) => n.shadow?.spread)}
-            commit={(spread) => update({ spread })}
+            commit={(spread) => editPaint({ shadow_spread: spread })}
           />
         </View>
       </If>

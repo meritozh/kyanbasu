@@ -187,3 +187,28 @@ test("a recycled row selects and edits its current node", async () => {
   await app.waitUntil(() => app.value("label:X") === "123");
   expect(app.shows("label:Show Item 0")).toBe(true);
 });
+
+test("one undo restores both stroke widths and keeps an intervening paint change", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 960 });
+  dispatch({ type: "new_document" });
+  const stroke = { paint: { type: "solid", color: "#111111ff" }, width: 1, align: "inside" };
+  dispatch(
+    { type: "create_node", id: "box", node: { kind: "rectangle", stroke } },
+    { type: "create_node", id: "dot", node: { kind: "ellipse", stroke: { ...stroke, width: 2 } } },
+    { type: "set_selection", ids: ["box", "dot"] },
+  );
+  await app.waitFor("label:Stroke width");
+  await app.clear("label:Stroke width");
+  await app.type("label:Stroke width", "7");
+  const changed = { ...stroke, paint: { type: "solid", color: "#ff2233ff" }, align: "outside" };
+  dispatch({ type: "update_node", id: "box", patch: { stroke: changed } });
+  await app.submit("label:Stroke width");
+  expect(node().stroke).toEqual({ ...changed, width: 7 });
+  expect(node("dot").stroke?.width).toBe(7);
+  await app.press("label:Undo");
+  expect(node().stroke).toEqual(changed);
+  expect(node("dot").stroke).toEqual({ ...stroke, width: 2 });
+  await app.press("label:Undo");
+  expect(node().stroke).toEqual(stroke);
+  expect(app.dialogs()).toEqual([]);
+});

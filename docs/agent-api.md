@@ -240,6 +240,7 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `create_node` | `id?`, `parent?` (a frame; omit for a root), `index?`, `node` (below) |
 | `delete_nodes` | `ids` |
 | `update_node` | `id`, `patch` (below) |
+| `edit_paint` | `id`, `edit` (one operation below) |
 | `move_nodes` | `ids`, `parent?`, `index?`, `preserve_world` (reparent and reorder) |
 | `duplicate_nodes` | `ids` |
 | `set_document_name` | `name` |
@@ -266,6 +267,27 @@ Locked nodes accept only `{"locked": false}`.
 {"type":"update_node","id":"panel","patch":{"opacity":0.8,"shadow":null,"fills":[{"type":"solid","color":"#223344ff"}]}}
 {"type":"move_nodes","ids":["dot"],"parent":"card","index":0,"preserve_world":true}
 ```
+
+**`edit_paint`** applies one operation to the current node inside dispatch. Use it to change a field
+without reading and replacing the whole style. The inspector uses these same operations.
+
+```json
+{"type":"edit_paint","id":"panel","edit":{"stroke_width":4}}
+{"type":"edit_paint","id":"panel","edit":{"fill_color":{"index":0,"color":"#112233ff","end":false}}}
+```
+
+- `append_fill` takes a paint. `fill_mode` takes `{index, mode}` with `none` (remove), `solid` or `linear`.
+  The first missing slot accepts a new fill or a no-op removal for mixed selections.
+- `fill_color` takes `{index, color, end}`. Set `end` to false for a solid or the first gradient stop,
+  true for the last gradient stop. Fill indices are zero-based positions at dispatch time.
+- `stroke_enabled` adds a missing stroke or removes the stroke. `stroke_color` changes the solid color
+  or first gradient stop. `stroke_width` and `stroke_align` take the corresponding stroke field values.
+- `shadow_visible` toggles visibility and creates a missing shadow when set to true. Use `shadow_color`,
+  `shadow_x`, `shadow_y`, `shadow_blur` or `shadow_spread` for individual fields.
+
+Editing a missing color, width, alignment or shadow field fails with `validation` and rolls back the batch.
+For whole-style replacements with `update_node` or edits that depend on a particular fill ordering,
+send `expected_rev` to guard the read.
 
 ### Editor state (not undoable)
 
@@ -348,10 +370,3 @@ layout failures, `io` for PNG write failures and `internal` for a failed worker 
 ```json
 {"error":{"kind":"export","message":"invalid region or scale"}}
 ```
-
-## Known limitations
-
-The following [M0 review](reviews/m0-review.md) finding remains open.
-
-- **Inspector edits by the user are not revision-checked.** A user edit made at the same moment as an agent edit can
-  overwrite the agent's value for the properties it touches.

@@ -1,4 +1,4 @@
-use crate::{NodeId, NodeInit, NodePatch};
+use crate::{NodeId, NodeInit, NodePatch, PaintEdit};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -120,6 +120,10 @@ pub enum Command {
     UpdateNode {
         id: NodeId,
         patch: NodePatch,
+    },
+    EditPaint {
+        id: NodeId,
+        edit: PaintEdit,
     },
     MoveNodes {
         ids: Vec<NodeId>,

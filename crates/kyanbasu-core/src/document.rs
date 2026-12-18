@@ -209,6 +209,10 @@ impl Document {
                 self.ancestry(self.get(&id)?.parent.as_deref())?;
                 self.edit(&id, rev).props.patch(patch)?;
             }
+            Command::EditPaint { id, edit } => {
+                self.ancestry(Some(&id))?;
+                self.edit(&id, rev).props.edit_paint(edit)?;
+            }
             Command::DeleteNodes { ids } => {
                 let mut stack = self.top_level(&ids)?;
                 self.detach(&stack, rev);
