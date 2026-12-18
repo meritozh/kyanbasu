@@ -81,9 +81,12 @@ gesture in one `dispatch` or `simulate_input`.
 - **Colours.** `#rrggbbaa`, nine characters, hex.
 - **IDs.** `create_node.id` is optional and must match `^[A-Za-z0-9_-]{1,64}$`. If absent the app generates `n<counter>`.
   IDs are never reused, including after delete. A batch can refer to ids created earlier in the same batch.
-- **Revisions.** `rev` increments on each document edit (also undo, redo, open). `seq` increments on every
-  dispatch, including editor-only ones. Both are in every `DispatchOk`.
-- **Batches are atomic.** If command *k* fails, nothing is applied and the error carries `index: k`.
+- **Revisions.** `rev` advances on document changes (including undo, redo and open). `seq` advances on
+  each published change, including editor-only changes. If document, editor state, metadata and history
+  are unchanged, `DispatchOk` returns the current `rev` and `seq` without a publication or log entry.
+  Examples include hovering the same target repeatedly and setting the current tool again.
+- **Batches are atomic.** If command *k* fails, the batch is rolled back and the error carries `index: k`.
+  An expired gesture is cancelled separately before the batch runs.
 - **Origins.** Agent edits are recorded with `origin: {"type":"agent","client":"mcp-<n>"}`. Other values: `ui`,
   `input`, `cli`. (CLI calls through the socket also connect as `mcp-<n>`.)
 - **Undo.** One batch is one undo entry, labelled by `label` (default `"Edit"`). Selection, hover, tool, camera and
@@ -160,8 +163,12 @@ Undo and redo apply to the shared history, including edits the user made.
 ### `get_changes { since_seq }`
 
 `{seq, resync_required, changes:[{seq, rev, origin, label, changed_ids}]}`. The log is a ring of 4096 entries. When
-`since_seq` is older than the ring (or newer than the latest seq), `resync_required` is true and `changes` is empty:
-re-read the document. Poll with the last `seq` you saw.
+`since_seq` predates the last evicted entry or exceeds the latest published `seq`, `resync_required` is true
+and `changes` is empty. Re-read the document in that case.
+
+A change of hover target still advances `seq` and updates the canvas. Batches containing only `hover`,
+`set_hover` or `pointer_move` without a drag do not occupy ring entries. Poll with the response's top-level
+`seq` even if `changes` is empty. Gaps alone do not require resync. Read `get_editor_state` for current hover.
 
 ### `hit_test { x, y, space }`
 
@@ -274,8 +281,19 @@ Locked nodes accept only `{"locked": false}`.
 ### Gestures
 
 `begin_gesture {label}`, `commit_gesture`, `cancel_gesture`. Document edits made by the gesture's owner while it is
-open apply live and collapse into one undo entry on commit. Cancel restores the pre-gesture state. Use this to
-preview a long edit; for ordinary edits a single `dispatch` is already one undo entry.
+open apply live and collapse into one undo entry on commit. Cancel rolls back document edits and restores
+the starting camera for a pan. A single `dispatch` already groups ordinary edits into one undo entry.
+
+The user can cancel an open gesture with Escape, pointer cancellation or an explicit UI cancel.
+A user press also preempts an agent gesture. A second `pointer_down` from the same origin cancels an
+unfinished drag and starts the new press against the restored scene. After cancellation, late agent
+moves act as hover and releases do nothing. Both are ignored during another origin's drag.
+If `commit_gesture` returns `no_active_gesture`, re-read the editor state before starting another edit.
+
+An agent gesture expires after 10 seconds without a successful dispatch from its owner. Even a successful
+no-op renews the lease. Reads do not. The next dispatch from another origin triggers rollback, which can
+advance `rev` and `seq` before that batch's `expected_rev` check. The rollback survives a rejected batch.
+Closing the connection also cancels its gesture.
 
 ### Input, history, files
 
@@ -301,32 +319,26 @@ A failed `dispatch`, `undo`, `redo`, `simulate_input`, `save` or `open` returns 
 | `"duplicate_id"` | id is in use or retired |
 | `{"validation":{"path":"opacity"}}` | invalid value; `path` names the field |
 | `"stale_revision"` | `expected_rev` differs from the current revision |
-| `{"busy":{"gesture_label":"Inspector"}}` | another origin owns an open gesture |
+| `{"busy":{"gesture_label":"Inspector"}}` | an open gesture blocks the command |
+| `"no_active_gesture"` | commit without an owned gesture, including after cancellation, or cancel with no open gesture |
 | `"io"` | file open/save failure |
 | `"not_implemented"` | reserved |
 
-**Busy.** While a gesture is open (the user dragging, an inspector slider, or an agent `begin_gesture`), any
-document edit from another origin fails with `busy` and changes nothing. Editor-only commands (selection, camera,
-tool, ...) and reads are always allowed. Retry after a short delay.
+**Busy.** While another origin owns a gesture, document edits and attempts to cancel it from an agent
+fail with `busy`. Nested gestures, history and file commands are also blocked while a gesture is open.
+Editor-only commands and reads remain available. Check `get_editor_state` before retrying a blocked edit.
 
 Other failures (`get_node` not found, export errors, a lost task) return an error with a plain text or
 `{"message": "..."}` body.
 
 ## Known limitations
 
-These come from the M0 code review (`/tmp/kyanbasu-council/m0-review.md`, source reading plus a scratch probe
-crate). They are open at the time of writing.
+These findings from the [M0 review](reviews/m0-review.md) remain open.
 
-- **Gesture ownership is not recoverable by the user.** If an agent starts a gesture (`begin_gesture`, or `pointer_down`
-  via `simulate_input`) and then stops calling, the user's Escape, undo and inspector edits can fail with `busy`
-  until that MCP connection closes. Finish or `cancel_gesture` what you start, in the same connection.
 - **Error structure and strict MCP clients.** Error results carry `structuredContent` alongside `isError`, and the
   tools declare an `outputSchema` for the success shape. A client that validates `structuredContent` before checking
   `isError` (reviewed: TypeScript `@modelcontextprotocol/sdk` 1.26–1.30) can report a schema mismatch and drop the
   `index` and `kind`. Not run against such a client. Claude Code's behaviour was not tested either; read
   `get_editor_state` and `get_changes` if an error body looks empty.
-- **A lost `pointer_up` leaves a drag open**, which blocks the next `pointer_down` until `escape` or `pointer_cancel`.
-- **No-op dispatches** (for example repeated `hover` with an unchanged target) still advance `seq` and fill the
-  change log; many of them push `since_seq` pollers into `resync_required`.
 - **Inspector edits by the user are not revision-checked.** A user edit made at the same moment as an agent edit can
   overwrite the agent's value for the properties it touches.

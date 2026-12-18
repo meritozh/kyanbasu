@@ -60,9 +60,20 @@ a direct mutex keeps it synchronous with no reply plumbing, which Astra's actor 
 total order an actor would. Critical sections are short: apply the commands, build the snapshot, publish. Reads by
 agents and the renderer use the published snapshot and do not take the lock.
 
-**Mid-gesture writes.** When a gesture is active (drag, resize, inspector scrub), a dispatch from another origin that
-contains document commands fails with typed `Busy { gesture_label }` and changes nothing. Agents retry. Editor-only
-commands and reads are always allowed. This is deterministic and testable. Queueing (Opus) is deferred.
+**Mid-gesture writes.** While a gesture is active, foreign document edits fail with
+`Busy { gesture_label }`. Editor-only commands and reads remain available. The dispatcher checks
+both input events and the commands they produce.
+
+- `Ui` and `Input` can cancel any gesture. Escape key-down and pointer cancellation from `Input`
+  also cancel explicit gestures such as an inspector scrub. Cancellation restores document versions
+  and the starting camera for a pan. It discards the drag and creates no undo entry.
+- A native pointer press preempts an agent gesture. A new press from the owner of an unfinished drag
+  recovers a lost pointer-up. Dispatch cancels first, then hit-tests the press against the restored scene.
+  Late agent moves and releases cannot affect a replacement drag. A commit from an agent without
+  its own gesture returns `NoActiveGesture`.
+- Each successful owner dispatch renews an agent gesture's 10-second idle lease, including a no-op.
+  The next foreign dispatch after expiry cancels the gesture under the writer lock before checking
+  the incoming revision. Expiry persists even if the incoming batch fails. Reads do not renew the lease.
 
 ### 2.2 Text on wgpu 30
 - Opus: own R8 glyph atlas (swash + etagere) inside the same instance stream.
@@ -263,9 +274,13 @@ from `schemars`.
 - Signature: `Session::dispatch(origin: Origin, cmds: Vec<Command>, expected_rev: Option<u64>) -> Result<DispatchOk, DispatchError>`,
   where `Origin = Ui | Input | Agent{client} | Cli`.
 - `DispatchOk{rev, seq, created_ids, changed_ids}`.
-- `DispatchError{index, kind: NotFound|Locked|InvalidParent|DuplicateId|Validation{path}|StaleRevision|Busy{gesture_label}|Io|NotImplemented, message}`, serialized in snake_case (`"stale_revision"`, `{"busy":{"gesture_label":"…"}}`).
-- Each commit appends `{seq, rev, origin, label, changed_ids}` to a bounded ring buffer (4096). `changes_since(seq)`
-  reports `resync_required` on overflow.
+- `DispatchError{index, kind: NotFound|Locked|InvalidParent|DuplicateId|Validation{path}|StaleRevision|Busy{gesture_label}|NoActiveGesture|Io|NotImplemented, message}`, serialized in snake_case (`"stale_revision"`, `{"busy":{"gesture_label":"…"}}`).
+- A batch with unchanged document, editor state, metadata and history returns the current `rev` and `seq`
+  without publishing a snapshot, logging, notifying subscribers or waking renderers.
+- Each publication advances `seq`, including editor-only changes. The 4096-entry ring records
+  `{seq, rev, origin, label, changed_ids}` except for batches consisting only of hover events,
+  `SetHover` or pointer motion without a drag. `changes_since` returns the latest published `seq`.
+  It requests resync only for a future cursor or one older than the last evicted entry. Hover gaps are safe.
 
 **Session.** `Session: Send + Sync` holds `Mutex<Editor>`, `ArcSwap<RenderSnapshot>`, a waker registry and change
 subscribers.
@@ -363,7 +378,7 @@ Every handler calls `Session` APIs. None of them has its own mutation logic.
    - batch atomicity (failing command k ⇒ the document is byte-identical)
    - the undo/redo law (proptest over random sequences)
    - gesture coalescing and cancel
-   - Busy rejection
+   - Busy rejection, user preemption, lease expiry, lost pointer-up recovery and no-op publication checks
    - id rules
    - hit-test (z-order, clip, locked, hidden, handles)
    - tool machine driven by synthetic `InputEvent`s (create rect, move, resize with Shift)
@@ -431,23 +446,27 @@ swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.0` in `ext/kyanbasu-native
 - `create_node` without `parent` makes a root node of any kind. The rectangle tool on the canvas only creates a node
   inside a frame under the pointer; a drag on empty canvas creates nothing. Whether that is intended is not recorded.
 
-**Open review findings** (`/tmp/kyanbasu-council/m0-review.md`; verdict changes_requested; not fixed at the time of writing).
+**[M0 review](reviews/m0-review.md)** (original verdict `changes_requested`).
+
+**Fixed in `4d3da28`**
+
+- **B2** User cancellation and the agent idle lease recover stalled gestures.
+- **N1** A fresh press cancels the same origin's unfinished drag before hit-testing.
+- **N10** No-op batches skip publication. Hover changes reach local readers without evicting agent log entries.
+
+**Open review findings**
+
 Blocking:
 - **B1** Error results set `structuredContent` together with `isError`, and tools declare success-shaped `outputSchema`s
   (`crates/kyanbasu-agent/src/tools.rs`). TypeScript MCP SDK clients (1.26–1.30, from source reading) validate
   `structuredContent` against the schema first, so a `busy` or `stale_revision` error can surface as a schema error.
   Proposed fix: return text-only error content, or a union output schema.
-- **B2** An agent that opens a gesture (`begin_gesture`, or `pointer_down` through `simulate_input`) and stalls can make
-  the user's Escape, undo and inspector edits return `busy` until its connection closes
-  (`crates/kyanbasu-core/src/session.rs` Busy gate, `tools.rs` `cancel`). Proposed fix: let UI/Input-origin cancel
-  pass the gate and make Escape cancel any open gesture.
 
-Non-blocking: a lost `PointerUp` leaves a stale drag (N1); inspector edits dispatch without `expected_rev` and can
+Non-blocking: inspector edits dispatch without `expected_rev` and can
 overwrite concurrent agent edits (N2); an agent selection change during an opacity scrub cancels the scrub (N3);
 pinch and Cmd+wheel open no gesture, so glyph buckets are re-rasterized every frame (N4, contrary to §2.2);
 the editor mutex is held across open/save I/O (N7); a multi-selection containing a locked node fails the whole
-`PointerDown` (N8); no-op dispatches such as unchanged hover still advance `seq`, so mouse movement can overflow the
-4096-entry log within about a minute (N10).
+`PointerDown` (N8).
 
-Coverage gaps: no output-schema conformance test, no gesture preemption/recovery tests, the undo property test omits
+Coverage gaps: no output-schema conformance test, the undo property test omits
 move/reparent, duplicate and gesture cancel, and nothing tests live format change or atlas trim.
