@@ -440,6 +440,19 @@ undo removed; an agent-built frame (gradient, shadow, ellipse, Latin and Japanes
 to PNG (472×312 at scale 2 with 8 pt padding). `apple-ship deploy` and `ship` (signing, notarization) were not run in
 that pass, and the `--mcp` bridge was exercised only through the duplex test in the agent e2e.
 
+**Verified after the B1/B2/N1/N2/N10 fixes (2026-12-19).** `cargo test --workspace` passes (core engine 14, input 13,
+render 9, agent unit 1 and e2e 1); native `cargo test` 3/3; `nsh check`; `nsh test` 8/8. A live `apple-ship dev`
+session, driven through `--mcp` plus real keyboard and mouse input, confirmed: a user Escape or canvas click ends an agent
+drag or `begin_gesture` and the agent's next `pointer_up` or `commit_gesture` returns a non-Busy result
+(`DispatchOk` or `no_active_gesture`); inspector edits succeed after the cancel; a lost pointer-up no longer blocks the next
+click; 300 repeated hovers leave `seq` and the change log unchanged, and alternating hovers advance `seq` without
+`resync_required`; an agent fill survives a later inspector stroke edit. While an agent gesture is still open,
+inspector edits are rejected with a "gesture in progress" alert until the user cancels or the lease expires.
+Not exercised live: about 10 s of physical mouse motion for N10 (simulated hovers were used), and `apple-ship deploy`
+and `ship`. The reviewer found no blocking issues. Known limits kept as designed: lease expiry fires on any foreign
+dispatch including hover, and a foreign agent's `pointer_move` or `pointer_up` during another origin's drag is
+ignored rather than returning Busy.
+
 **Pins as built.** `nsh.json` `>=0.10, <0.11`; `nsh-core`/`nsh-gpu` 0.10.0; one `wgpu 30.0.2` in `Cargo.lock`; rmcp
 `=3.16.0` (features `server`, `client`, `transport-io`, `transport-async-rw`, `macros`, `schemars`); parley 0.14.0;
 swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.0` in `ext/kyanbasu-native/Cargo.toml` (see the comment there:
