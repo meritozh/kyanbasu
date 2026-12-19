@@ -174,7 +174,7 @@ Permission responders wait in `cx.spawn` so dispatch can continue.
 - Claude (default) uses `ClaudeAgent` over `claude -p --input-format stream-json --output-format stream-json`.
   `PermissionMode::Ask` sets `--permission-mode manual --permission-prompts host --permission-prompt-tool stdio`.
   The panel adds `--tools "" --strict-mcp-config --setting-sources user`.
-- Codex uses `CodexAgent` over one dedicated `codex app-server` 0.178.0. `PermissionMode::Plan`
+- Codex uses `CodexAgent` over one dedicated `codex app-server` (no CLI version pin). `PermissionMode::Plan`
   requests on-request approval, user review and a read-only sandbox.
 - With `CodexConfig::strict_mcp_config`, the SDK runs `codex debug models` and supplies a temporary
   `model_catalog_json` at process startup. It retains model IDs and instructions, marks descriptions
@@ -315,9 +315,10 @@ its PID after switching agents on a live worker runtime. These tests need no CLI
 ## §11 Risks
 - Claude's `--setting-sources user` can load user hooks. The panel can mediate only requests forwarded
   by the CLI. The SDK checks the Codex MCP inventory at startup and relies on the CLI to honor it during turns.
-- Codex 0.178.0 has no complete built-in inventory RPC. Startup checks the inputs to tool registration
-  against this audited version. Recheck the actual Responses tool declarations and notifications
-  before supporting another version. The catalog overrides feature defaults. Disabling only the
+- Codex app-server has no complete built-in inventory RPC (checked on 0.178.0). Startup checks the
+  inputs to tool registration, not the actual Responses tool declarations. The CLI version is not
+  pinned (user decision, 2026-12-19): a newer Codex release that adds tools or changes these
+  interfaces is adapted in acp-universe. The catalog overrides feature defaults. Disabling only the
   code-mode host can leave invisible `exec` and `wait` advertised. See the
   [direct tools smoke record](reviews/agent-panel-smoke.md#codex-direct-tools--2026-12-19).
   User hooks can still run. Cancellation during tool execution remains unverified.

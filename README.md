@@ -53,9 +53,10 @@ The render tests need a GPU adapter; without one they print `SKIP: no GPU adapte
 Install and sign in to the CLI you want to use, `claude` (Claude Code) or `codex`.
 Kyanbasu starts it on first Send through the Rust acp-universe SDK. The panel needs no Node.js
 adapter or global MCP registration. The panel exposes only its private MCP server to the agent.
-The Codex panel requires CLI 0.178.0. It keeps your configured model, disables delegation and
-code mode, and checks the tool configuration before giving Codex control. An unsupported CLI
-or a failed check leaves the canvas under your control.
+The Codex panel does not require a specific CLI version. It keeps your configured model, disables
+delegation and code mode, and checks the tool configuration before giving Codex control. A failed
+check leaves the canvas under your control; incompatibilities with newer Codex releases are fixed
+in acp-universe.
 
 1. Open **Agent** in the toolbar if the panel is hidden. Choose **Claude** (default) or **Codex**.
 2. Send a request such as “Draw a blue circle below Dusk.” During the turn you can scroll, zoom, select

@@ -33,7 +33,7 @@ the user's interactive login shell for an absolute executable path.
 | Agent | CLI | Permissions |
 |---|---|---|
 | Claude (default) | `claude -p` with stream JSON | Manual approval over stdio, built-in tools disabled, strict MCP config, user settings |
-| Codex | `codex app-server` | CLI 0.178.0, read-only sandbox, user review on request, one thread and direct tools |
+| Codex | `codex app-server` | Read-only sandbox, user review on request, one thread and direct tools (no CLI version pin) |
 
 For each ACP session the app supplies an MCP server named **`kyanbasu_panel`** running its own
 `Kyanbasu --mcp` on the private socket. Use that server for canvas work, even if another Kyanbasu
