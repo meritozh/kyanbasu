@@ -97,7 +97,11 @@ impl EditorState {
     }
 
     // A viewer shares selection and camera, but never drives the controller's tool or drag.
-    pub(crate) fn lower_view(&self, event: InputEvent, scene: &Scene) -> ResultOf<Vec<Command>> {
+    pub(crate) fn lower_view(
+        &mut self,
+        event: InputEvent,
+        scene: &Scene,
+    ) -> ResultOf<Vec<Command>> {
         use InputEvent::*;
         let hit = |x, y| -> ResultOf<Option<NodeId>> {
             let p = self.camera.view_to_world(point(x, y)?);
@@ -120,7 +124,10 @@ impl EditorState {
                     },
                 });
             }
-            PointerCancel => out.push(Command::SetHover { id: None }),
+            PointerCancel => {
+                self.zoom_activity = None;
+                out.push(Command::SetHover { id: None });
+            }
             PointerUp { .. } | Key { .. } => {}
             Wheel {
                 x,
@@ -140,6 +147,13 @@ impl EditorState {
                 let mut c = self.camera;
                 if modifiers.ctrl || modifiers.meta {
                     c = c.anchored_zoom(p, (-dy * sy * 0.005).exp_m1());
+                    if c.zoom != self.camera.zoom {
+                        use std::time::{Duration, Instant};
+                        // Wheel events have no end phase.
+                        self.zoom_activity = Some(ZoomActivity::WheelUntil(
+                            Instant::now() + Duration::from_millis(120),
+                        ));
+                    }
                 } else {
                     c.x -= dx * sx;
                     c.y -= dy * sy;
@@ -148,6 +162,8 @@ impl EditorState {
             }
             Pinch { x, y, delta, phase } => {
                 require(delta.is_finite(), "pinch")?;
+                self.zoom_activity =
+                    matches!(phase, Phase::Start | Phase::Update).then_some(ZoomActivity::Pinch);
                 if phase != Phase::Cancel {
                     out.push(camera(self.camera.anchored_zoom(point(x, y)?, delta)));
                 }
@@ -192,6 +208,7 @@ impl EditorState {
                 }
             }
             PointerCancel => {
+                self.zoom_activity = None;
                 self.cancel(&mut out);
                 // Keep the drag until CancelGesture restores a pan's camera.
                 self.input = InputState {
@@ -328,14 +345,23 @@ impl EditorState {
                     });
                     return Ok(());
                 }
-                let ids = if self.selection.contains(&id) {
-                    &self.selection[..]
+                let selected = self.selection.contains(&id);
+                let click =
+                    (selected && self.selection.len() > 1 && handle.is_none()).then(|| id.clone());
+                // The hit itself is unlocked. Layer selection can also include
+                // locked siblings or descendants of locked frames.
+                let ids = if selected {
+                    self.selection
+                        .iter()
+                        .filter(|key| !scene.locked(key))
+                        .cloned()
+                        .collect()
                 } else {
                     out.push(select(vec![id.clone()]));
-                    std::slice::from_ref(&id)
+                    vec![id]
                 };
                 let mut nodes = vec![];
-                for key in doc.top_level(ids)? {
+                for key in doc.top_level(&ids)? {
                     let n = doc.get(&key)?;
                     nodes.push(Target {
                         rect: scene.rect(&key)?,
@@ -343,8 +369,7 @@ impl EditorState {
                         id: key,
                     });
                 }
-                let bounds = scene.bounds(Some(ids)).unwrap();
-                let click = (ids.len() > 1 && handle.is_none()).then_some(id);
+                let bounds = scene.bounds(Some(&ids)).unwrap();
                 (
                     if handle.is_some() { "Resize" } else { "Move" },
                     Action::Transform {

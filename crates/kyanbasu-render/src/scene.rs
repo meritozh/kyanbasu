@@ -1,7 +1,7 @@
 use crate::atlas::Atlas;
 use crate::stream::{self, Batch, Brush, Instance, Stop, Stream};
 use bytemuck::Pod;
-use kyanbasu_core::{Camera, DisplayItem, FontRegistry, Rect, RenderSnapshot};
+use kyanbasu_core::{Camera, DisplayItem, FontRegistry, Rect, RenderSnapshot, ZoomActivity};
 use nsh_gpu::wgpu::*;
 use std::sync::{Arc, Weak};
 
@@ -123,6 +123,7 @@ fn scissor(
 /// overlay anchors. Only text masks depend on pixel density.
 pub struct SceneRenderer {
     pub(super) atlas: Atlas,
+    pub(super) settling_wheel: bool,
     text_view: Option<(f32, bool)>,
     format: TextureFormat,
     pipeline: RenderPipeline,
@@ -147,6 +148,7 @@ impl SceneRenderer {
     pub fn with_fonts(device: &Device, format: TextureFormat, fonts: Arc<FontRegistry>) -> Self {
         Self {
             atlas: Atlas::new(device, fonts),
+            settling_wheel: false,
             text_view: None,
             format,
             pipeline: pipeline(device, format),
@@ -195,12 +197,15 @@ impl SceneRenderer {
         ];
         queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
 
-        // A zoom within an active gesture can reuse masks until commit or
-        // cancel. Pan and unrelated gestures leave the stream untouched.
-        let reuse = snapshot.state.gesture.is_some()
+        let wheel = matches!(snapshot.state.zoom_activity,
+            Some(ZoomActivity::WheelUntil(end)) if std::time::Instant::now() < end);
+        let zooming = wheel || snapshot.state.zoom_activity == Some(ZoomActivity::Pinch);
+        let reuse = (zooming || snapshot.state.gesture.is_some())
             && self
                 .text_view
                 .is_some_and(|(old, reusing)| old != density || reusing);
+        // Keep requesting frames through the first sharp frame after wheel idle.
+        self.settling_wheel = wheel && reuse;
         let text_view = (density, reuse);
         // Distinguish independent sessions and subtree exports at the same rev.
         let changed = self.text_view.is_some_and(|old| old != text_view)

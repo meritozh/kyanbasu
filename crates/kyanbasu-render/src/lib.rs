@@ -99,7 +99,9 @@ impl GpuRenderer for CanvasRenderer {
     }
 
     fn animating(&self) -> bool {
-        false
+        self.scene
+            .as_ref()
+            .is_some_and(|scene| scene.settling_wheel)
     }
 
     fn render(&mut self, frame: &mut GpuFrame<'_>) {

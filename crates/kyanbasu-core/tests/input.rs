@@ -593,3 +593,94 @@ fn revoking_an_agent_pan_restores_the_camera() {
     s.revoke().unwrap();
     assert_eq!(s.snapshot().camera, Camera::default());
 }
+
+#[test]
+fn mixed_locked_selection_allows_click_and_moves_only_unlocked_targets() {
+    let s = Session::new();
+    let setup = serde_json::from_value(serde_json::json!([
+        {"type":"create_node","id":"a","node":{"kind":"rectangle","width":100,"height":100}},
+        {"type":"create_node","id":"b","node":{"kind":"rectangle","x":120}},
+        {"type":"create_node","id":"frame","node":{"kind":"frame","x":240}},
+        {"type":"create_node","id":"child","parent":"frame","node":{"kind":"rectangle"}},
+        {"type":"update_node","id":"frame","patch":{"locked":true}},
+        {"type":"create_node","id":"locked","node":{"kind":"rectangle","x":360,"locked":true}}
+    ]))
+    .unwrap();
+    s.dispatch(Origin::Ui, setup, None).unwrap();
+    let select = || {
+        s.dispatch(
+            Origin::Ui,
+            vec![Command::SetSelection {
+                ids: ["locked", "child", "a", "b"].map(String::from).into(),
+                mode: SelectionMode::Replace,
+            }],
+            None,
+        )
+        .unwrap();
+    };
+    select();
+    down(&s, 50., 50., false);
+    up(&s, 50., 50.);
+    assert_eq!(s.editor_state().selection, ["a"]);
+    select();
+    down(&s, 50., 50., false);
+    drag(&s, 60., 50.);
+    up(&s, 60., 50.);
+    assert_eq!(s.node("a").unwrap().bounds.x, 10.);
+    assert_eq!(s.node("b").unwrap().bounds.x, 130.);
+    assert_eq!(s.node("locked").unwrap().bounds.x, 360.);
+    assert_eq!(s.node("child").unwrap().bounds.x, 240.);
+    undo(&s);
+    assert_eq!(s.node("a").unwrap().bounds.x, 0.);
+    assert_eq!(s.node("b").unwrap().bounds.x, 120.);
+}
+
+#[test]
+fn pinch_and_modified_wheel_mark_zoom_activity_until_pinch_end() {
+    let s = Session::new();
+    send(
+        &s,
+        Pinch {
+            x: 0.,
+            y: 0.,
+            delta: 0.2,
+            phase: Phase::Start,
+        },
+    );
+    assert!(s.snapshot().state.zoom_activity.is_some());
+    send(
+        &s,
+        Pinch {
+            x: 0.,
+            y: 0.,
+            delta: 0.1,
+            phase: Phase::Update,
+        },
+    );
+    assert!(s.snapshot().state.zoom_activity.is_some());
+    send(
+        &s,
+        Pinch {
+            x: 0.,
+            y: 0.,
+            delta: 0.,
+            phase: Phase::End,
+        },
+    );
+    assert!(s.snapshot().state.zoom_activity.is_none());
+    send(
+        &s,
+        Wheel {
+            x: 0.,
+            y: 0.,
+            dx: 0.,
+            dy: -1.,
+            mode: WheelMode::Points,
+            modifiers: Modifiers {
+                meta: true,
+                ..Default::default()
+            },
+        },
+    );
+    assert!(s.snapshot().state.zoom_activity.is_some());
+}

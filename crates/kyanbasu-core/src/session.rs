@@ -57,6 +57,16 @@ pub struct Session {
     text: Mutex<Option<TextService>>,
     fonts: Arc<FontRegistry>,
 }
+enum PreparedFile {
+    Open {
+        doc: Document,
+        path: std::path::PathBuf,
+    },
+    Save {
+        path: std::path::PathBuf,
+        document: Arc<Document>,
+    },
+}
 struct Editor {
     current: Draft,
     undo: Vec<Entry>,
@@ -349,24 +359,60 @@ impl Session {
         expected_rev: Option<u64>,
         label: Option<String>,
     ) -> ResultOf<DispatchOk> {
+        // File bytes are read or written before taking the editor mutex. The
+        // final transaction rechecks control and the document identity.
+        if cmds.len() == 1 {
+            match cmds[0].clone() {
+                Command::Open { path } => {
+                    let doc = Document::open(&path)?;
+                    return self.with_editor(|editor| {
+                        self.check_gate(editor, &origin, &cmds)?;
+                        self.apply_locked_prepared(
+                            editor,
+                            origin,
+                            cmds,
+                            expected_rev,
+                            label,
+                            Some(PreparedFile::Open {
+                                doc,
+                                path: path.clone(),
+                            }),
+                        )
+                    });
+                }
+                Command::Save { path } => {
+                    let (path, document) = {
+                        let mut editor = self.editor.lock();
+                        self.check_gate(&mut editor, &origin, &cmds)?;
+                        let path = path
+                            .or_else(|| editor.current.meta.path.clone())
+                            .ok_or_else(|| DispatchError::invalid("path", "save needs a path"))?;
+                        (path, editor.current.version.doc.clone())
+                    };
+                    document.save(&path)?;
+                    return self.with_editor(|editor| {
+                        self.check_gate(editor, &origin, &cmds)?;
+                        if !Arc::ptr_eq(&editor.current.version.doc, &document) {
+                            return Err(DispatchError::new(
+                                ErrorKind::StaleRevision,
+                                "document changed while saving",
+                            ));
+                        }
+                        self.apply_locked_prepared(
+                            editor,
+                            origin,
+                            cmds,
+                            expected_rev,
+                            label,
+                            Some(PreparedFile::Save { path, document }),
+                        )
+                    });
+                }
+                _ => {}
+            }
+        }
         self.with_editor(|editor| {
-            if let Origin::Agent { client } = &origin {
-                editor.check_agent(client)?;
-            }
-            for (i, cmd) in cmds.iter().enumerate() {
-                // Rust callers also go through this gate, even though the wire
-                // format cannot express SetControl.
-                if matches!(cmd, Command::SetControl(_)) {
-                    return Err(DispatchError::invalid("commands", "private command").at(i));
-                }
-                if !matches!(origin, Origin::Agent { .. })
-                    && let Controller::Agent(a) = &editor.current.state.control
-                    && !cmd.view_only()
-                    && !matches!(cmd, Command::Input { .. })
-                {
-                    return Err(agent_working(a).at(i));
-                }
-            }
+            self.check_gate(editor, &origin, &cmds)?;
             self.apply_locked(editor, origin, cmds, expected_rev, label)
         })
     }
@@ -481,6 +527,25 @@ impl Session {
         result
     }
 
+    fn check_gate(&self, editor: &mut Editor, origin: &Origin, cmds: &[Command]) -> ResultOf<()> {
+        if let Origin::Agent { client } = origin {
+            editor.check_agent(client)?;
+        }
+        for (i, cmd) in cmds.iter().enumerate() {
+            if matches!(cmd, Command::SetControl(_)) {
+                return Err(DispatchError::invalid("commands", "private command").at(i));
+            }
+            if !matches!(origin, Origin::Agent { .. })
+                && let Controller::Agent(a) = &editor.current.state.control
+                && !cmd.view_only()
+                && !matches!(cmd, Command::Input { .. })
+            {
+                return Err(agent_working(a).at(i));
+            }
+        }
+        Ok(())
+    }
+
     fn apply_locked(
         &self,
         editor: &mut Editor,
@@ -488,6 +553,18 @@ impl Session {
         cmds: Vec<Command>,
         expected_rev: Option<u64>,
         label: Option<String>,
+    ) -> ResultOf<DispatchOk> {
+        self.apply_locked_prepared(editor, origin, cmds, expected_rev, label, None)
+    }
+
+    fn apply_locked_prepared(
+        &self,
+        editor: &mut Editor,
+        origin: Origin,
+        cmds: Vec<Command>,
+        expected_rev: Option<u64>,
+        label: Option<String>,
+        mut prepared: Option<PreparedFile>,
     ) -> ResultOf<DispatchOk> {
         let previous = self.snapshot();
         if expected_rev.is_some_and(|r| r != previous.rev) {
@@ -640,10 +717,20 @@ impl Session {
                     rebuild = true;
                 }
                 Command::Open { .. } | Command::NewDocument => {
-                    let (doc, path) = if let Command::Open { path } = cmd {
-                        (Document::open(&path)?, Some(path))
-                    } else {
-                        (Document::default(), None)
+                    let requested = match &cmd {
+                        Command::Open { path } => Some(path.clone()),
+                        Command::NewDocument => None,
+                        _ => unreachable!(),
+                    };
+                    let (doc, path) = match (requested, prepared.take()) {
+                        (Some(path), Some(PreparedFile::Open { doc, path: loaded })) => {
+                            require(path == loaded, "path")?;
+                            (doc, Some(path))
+                        }
+                        (None, _) => (Document::default(), None),
+                        _ => {
+                            return Err(DispatchError::new(ErrorKind::Io, "missing prepared open"));
+                        }
                     };
                     let viewport = draft.state.viewport;
                     let control = draft.state.control;
@@ -654,11 +741,14 @@ impl Session {
                     reset = true;
                     rebuild = true;
                 }
-                Command::Save { path } => {
-                    let path = path
-                        .or_else(|| draft.meta.path.clone())
-                        .ok_or_else(|| DispatchError::invalid("path", "save needs a path"))?;
-                    draft.version.doc.save(&path)?;
+                Command::Save { .. } => {
+                    let (path, document) = match prepared.take() {
+                        Some(PreparedFile::Save { path, document }) => (path, document),
+                        _ => {
+                            return Err(DispatchError::new(ErrorKind::Io, "missing prepared save"));
+                        }
+                    };
+                    require(Arc::ptr_eq(&draft.version.doc, &document), "document")?;
                     draft.meta.path = Some(path);
                     draft.saved = draft.version.token;
                 }

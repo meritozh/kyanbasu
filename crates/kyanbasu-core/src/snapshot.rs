@@ -60,6 +60,9 @@ pub struct GestureInfo {
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct EditorState {
+    /// Transient camera feedback, independent of the controller's edit gesture.
+    #[serde(skip)]
+    pub zoom_activity: Option<ZoomActivity>,
     pub control: Controller,
     pub selection: Vec<NodeId>,
     pub hover: Option<NodeId>,
@@ -70,6 +73,11 @@ pub struct EditorState {
     pub gesture: Option<GestureInfo>,
     pub input: InputState,
     pub cursor: CursorKind,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ZoomActivity {
+    Pinch,
+    WheelUntil(std::time::Instant),
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ToolCamera {
@@ -430,6 +438,9 @@ impl RenderSnapshot {
 impl Scene {
     pub(crate) fn hit(&self, state: &EditorState, p: Point) -> Option<Hit> {
         hit(&self.list, &self.overlay(state), state, p)
+    }
+    pub(crate) fn locked(&self, id: &str) -> bool {
+        self.geometry[id].locked
     }
     pub(crate) fn rect(&self, id: &str) -> ResultOf<Rect> {
         self.geometry

@@ -898,3 +898,44 @@ fn stopped_agent_cannot_write_during_another_turn_and_forget_clears_the_marker()
         }
     );
 }
+
+#[test]
+fn agent_selection_cannot_interrupt_or_retarget_an_opacity_scrub() {
+    let s = Session::new();
+    batch(
+        &s,
+        json!([
+            {"type":"create_node","id":"a","node":{"kind":"rectangle"}},
+            {"type":"create_node","id":"b","node":{"kind":"rectangle"}},
+            {"type":"set_selection","ids":["a"]},
+            {"type":"begin_gesture","label":"Opacity"},
+            {"type":"update_node","id":"a","patch":{"opacity":0.7}}
+        ]),
+    );
+    let before = s.snapshot();
+    assert_eq!(
+        s.acquire(external("a")).unwrap_err().kind,
+        ErrorKind::Busy {
+            gesture_label: "Opacity".into()
+        }
+    );
+    let agent = Origin::Agent { client: "a".into() };
+    assert_eq!(
+        s.dispatch(agent, vec![select("b")], None).unwrap_err().kind,
+        ErrorKind::NotInControl
+    );
+    assert!(Arc::ptr_eq(&before, &s.snapshot()));
+    let target = &s.inspector()[0].node.id;
+    batch(
+        &s,
+        json!([
+            {"type":"update_node","id":target,"patch":{"opacity":0.3}},
+            {"type":"commit_gesture"}
+        ]),
+    );
+    assert_eq!(s.node("a").unwrap().node.opacity, 0.3);
+    assert_eq!(s.node("b").unwrap().node.opacity, 1.);
+    assert_eq!(s.history().undo_label.as_deref(), Some("Opacity"));
+    apply(&s, Command::Undo);
+    assert_eq!(s.node("a").unwrap().node.opacity, 1.);
+}

@@ -505,10 +505,16 @@ swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.0` in `ext/kyanbasu-native
 
 **Open review findings**
 
-Non-blocking: an agent selection change during an opacity scrub cancels the scrub (N3);
-pinch and Cmd+wheel open no gesture, so glyph buckets are re-rasterized every frame (N4, contrary to §2.2);
-the editor mutex is held across open/save I/O (N7); a multi-selection containing a locked node fails the whole
-`PointerDown` (N8).
+Fixed in M1a
+
+- **N3** Agent selection changes cannot interrupt a user opacity scrub. The control gate rejects an
+  agent dispatch without control, and the opacity gesture remains owned by the user.
+- **N4** Pinch and Cmd/Ctrl-wheel zoom publish transient zoom activity. The renderer reuses the
+  nearest glyph bucket during that activity and settles with a fresh raster after it ends.
+- **N7** Open and Save perform file I/O outside the editor mutex, then recheck control and document
+  identity before publishing the transaction.
+- **N8** PointerDown filters locked nodes from a multi-selection. Unlocked selected nodes remain
+  movable and locked nodes no longer reject the whole press.
 
 Coverage gaps: the undo property test omits
 move/reparent, duplicate and gesture cancel, and nothing tests live format change or atlas trim.

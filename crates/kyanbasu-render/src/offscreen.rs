@@ -61,6 +61,9 @@ fn crop(
     scale: f64,
 ) -> Result<(RenderSnapshot, (u32, u32)), ExportError> {
     let mut s = snapshot.clone();
+    // PNG output always uses the requested density, even during live zoom.
+    s.state.zoom_activity = None;
+    s.state.gesture = None;
     let bounds = match region {
         Region::Viewport => None,
         Region::Rect {
