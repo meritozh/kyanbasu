@@ -443,3 +443,74 @@ fn overlay_tracks_camera_and_editor_without_document_edits() {
 }
 
 mod text;
+
+#[test]
+fn clip_chain_reads_every_frame_and_clips_rotated_frames() {
+    let session = Arc::new(Session::new());
+    let mut commands = vec![Command::SetViewportSize {
+        width: 200.,
+        height: 80.,
+    }];
+    for (i, x) in [10., 70., 130.].into_iter().enumerate() {
+        let frame = format!("f{i}");
+        commands.push(create(
+            &frame,
+            None,
+            NodeInit {
+                kind: NodeKind::Frame {
+                    children: vec![],
+                    clip_content: true,
+                },
+                x,
+                y: 10.,
+                width: 40.,
+                height: 40.,
+                rotation: if i == 2 { 45. } else { 0. },
+                fills: vec![],
+                ..Default::default()
+            },
+        ));
+        commands.push(create(
+            &format!("c{i}"),
+            Some(&frame),
+            NodeInit {
+                x: -10.,
+                y: -10.,
+                width: 60.,
+                height: 60.,
+                fills: vec![solid("#00ff00ff")],
+                ..Default::default()
+            },
+        ));
+    }
+    session.dispatch(Origin::Ui, commands, None).unwrap();
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let gpu = export.gpu().unwrap();
+    let raw = gpu
+        .read(
+            session.snapshot(),
+            (200, 80),
+            1.,
+            offscreen_format(),
+            DrawOptions {
+                overlays: false,
+                background: Some([0; 4]),
+            },
+        )
+        .unwrap();
+    let a = |x: usize, y: usize| raw[(y * 200 + x) * 4 + 3];
+    for x0 in [10usize, 70] {
+        assert_eq!(a(x0 + 20, 30), 255, "inside frame at {x0}");
+        assert_eq!(a(x0 - 5, 30), 0, "left overflow clipped at {x0}");
+        assert_eq!(a(x0 + 45, 30), 0, "right overflow clipped at {x0}");
+    }
+    assert_eq!(a(150, 30), 255, "rotated frame centre");
+    assert_eq!(a(132, 12), 0, "outside the 45° frame, inside its child");
+    assert!(
+        a(150, 6) > 200,
+        "inside the rotated frame near its top vertex: {}",
+        a(150, 6)
+    );
+}

@@ -19,9 +19,12 @@ struct Instance {
     outer: f32,
     sigma: f32,
     clip: u32,
-    pad: vec3u,
+    // Scalar padding: a vec3u member would align to 16 and make the stride 128, not Rust's 112.
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 }
-struct Clip { inv0: vec4f, inv1: vec4f, size: vec2f, size_pad: vec2f, radii: vec4f, parent: u32, pad: vec3u }
+struct Clip { inv0: vec4f, inv1: vec4f, size: vec2f, size_pad: vec2f, radii: vec4f, parent: u32, pad0: u32, pad1: u32, pad2: u32 }
 struct Brush {
     axis: vec4f,
     first: u32,

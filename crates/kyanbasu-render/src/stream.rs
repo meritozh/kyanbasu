@@ -29,6 +29,8 @@ pub(super) struct Instance {
     clip: u32,
     _pad: [u32; 3],
 }
+// Must equal the WGSL `Instance` stride in scene.wgsl (scalar padding only).
+const _: () = assert!(std::mem::size_of::<Instance>() == 112);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -264,6 +266,8 @@ pub(super) fn overlays(o: &Overlay) -> Vec<Instance> {
         result.push(Instance {
             kind: HANDLE,
             rect: [p.x as f32, p.y as f32, 0., 0.],
+            // Handles are world-positioned squares; an all-zero xform would collapse them to the origin.
+            xform: [1., 0., 0., 1., 0., 0.],
             ..Default::default()
         });
     }

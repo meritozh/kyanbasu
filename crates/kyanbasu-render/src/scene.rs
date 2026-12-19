@@ -69,6 +69,8 @@ struct ClipGpu {
     parent: u32,
     pad: [u32; 3],
 }
+// Must equal the WGSL `Clip` stride in scene.wgsl (scalar padding only).
+const _: () = assert!(std::mem::size_of::<ClipGpu>() == 80);
 fn clip_gpu(c: &Clip) -> ClipGpu {
     ClipGpu {
         inv0: [c.inv.a as f32, c.inv.c as f32, c.inv.e as f32, 0.],
