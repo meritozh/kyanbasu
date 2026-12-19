@@ -1,4 +1,4 @@
-import { signal, Text, View, type JSX } from "nsh";
+import { linkedSignal, Text, View, type JSX } from "nsh";
 import { AlertDialog, Button, Input, Slider, Tooltip } from "nsh/base";
 import { Icon, type IconName } from "./Icon";
 
@@ -72,13 +72,18 @@ export function Field(props: {
   value: string | number | undefined;
   onCommit: (value: string) => void;
   swatch?: boolean;
+  readonly: boolean;
   multiline?: boolean;
 }) {
-  const draft = signal<string>();
+  const draft = linkedSignal<string | undefined>(() => {
+    // Discard any uncommitted value on a change of controller.
+    void props.readonly;
+    return undefined;
+  });
   function commit() {
     const value = draft();
     draft.set(undefined);
-    if (value !== undefined && value !== String(props.value)) props.onCommit(value);
+    if (!props.readonly && value !== undefined && value !== String(props.value)) props.onCommit(value);
   }
   return (
     <View class="flex-1 flex-row items-center gap-2 rounded-md bg-muted px-2 focus-within:outline-1 focus-within:outline-ring">
@@ -87,6 +92,7 @@ export function Field(props: {
         <View class="size-4 rounded border border-border" style={{ backgroundColor: String(props.value) }} />
       </If>
       <Input
+        readonly={props.readonly}
         accessibilityLabel={props.label}
         selectTextOnFocus={!props.multiline}
         class="flex-1 text-xs text-foreground"
@@ -105,9 +111,10 @@ export function Field(props: {
   );
 }
 
-export function PercentSlider(props: { value: number; onChange: (n: number) => void; onEnd: () => void }) {
+export function PercentSlider(props: { disabled: boolean; value: number; onChange: (n: number) => void; onEnd: () => void }) {
   return (
     <Slider
+      disabled={props.disabled}
       accessibilityLabel="Scrub opacity"
       value={props.value}
       max={100}

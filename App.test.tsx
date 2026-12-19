@@ -212,3 +212,48 @@ test("one undo restores both stroke widths and keeps an intervening paint change
   expect(node().stroke).toEqual(stroke);
   expect(app.dialogs()).toEqual([]);
 });
+
+test("agent picker, read-only inspection and Stop with the panel hidden", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1120, height: 600 });
+  await app.waitFor("label:Choose agent");
+  await app.waitFor("Claude");
+  expect(app.enabled("label:Send")).toBe(false);
+  await app.press("label:Choose agent");
+  await app.press("Codex");
+  await app.waitUntil(() => app.shows("Codex") && !app.shows("Claude"));
+  await app.type("label:Message", "Draft");
+  expect(app.enabled("label:Send")).toBe(true);
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "art", node: { kind: "frame", name: "Page" } },
+    { type: "create_node", id: "box", parent: "art", node: { kind: "rectangle", name: "Box", x: 12 } },
+  );
+  await app.waitFor("label:Expand Page");
+  expect(Kyanbasu.testAcquire("Studio")).toBe(true);
+  await app.waitFor("is working");
+  expect(app.shows("Studio")).toBe(true);
+  expect(app.enabled("label:Send")).toBe(false);
+  await app.press("label:Expand Page");
+  await app.press("label:Box");
+  await app.waitFor("label:X");
+  expect(app.value("label:X")).toBe("12");
+  for (const label of ["Frame", "Undo", "Rename layer", "Lock Box", "Hide Box", "Name", "X",
+    "Scrub opacity", "Add fill", "Solid", "Add stroke", "Turn on"]) {
+    expect(app.enabled("label:" + label)).toBe(false);
+  }
+  app.onDialog(() => "OK");
+  for (const shortcut of ["cmd+n", "cmd+o", "cmd+z"]) await app.keyboard.press(shortcut);
+  expect(app.dialogs()).toEqual([]);
+  await app.keyboard.press("cmd+s");
+  expect(app.dialogs().length).toBe(1);
+  await app.press("label:Agent");
+  await app.waitUntil(() => !app.shows("label:Message"));
+  await app.press("label:Stop");
+  await app.waitUntil(() => app.enabled("label:X"));
+  expect(app.enabled("label:Frame")).toBe(true);
+  await change(app, "X", "27");
+  expect(node().x).toBe(27);
+  await app.press("label:Agent");
+  await app.waitFor("Codex");
+  expect(app.value("label:Message")).toBe("Draft");
+});

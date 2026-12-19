@@ -30,20 +30,23 @@ export type Node = {
   align?: string;
 };
 
-export const [layers, selection, inspector, history, toolCamera, docMeta] = await Promise.all([
+export const [layers, selection, inspector, history, toolCamera, docMeta, control] = await Promise.all([
   Kyanbasu.layers(),
   Kyanbasu.selection(),
   Kyanbasu.inspector(),
   Kyanbasu.history(),
   Kyanbasu.toolCamera(),
   Kyanbasu.docMeta(),
+  Kyanbasu.control(),
 ]);
 
+export const canEdit = () => control().owner === "user";
 export const nodes = () => inspector() as Node[];
 
 type Command = { type: string; [key: string]: unknown };
 export function dispatch(...commands: Command[]) {
-  const result = Kyanbasu.dispatch(commands) as { message?: string };
+  const result = Kyanbasu.dispatch(commands) as { message?: string; kind?: string | { agent_working?: unknown } };
+  if (typeof result.kind === "object" && result.kind.agent_working) return;
   if (result.message) report(result.message);
 }
 

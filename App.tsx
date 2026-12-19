@@ -1,9 +1,10 @@
 import { mount, View } from "nsh";
-import { Window } from "nsh/desktop";
+import { Application, Window } from "nsh/desktop";
 import { Canvas, Kyanbasu } from "kyanbasu-native";
 import { Toolbar } from "./src/panels/Toolbar";
 import { Layers } from "./src/panels/Layers";
 import { Inspector } from "./src/panels/Inspector";
+import { Agent, agentVisible } from "./src/panels/Agent";
 import { installMenu } from "./src/store/menu";
 
 function App() {
@@ -17,13 +18,18 @@ function App() {
         <Layers />
         <Canvas testID="canvas" class="flex-1" />
         <Inspector />
+        <If when={agentVisible()}>
+          <Agent />
+        </If>
       </View>
     </View>
   );
 }
 
+Application.on("quit", () => Kyanbasu.agentShutdown());
+
 mount(() => (
-  <Window id="main" minSize={{ width: 880, height: 540 }}>
+  <Window id="main" minSize={{ width: 1120, height: 540 }}>
     {App}
   </Window>
 ));

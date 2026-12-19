@@ -1,6 +1,6 @@
 import { computed, List, Text, View } from "nsh";
 import type { Layer } from "kyanbasu-native";
-import { dispatch, layers, selection } from "../store/editor";
+import { canEdit, dispatch, layers, selection } from "../store/editor";
 import { Action, rename } from "../ui/Controls";
 import type { IconName } from "../ui/Icon";
 
@@ -38,6 +38,7 @@ function Row(props: { row: Layer }) {
       />
       <Action
         variant="compact"
+        disabled={!canEdit()}
         label={(row().locked ? "Unlock " : "Lock ") + row().name}
         icon={row().locked ? "lock" : "unlock"}
         onPress={() => toggle("locked")}
@@ -45,7 +46,7 @@ function Row(props: { row: Layer }) {
       <Action
         variant="compact"
         label={(row().visible ? "Hide " : "Show ") + row().name}
-        disabled={row().locked}
+        disabled={!canEdit() || row().locked}
         icon={row().visible ? "visible" : "hidden"}
         onPress={() => toggle("visible")}
       />
@@ -59,7 +60,7 @@ export function Layers() {
   );
   const canMove = (delta: number) => {
     const r = current();
-    return r && !r.locked && r.index + delta >= 0 && r.index + delta < r.count;
+    return canEdit() && r && !r.locked && r.index + delta >= 0 && r.index + delta < r.count;
   };
   const move = (delta: number) => {
     const r = current();
@@ -76,7 +77,7 @@ export function Layers() {
     const r = current();
     if (!r) return;
     const name = await rename(r.name);
-    if (name != null && name !== r.name) dispatch({ type: "update_node", id: r.id, patch: { name } });
+    if (canEdit() && name != null && name !== r.name) dispatch({ type: "update_node", id: r.id, patch: { name } });
   }
   return (
     <View class="w-64 border-r border-border bg-sidebar">
@@ -86,7 +87,7 @@ export function Layers() {
           variant="compact"
           icon="rename"
           label="Rename layer"
-          disabled={!current() || current()?.locked}
+          disabled={!canEdit() || !current() || current()?.locked}
           onPress={renameLayer}
         />
         <Action variant="compact" icon="up" label="Move up" disabled={!canMove(1)} onPress={() => move(1)} />

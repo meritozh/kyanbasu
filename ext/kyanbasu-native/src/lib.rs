@@ -18,15 +18,19 @@ fn native(registry: &mut Registry) {
     registry.register::<Canvas>();
     registry.module::<Kyanbasu>();
     // nsh 0.10 also invokes this entry in its declaration and headless test helpers.
-    if std::env::current_exe().is_ok_and(|exe| {
-        exe.ends_with("nsh-app-kyanbasu-native-describe")
-            || exe.ends_with("nsh-app-kyanbasu-native-test")
-    }) {
+    if test_host()
+        || std::env::current_exe()
+            .is_ok_and(|exe| exe.ends_with("nsh-app-kyanbasu-native-describe"))
+    {
         return;
     }
     if let Err(error) = kyanbasu_agent::start(session().clone()) {
         eprintln!("Kyanbasu agent unavailable: {error}");
     }
+}
+
+fn test_host() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.ends_with("nsh-app-kyanbasu-native-test"))
 }
 
 static SESSION: OnceLock<Arc<Session>> = OnceLock::new();

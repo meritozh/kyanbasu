@@ -1,6 +1,7 @@
 import { cleanup, computed, Scroll, Text, View } from "nsh";
 import { Action, Field, PercentSlider, report, Section } from "../ui/Controls";
 import {
+  canEdit,
   docMeta,
   edit,
   editPaint,
@@ -21,6 +22,7 @@ function common<T extends Value>(read: (n: Node) => T): T | undefined {
 function Numeric(props: { label: string; value?: number; commit: (v: number) => void }) {
   return (
     <Field
+      readonly={!canEdit()}
       label={props.label}
       value={props.value === undefined ? undefined : Number(props.value.toFixed(4))}
       onCommit={(text) => {
@@ -34,6 +36,7 @@ function Numeric(props: { label: string; value?: number; commit: (v: number) => 
 function Color(props: { label: string; value?: string; commit: (v: string) => void }) {
   return (
     <Field
+      readonly={!canEdit()}
       swatch
       label={props.label}
       value={props.value}
@@ -56,6 +59,7 @@ function Choices(props: { options: string[]; value?: string; onChoose: (value: s
       <Each of={props.options}>
         {(option) => (
           <Action
+            disabled={!canEdit()}
             variant="choice"
             label={option()}
             selected={props.value === option()}
@@ -74,7 +78,7 @@ function Layout() {
   return (
     <Section title={nodes().length === 1 ? "Design" : nodes().length + " selected"}>
       <View class="flex-row">
-        <Field label="Name" value={common((n) => n.name)} onCommit={(name) => edit({ name })} />
+        <Field readonly={!canEdit()} label="Name" value={common((n) => n.name)} onCommit={(name) => edit({ name })} />
       </View>
       <View class="flex-row gap-2">
         <Numeric label="X" value={common((n) => n.x)} commit={(x) => edit({ x })} />
@@ -97,6 +101,7 @@ function Layout() {
         </If>
       </View>
       <PercentSlider
+        disabled={!canEdit()}
         value={opacity() ?? 0}
         onChange={(value) => setOpacity(value, true)}
         onEnd={() => endScrub()}
@@ -110,6 +115,7 @@ function Typography() {
     <Section title="Typography">
       <View class="flex-row">
         <Field
+          readonly={!canEdit()}
           label="Content"
           multiline
           value={common((n) => n.content)}
@@ -195,6 +201,7 @@ function Fills() {
       title="Fill"
       action={
         <Action
+          disabled={!canEdit()}
           label="Add fill"
           variant="compact"
           icon="add"
@@ -214,6 +221,7 @@ function Outline() {
       title={enabled() === undefined ? "Stroke · Mixed" : "Stroke"}
       action={
         <Action
+          disabled={!canEdit()}
           variant="compact"
           label={enabled() ? "Remove stroke" : "Add stroke"}
           icon={enabled() ? "remove" : "add"}
@@ -253,6 +261,7 @@ function DropShadow() {
       title={enabled() === undefined ? "Drop shadow · Mixed" : "Drop shadow"}
       action={
         <Action
+          disabled={!canEdit()}
           label={enabled() ? "Turn off" : "Turn on"}
           onPress={() => editPaint({ shadow_visible: !enabled() })}
         />
@@ -322,7 +331,7 @@ export function Inspector() {
         <Properties />
       ) : (
         <Section title="Design">
-          <Text class="text-xs text-muted-foreground">Select a layer to edit its properties.</Text>
+          <Text class="text-xs text-muted-foreground">Select a layer to inspect its properties.</Text>
         </Section>
       )}
     </View>

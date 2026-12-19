@@ -100,10 +100,6 @@ pub fn new_session(agent: Agent, listener: &PrivateListener) -> io::Result<NewSe
         .join("Library/Application Support/dev.kyanbasu.app/agent");
     fs::create_dir_all(&cwd)?;
     let command = env::current_exe()?;
-    #[cfg(debug_assertions)]
-    let command = env::var_os("KYANBASU_MCP_COMMAND")
-        .map(PathBuf::from)
-        .unwrap_or(command);
     let mcp = McpServerStdio::new(SERVER, command)
         .args(vec!["--mcp".into()])
         .env(vec![

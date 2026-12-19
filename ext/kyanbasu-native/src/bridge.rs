@@ -1,11 +1,47 @@
-use super::session;
-use kyanbasu_core::{Command, DispatchError, ErrorKind, Origin, RenderSnapshot};
+use super::{session, test_host};
+use kyanbasu_acp::{Agent, Handle};
+use kyanbasu_core::{
+    AgentKind, AgentRef, Command, Controller, DispatchError, ErrorKind, Origin, RenderSnapshot,
+};
 use nsh_core::{
     JsonValue,
     file_dialog::{FileFilter, OpenDialog},
     prelude::*,
 };
 use std::sync::Arc;
+
+fn panel() -> Result<&'static Handle, String> {
+    kyanbasu_acp::start(session().clone())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, JsObject)]
+pub struct Control {
+    pub owner: String,
+    pub agent_id: Option<String>,
+    pub agent_name: Option<String>,
+    pub kind: Option<String>,
+}
+
+fn control(owner: &Controller) -> Control {
+    match owner {
+        Controller::User => Control {
+            owner: "user".into(),
+            ..Default::default()
+        },
+        Controller::Agent(a) => Control {
+            owner: "agent".into(),
+            agent_id: Some(a.id.clone()),
+            agent_name: Some(a.name.clone()),
+            kind: Some(
+                match a.kind {
+                    AgentKind::Acp => "acp",
+                    AgentKind::External => "external",
+                }
+                .into(),
+            ),
+        },
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct Layer {
@@ -103,6 +139,9 @@ fn layers(s: &RenderSnapshot) -> Vec<Layer> {
 }
 
 fn refresh(old: Option<&RenderSnapshot>, s: &RenderSnapshot) {
+    if old.is_none_or(|o| o.state.control != s.state.control) {
+        publish(control(&s.state.control));
+    }
     if old.is_none_or(|o| tree_changed(o, s)) {
         publish(layers(s));
     }
@@ -185,7 +224,86 @@ impl Kyanbasu {
                 current = next;
             }
         });
-        Stop::new(move || task.cancel())
+        let panel_task = spawn(async {
+            if let Ok(handle) = panel() {
+                let mut rx = handle.subscribe();
+                rx.mark_changed();
+                while rx.changed().await.is_ok() {
+                    publish(serde_json::json!(&*rx.borrow_and_update()));
+                }
+            }
+        });
+        Stop::new(move || {
+            task.cancel();
+            panel_task.cancel();
+        })
+    }
+
+    /// Current controller and, during agent work, its identity.
+    pub fn control(_cx: &mut ModuleCx) -> Signal<Control> {
+        publish(control(&session().snapshot().state.control));
+        global()
+    }
+
+    /// Rust-owned ACP conversation and turn status.
+    pub fn agent_panel(_cx: &mut ModuleCx) -> Signal<JsonValue> {
+        if let Ok(handle) = panel() {
+            handle.remount();
+            publish(serde_json::json!(&*handle.subscribe().borrow()));
+        }
+        global()
+    }
+
+    /// Reserve an idle turn. False leaves the draft in the composer.
+    pub fn agent_send(text: String) -> Result<bool, String> {
+        if test_host() {
+            return Err("Agent server unavailable in tests".into());
+        }
+        Ok(matches!(session().snapshot().state.control, Controller::User) && panel()?.send(text))
+    }
+
+    /// Return control immediately and cancel any active ACP turn.
+    pub fn stop() {
+        // Handle::stop calls Session::revoke synchronously under the acquire lock.
+        match panel() {
+            Ok(handle) => handle.stop(),
+            Err(_) => {
+                session().revoke();
+            }
+        }
+    }
+
+    /// Answer a pending request with one of its offered option IDs.
+    pub fn agent_respond(id: String, option_id: String) -> Result<bool, String> {
+        Ok(panel()?.respond(&id, &option_id))
+    }
+
+    /// Switch agents while idle, clearing the previous conversation.
+    pub fn agent_select(agent: String) -> Result<bool, String> {
+        Ok(panel()?.select(match agent.as_str() {
+            "claude" => Agent::Claude,
+            "codex" => Agent::Codex,
+            _ => return Err("Unknown agent".into()),
+        }))
+    }
+
+    /// Tear down ACP when the application quits.
+    pub fn agent_shutdown() {
+        if let Ok(handle) = panel() {
+            handle.shutdown();
+        }
+    }
+
+    /// Simulate an external controller in the nsh test host only.
+    pub fn test_acquire(name: String) -> bool {
+        test_host()
+            && session()
+                .acquire(AgentRef {
+                    id: format!("test-{name}"),
+                    name,
+                    kind: AgentKind::External,
+                })
+                .is_ok()
     }
 
     /// Visible tree in front-to-back order.

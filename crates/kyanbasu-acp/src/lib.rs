@@ -36,7 +36,6 @@ struct Shared {
     editor: Arc<Session>,
     model: Mutex<Model>,
     dirty: Notify,
-    quit: Notify,
     snapshots: watch::Sender<PanelState>,
 }
 
@@ -65,8 +64,14 @@ enum Command {
 
 pub struct Handle {
     shared: Arc<Shared>,
+    specs: [AgentSpec; 2],
+    worker: Mutex<Option<Worker>>,
+}
+
+struct Worker {
     tx: mpsc::UnboundedSender<Command>,
-    worker: Mutex<Option<thread::JoinHandle<()>>>,
+    quit: Arc<Notify>,
+    thread: thread::JoinHandle<()>,
 }
 
 impl Handle {
@@ -78,15 +83,25 @@ impl Handle {
             editor,
             model: Mutex::default(),
             dirty: Notify::new(),
-            quit: Notify::new(),
             snapshots: watch::channel(PanelState::default()).0,
         });
+        Ok(Self {
+            shared,
+            specs,
+            worker: Mutex::default(),
+        })
+    }
+
+    fn spawn_worker(&self) -> Result<Worker, String> {
         let (tx, rx) = mpsc::unbounded_channel();
         let rt = Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
-        let state = shared.clone();
+        let state = self.shared.clone();
+        let specs = self.specs.clone();
+        let quit = Arc::new(Notify::new());
+        let closing = quit.clone();
         let worker = thread::Builder::new()
             .name("kyanbasu-acp".into())
             .spawn(move || {
@@ -97,18 +112,34 @@ impl Handle {
                         // Give pending Cancelled replies a chance to flush, even if the
                         // adapter ignores session/cancel. Never wait ten seconds on quit.
                         _ = async {
-                            state.quit.notified().await;
+                            closing.notified().await;
                             sleep(Duration::from_millis(250)).await;
                         } => {}
                     }
                 });
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self {
-            shared,
+        Ok(Worker {
             tx,
-            worker: Mutex::new(Some(worker)),
+            quit,
+            thread: worker,
         })
+    }
+
+    /// nsh can mount a new engine after the previous engine quit in the same
+    /// process. Keep its transcript, but never reuse a torn-down connection.
+    pub fn remount(&self) {
+        let mut m = self.shared.model.lock().unwrap();
+        if m.closed {
+            m.closed = false;
+            if m.session.is_some() {
+                m.disconnect();
+                lost(&mut m);
+            }
+            m.panel.status = Status::Idle;
+            m.panel.error = None;
+            self.shared.snapshots.send_replace(m.panel.clone());
+        }
     }
 
     pub fn subscribe(&self) -> watch::Receiver<PanelState> {
@@ -122,8 +153,20 @@ impl Handle {
             if text.trim().is_empty() || !m.ready() {
                 return false;
             }
+            let mut worker = self.worker.lock().unwrap();
+            let worker = match worker.as_ref() {
+                Some(w) => w,
+                None => match self.spawn_worker() {
+                    Ok(w) => worker.insert(w),
+                    Err(error) => {
+                        m.error(error);
+                        self.shared.snapshots.send_replace(m.panel.clone());
+                        return false;
+                    }
+                },
+            };
             let (stop, rx) = oneshot::channel();
-            if self
+            if worker
                 .tx
                 .send(Command::Send(text.clone(), m.panel.agent, rx))
                 .is_err()
@@ -144,7 +187,10 @@ impl Handle {
                 return false;
             }
             if agent != m.panel.agent {
-                if self.tx.send(Command::Switch).is_err() {
+                let worker = self.worker.lock().unwrap();
+                if let Some(w) = worker.as_ref()
+                    && w.tx.send(Command::Switch).is_err()
+                {
                     return false;
                 }
                 m.panel = PanelState {
@@ -152,6 +198,9 @@ impl Handle {
                     ..Default::default()
                 };
                 m.disconnect();
+                if worker.is_none() {
+                    self.shared.snapshots.send_replace(m.panel.clone());
+                }
             }
             true
         })
@@ -182,12 +231,14 @@ impl Handle {
                     }
                     cancel(m);
                 }
-                let _ = self.tx.send(Command::Quit);
-                self.shared.quit.notify_one();
+                if let Some(w) = self.worker.lock().unwrap().as_ref() {
+                    let _ = w.tx.send(Command::Quit);
+                    w.quit.notify_one();
+                }
             }
         });
         if let Some(worker) = self.worker.lock().unwrap().take() {
-            let _ = worker.join();
+            let _ = worker.thread.join();
         }
     }
 }

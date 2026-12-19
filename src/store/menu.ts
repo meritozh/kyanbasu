@@ -1,7 +1,7 @@
 import { effect } from "nsh";
 import { Menu, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
-import { dispatch, docMeta, history } from "./editor";
+import { canEdit, dispatch, docMeta, history } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 async function file(action: "new" | "open" | "save" | "saveAs") {
@@ -33,8 +33,8 @@ export function installMenu() {
       {
         label: "File",
         submenu: [
-          { label: "New", shortcut: "cmd+n", onSelect: () => file("new") },
-          { label: "Open…", shortcut: "cmd+o", onSelect: () => file("open") },
+          { label: "New", shortcut: "cmd+n", disabled: !canEdit(), onSelect: () => file("new") },
+          { label: "Open…", shortcut: "cmd+o", disabled: !canEdit(), onSelect: () => file("open") },
           { type: "separator" },
           { label: "Save", shortcut: "cmd+s", onSelect: () => file("save") },
           { label: "Save As…", shortcut: "cmd+shift+s", onSelect: () => file("saveAs") },
@@ -46,13 +46,13 @@ export function installMenu() {
           {
             label: "Undo",
             shortcut: "cmd+z",
-            disabled: !history().canUndo,
+            disabled: !canEdit() || !history().canUndo,
             onSelect: () => dispatch({ type: "undo" }),
           },
           {
             label: "Redo",
             shortcut: "cmd+shift+z",
-            disabled: !history().canRedo,
+            disabled: !canEdit() || !history().canRedo,
             onSelect: () => dispatch({ type: "redo" }),
           },
           { type: "separator" },

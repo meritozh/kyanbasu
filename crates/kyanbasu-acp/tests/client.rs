@@ -27,7 +27,6 @@ fn main() {
     let result = process::Command::new(env::current_exe().unwrap())
         .env("ACP_TEST_HOME", &dir)
         .env("HOME", &dir)
-        .env_remove("KYANBASU_MCP_COMMAND")
         .env("KYANBASU_AGENT_SOCKET", dir.join("agent.sock"))
         .status()
         .unwrap();
@@ -307,6 +306,9 @@ fn exercise() {
     let h = Handle::with_specs(editor.clone(), specs).unwrap();
     let mut rx = h.subscribe();
     assert_eq!(rx.borrow().agent, Agent::Claude);
+    assert!(h.select(Agent::Codex));
+    assert_eq!(rx.borrow().agent, Agent::Codex);
+    assert!(h.select(Agent::Claude));
     assert!(!file("pid").exists());
     let user = || assert_eq!(editor.snapshot().state.control, Controller::User);
     fs::write(file("stall"), "").unwrap();
@@ -479,6 +481,16 @@ fn exercise() {
     let old = child();
     assert!(h.select(Agent::Claude));
     gone(old);
+    assert!(h.send("hang"));
+    two_permissions(&mut rx);
+    h.shutdown();
+    user();
+    gone(child());
+    assert!(!h.send("after quit"));
+    h.remount();
+    assert!(
+        matches!(rx.borrow_and_update().items.last(), Some(Item::Notice { text }) if text.contains("context was lost"))
+    );
     assert!(h.send("hang"));
     two_permissions(&mut rx);
     drop(h);

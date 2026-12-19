@@ -19,3 +19,22 @@ has a keyboard focus ring and an accessible name.
   the previous values. The opacity thumb follows the pointer directly.
 - Native scrolling, alerts and file panels use system motion. Disable
   control transitions with the reduced motion media variant.
+
+## Agent panel and control strip
+
+The Agent button toggles a 320 pt column to the right of the inspector.
+It opens by default. Keep the window at least 1120 pt wide to leave room
+for the canvas. The header selects Claude (default) or Codex. Keep the
+multiline composer below the transcript. Return sends and Shift+Return
+inserts a line break. Follow streaming replies while near the bottom and
+preserve the reading position when scrolled up.
+
+Use a muted surface for user messages, Markdown for replies and compact
+status rows for tools. Show permission details and the available one-time
+choices inline. A pending request keeps control with the agent.
+
+While an agent works, show its name and Stop in the toolbar even when the
+panel is closed. Dim editing actions and keep inspector values readable.
+Selection, layer disclosure, zoom and Save remain available. Stop returns
+editing immediately. A new message resumes the conversation once cancellation
+finishes.
