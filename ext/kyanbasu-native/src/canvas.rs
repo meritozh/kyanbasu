@@ -23,12 +23,14 @@ fn cursor(kind: CursorKind) -> Cursor {
         CursorKind::Move => Cursor::Move,
         CursorKind::Crosshair => Cursor::Crosshair,
         CursorKind::Text => Cursor::Text,
+        CursorKind::Rotate => Cursor::Grab,
         CursorKind::Grab => Cursor::Grab,
         CursorKind::Grabbing => Cursor::Grabbing,
         CursorKind::Resize(Top | Bottom) => Cursor::NsResize,
         CursorKind::Resize(Left | Right) => Cursor::EwResize,
         CursorKind::Resize(TopLeft | BottomRight) => Cursor::NwseResize,
         CursorKind::Resize(TopRight | BottomLeft) => Cursor::NeswResize,
+        CursorKind::Resize(Rotate) => Cursor::Grab,
     }
 }
 

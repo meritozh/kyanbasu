@@ -131,6 +131,38 @@ fn all_handles_lock_live_and_keep_the_opposite_anchor() {
 }
 
 #[test]
+fn rotate_zone_snaps_and_undoes_as_one_gesture() {
+    let s = Session::new();
+    let id = draw(&s, "r", 10., 20., 100., 50.);
+    send(&s, Hover { x: 6., y: 16. });
+    assert_eq!(s.snapshot().overlay.rotate_zones.len(), 4);
+    assert_eq!(s.editor_state().cursor, CursorKind::Rotate);
+    down(&s, 6., 16., false);
+    drag(&s, 95., -5.);
+    key(&s, "Shift", true, true);
+    up(&s, 95., -5.);
+    assert_eq!(s.node(&id).unwrap().node.rotation, 90.);
+    assert_eq!(s.history().undo_label.as_deref(), Some("Rotate"));
+    undo(&s);
+    assert_eq!(s.node(&id).unwrap().node.rotation, 0.);
+}
+
+#[test]
+fn rotated_resize_keeps_the_opposite_corner_fixed() {
+    let s = Session::new();
+    let id = draw(&s, "r", 10., 20., 100., 50.);
+    s.dispatch(Origin::Ui, vec![Command::UpdateNode { id: id.clone(), patch: NodePatch { rotation: Some(30.), ..Default::default() } }], None).unwrap();
+    let before = s.node(&id).unwrap().corners[2];
+    let corner = s.snapshot().overlay.handles.iter().find(|(h, _)| *h == Handle::TopLeft).unwrap().1;
+    down(&s, corner.x, corner.y, false);
+    drag(&s, corner.x - 20., corner.y - 10.);
+    up(&s, corner.x - 20., corner.y - 10.);
+    let after = s.node(&id).unwrap().corners[2];
+    assert!((before.x - after.x).abs() < 1e-6);
+    assert!((before.y - after.y).abs() < 1e-6);
+}
+
+#[test]
 fn clipped_child_hits_through_and_selection_shortcuts() {
     let s = Session::new();
     let behind = draw(&s, "r", 120., 0., 100., 100.);

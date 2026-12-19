@@ -23,6 +23,7 @@ pub struct DisplayItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Handle {
+    Rotate,
     TopLeft,
     Top,
     TopRight,
@@ -37,6 +38,7 @@ pub struct Overlay {
     pub hover: Option<OrientedBox>,
     pub selection: Option<OrientedBox>,
     pub handles: Vec<(Handle, Point)>,
+    pub rotate_zones: Vec<Point>,
     pub creation_preview: Option<Rect>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -423,6 +425,7 @@ impl Scene {
             }
         };
         let mut handles = vec![];
+        let mut rotate_zones = vec![];
         if let Some(r) = selection.as_ref()
             && state
                 .selection
@@ -462,11 +465,20 @@ impl Scene {
                     handles.push((h, p));
                 }
             }
+            // Rotation zones are the four oriented corners. The input hit test
+            // turns these points into quarter-annuli in world space.
+            for (x, y) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
+                rotate_zones.push(r.transform.apply(Point {
+                    x: r.size.0 * x,
+                    y: r.size.1 * y,
+                }));
+            }
         }
         Overlay {
             hover,
             selection,
             handles,
+            rotate_zones,
             creation_preview: None,
         }
     }
@@ -624,6 +636,21 @@ impl Scene {
             .map(|g| g.rect)
             .ok_or_else(|| DispatchError::new(ErrorKind::NotFound, format!("unknown node {id}")))
     }
+    pub(crate) fn transform(&self, id: &str) -> ResultOf<Affine> {
+        self.geometry
+            .get(id)
+            .map(|g| g.transform)
+            .ok_or_else(|| DispatchError::new(ErrorKind::NotFound, format!("unknown node {id}")))
+    }
+    pub(crate) fn size(&self, id: &str) -> ResultOf<(f64, f64)> {
+        self.geometry
+            .get(id)
+            .map(|g| g.size)
+            .ok_or_else(|| DispatchError::new(ErrorKind::NotFound, format!("unknown node {id}")))
+    }
+    pub(crate) fn selection_box(&self, state: &EditorState) -> Option<OrientedBox> {
+        self.overlay(state).selection
+    }
     pub(crate) fn frame_at(&self, p: Point) -> Option<NodeId> {
         self.list
             .iter()
@@ -656,6 +683,28 @@ fn hit(
                 id: id.clone(),
                 handle: Some(*h),
             });
+        }
+        if overlay.rotate_zones.len() == 4 {
+            let inv = overlay.selection.and_then(|b| b.transform.inverse());
+            if let Some(inv) = inv {
+                let q = inv.apply(p);
+                let b = overlay.selection.unwrap();
+                let corners = [(0., 0.), (b.size.0, 0.), (b.size.0, b.size.1), (0., b.size.1)];
+                for (i, c) in corners.into_iter().enumerate() {
+                    let dx = q.x - c.0;
+                    let dy = q.y - c.1;
+                    let outside = match i {
+                        0 => dx <= 0. && dy <= 0.,
+                        1 => dx >= 0. && dy <= 0.,
+                        2 => dx >= 0. && dy >= 0.,
+                        _ => dx <= 0. && dy >= 0.,
+                    };
+                    let distance = dx.hypot(dy);
+                    if outside && distance >= 4. / state.camera.zoom && distance <= 16. / state.camera.zoom {
+                        return Some(Hit { id: id.clone(), handle: Some(Handle::Rotate) });
+                    }
+                }
+            }
         }
     }
     list.iter()

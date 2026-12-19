@@ -259,7 +259,7 @@ A change of hover target still advances `seq` and updates the canvas. Batches co
 
 ### `hit_test { x, y, space }`
 
-`space` is `view` or `world`. Returns `{"hit": null | {"id": "...", "handle": null | "top_left" | "top" | "top_right" | "right" | "bottom_right" | "bottom" | "bottom_left" | "left"}}`. Same function the mouse uses: handles of the current selection first, then topmost visible, unlocked node.
+`space` is `view` or `world`. Returns `{"hit": null | {"id": "...", "handle": null | "rotate" | "top_left" | "top" | "top_right" | "right" | "bottom_right" | "bottom" | "bottom_left" | "left"}}`. Same function the mouse uses: resize handles win first, then the four rotate corner zones, then the topmost visible, unlocked node. Rotate zones are quarter-annuli 4–16 view pixels outside the oriented selection corners.
 
 ### `simulate_input { events }`
 
@@ -286,6 +286,16 @@ Each event becomes one `input` command in a single batch (atomic, one undo entry
   {"type":"pointer_down","x":57,"y":61,"clicks":1},
   {"type":"pointer_move","x":97,"y":71},
   {"type":"pointer_up","x":97,"y":71}
+]}
+```
+
+For a selected card, a rotate drag starts in the top-left corner zone and can use Shift for 15° snapping.
+
+```json
+{"events":[
+  {"type":"pointer_down","x":42,"y":38,"clicks":1},
+  {"type":"pointer_move","x":116,"y":14,"modifiers":{"shift":true}},
+  {"type":"pointer_up","x":116,"y":14}
 ]}
 ```
 
@@ -459,5 +469,7 @@ layout failures, `io` for PNG write failures and `internal` for a failed worker 
 ```
 
 ### M1a rotation and export notes
+
+Dragging a `rotate` handle opens one `Rotate` gesture and creates one undo entry. Rotation is clockwise degrees in y-down space around the oriented box centre. Shift snaps a single node's absolute angle, or a multi-selection delta, to 15 degrees. A rotated single-node resize projects the pointer into local axes and keeps the opposite handle fixed. Multi-node resize keeps uniform and 90-degree-relative members exact. Other relative angles use the approximation `w' = w·hypot(sx·cosφ, sy·sinφ)` and `h' = h·hypot(sx·sinφ, sy·cosφ)` with rotation unchanged, so no skew is introduced.
 Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. `export_png` for a rotated node uses the axis-aligned bounds of its four transformed corners.
 Translation-only text keeps the four horizontal atlas subpixel bins and snaps its pixel origin. Rotated text uses bin zero with linear mask sampling. Selection outlines and handles also snap in pixel space when their transform is translation-only, while rotated outlines retain their oriented geometry.

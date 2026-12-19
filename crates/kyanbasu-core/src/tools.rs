@@ -11,6 +11,7 @@ pub enum CursorKind {
     Move,
     Crosshair,
     Text,
+    Rotate,
     Grab,
     Grabbing,
     Resize(Handle),
@@ -35,6 +36,12 @@ struct Drag {
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 enum Action {
     Pan,
+    Rotate {
+        targets: Vec<RotateTarget>,
+        pivot: Point,
+        start_angle: f64,
+        multi: bool,
+    },
     Draw {
         tool: Tool,
         parent: Option<NodeId>,
@@ -43,6 +50,10 @@ enum Action {
     Transform {
         nodes: Vec<Target>,
         bounds: Rect,
+        #[serde(skip)]
+        #[schemars(skip)]
+        box_transform: Affine,
+        box_size: (f64, f64),
         handle: Option<Handle>,
         click: Option<NodeId>,
         moved: bool,
@@ -55,6 +66,23 @@ struct Target {
     id: NodeId,
     rect: Rect,
     local: Point,
+    #[serde(skip)]
+    #[schemars(skip)]
+    transform: Affine,
+    #[serde(skip)]
+    #[schemars(skip)]
+    parent_inv: Affine,
+    size: (f64, f64),
+}
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+struct RotateTarget {
+    id: NodeId,
+    centre_world: Point,
+    rotation: f64,
+    #[serde(skip)]
+    #[schemars(skip)]
+    parent_inv: Affine,
+    size: (f64, f64),
 }
 
 impl InputState {
@@ -87,11 +115,16 @@ impl EditorState {
         match self.input.drag.as_ref().map(|d| &d.action) {
             Some(Action::Pan) => Grabbing,
             Some(Action::Draw { .. }) => Crosshair,
+            Some(Action::Rotate { .. }) => Grabbing,
             Some(Action::Transform { handle, .. }) => handle.map_or(Move, Resize),
             None if self.input.space || self.tool == Tool::Hand => Grab,
             None if self.tool == Tool::Text => Text,
             None if self.tool != Tool::Select => Crosshair,
-            None if self.hover.is_some() => self.input.handle.map_or(Move, Resize),
+            None if self.hover.is_some() => match self.input.handle {
+                Some(Handle::Rotate) => Rotate,
+                Some(handle) => Resize(handle),
+                None => Move,
+            },
             None => Default,
         }
     }
@@ -194,7 +227,7 @@ impl EditorState {
                 self.input.modifiers = modifiers;
                 let p = point(x, y)?;
                 if let Some(drag) = &mut self.input.drag {
-                    drag.update(p, modifiers.shift, false, doc, scene, &mut out)?;
+                    drag.update(p, modifiers.shift, modifiers.alt, false, doc, scene, &mut out)?;
                 } else {
                     self.hover_at(p, scene, &mut out);
                 }
@@ -203,7 +236,7 @@ impl EditorState {
             PointerUp { x, y } => {
                 let p = point(x, y)?;
                 if let Some(mut drag) = self.input.drag.take() {
-                    drag.update(p, self.input.modifiers.shift, true, doc, scene, &mut out)?;
+                    drag.update(p, self.input.modifiers.shift, self.input.modifiers.alt, true, doc, scene, &mut out)?;
                     out.push(Command::CommitGesture);
                 }
             }
@@ -231,7 +264,7 @@ impl EditorState {
                     self.cancel(&mut out);
                 } else if let Some(drag) = &mut self.input.drag {
                     if key == "shift" {
-                        drag.update(drag.last, modifiers.shift, false, doc, scene, &mut out)?;
+                        drag.update(drag.last, modifiers.shift, modifiers.alt, false, doc, scene, &mut out)?;
                     }
                 } else if down && !modifiers.ctrl && !modifiers.meta && !modifiers.alt {
                     self.shortcut(&key, doc, &mut out)?;
@@ -358,7 +391,7 @@ impl EditorState {
                         .collect()
                 } else {
                     out.push(select(vec![id.clone()]));
-                    vec![id]
+                    vec![id.clone()]
                 };
                 let mut nodes = vec![];
                 for key in doc.top_level(&ids)? {
@@ -366,15 +399,40 @@ impl EditorState {
                     nodes.push(Target {
                         rect: scene.rect(&key)?,
                         local: Point { x: n.x, y: n.y },
-                        id: key,
+                        id: key.clone(),
+                        transform: scene.transform(&key)?,
+                        parent_inv: parent_inverse(scene, doc, &key)?,
+                        size: (n.width, n.height),
                     });
                 }
                 let bounds = scene.bounds(Some(&ids)).unwrap();
+                let box_bounds = scene.selection_box(self).unwrap_or(OrientedBox { transform: Affine::translate(bounds.x, bounds.y), size: (bounds.width, bounds.height) });
+                if handle == Some(Handle::Rotate) {
+                    let selected = self.selection.iter().filter(|id| ids.contains(id)).cloned().collect::<Vec<_>>();
+                    let (pivot, multi) = if selected.len() > 1 {
+                        let b = scene.selection_box(self).unwrap_or(OrientedBox { transform: Affine::translate(bounds.x, bounds.y), size: (bounds.width, bounds.height) });
+                        (b.transform.apply(Point { x: b.size.0 / 2., y: b.size.1 / 2. }), true)
+                    } else {
+                        let t = scene.transform(&id)?;
+                        let size = scene.size(&id)?;
+                        (t.apply(Point { x: size.0 / 2., y: size.1 / 2. }), false)
+                    };
+                    let start_angle = (p.y - pivot.y).atan2(p.x - pivot.x);
+                    let targets = nodes.iter().map(|t| {
+                        let n = doc.get(&t.id).expect("target exists");
+                        RotateTarget { id: t.id.clone(), centre_world: t.transform.apply(Point { x: n.width / 2., y: n.height / 2. }), rotation: n.rotation, parent_inv: t.parent_inv, size: (n.width, n.height) }
+                    }).collect();
+                    self.input.drag = Some(Drag { start, last: start, camera: self.camera, action: Action::Rotate { targets, pivot, start_angle, multi } });
+                    out.push(Command::BeginGesture { label: "Rotate".into() });
+                    return Ok(());
+                }
                 (
                     if handle.is_some() { "Resize" } else { "Move" },
                     Action::Transform {
                         nodes,
                         bounds,
+                        box_transform: box_bounds.transform,
+                        box_size: box_bounds.size,
                         handle,
                         click,
                         moved: false,
@@ -400,6 +458,7 @@ impl Drag {
         &mut self,
         p: Point,
         shift: bool,
+        alt: bool,
         end: bool,
         doc: &Document,
         scene: &Scene,
@@ -415,6 +474,26 @@ impl Drag {
                 self.camera.y + dy,
                 self.camera.zoom,
             ))),
+            Action::Rotate { targets, pivot, start_angle, multi } => {
+                let world = self.camera.view_to_world(p);
+                let angle = (world.y - pivot.y).atan2(world.x - pivot.x);
+                let mut delta = (angle - *start_angle).to_degrees();
+                while delta > 180. { delta -= 360.; }
+                while delta <= -180. { delta += 360.; }
+                let turn = if shift {
+                    if *multi { (delta / 15.).round() * 15. } else {
+                        let base = targets.first().map_or(0., |t| t.rotation);
+                        ((base + delta) / 15.).round() * 15. - base
+                    }
+                } else { delta };
+                let (sin, cos) = turn.to_radians().sin_cos();
+                for target in targets {
+                    let d = Point { x: target.centre_world.x - pivot.x, y: target.centre_world.y - pivot.y };
+                    let centre = Point { x: pivot.x + cos * d.x - sin * d.y, y: pivot.y + sin * d.x + cos * d.y };
+                    let local = target.parent_inv.apply(centre);
+                    out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch { x: Some(local.x - target.size.0 / 2.), y: Some(local.y - target.size.1 / 2.), rotation: Some(target.rotation + turn), ..Default::default() } });
+                }
+            }
             Action::Draw {
                 tool,
                 parent,
@@ -435,6 +514,8 @@ impl Drag {
             Action::Transform {
                 nodes,
                 bounds,
+                box_transform,
+                box_size,
                 handle,
                 click,
                 moved,
@@ -446,6 +527,39 @@ impl Drag {
                     return Ok(());
                 }
                 *moved = true;
+                if let Some(h) = *handle
+                    && h != Handle::Rotate
+                    && nodes.len() == 1
+                {
+                    let target = &nodes[0];
+                    let n = doc.get(&target.id)?;
+                    let patch = rotated_resize_patch(target, n, h, x, y, shift, alt);
+                    if patch.x != Some(n.x) || patch.y != Some(n.y) || patch.width != Some(n.width) || patch.height != Some(n.height) {
+                        out.push(Command::UpdateNode { id: target.id.clone(), patch });
+                    }
+                    return Ok(());
+                }
+                if let Some(h) = *handle {
+                    let box_inv = box_transform.inverse().unwrap_or(Affine::IDENTITY);
+                    let delta = box_inv.linear_apply(Vec2 { x, y });
+                    let r = resized(Rect { x: 0., y: 0., width: box_size.0, height: box_size.1 }, h, delta.x, delta.y, shift);
+                    let sx = r.width / box_size.0;
+                    let sy = r.height / box_size.1;
+                    for target in nodes.iter() {
+                        let n = doc.get(&target.id)?;
+                        let centre = target.transform.apply(Point { x: target.size.0 / 2., y: target.size.1 / 2. });
+                        let q = box_inv.apply(centre);
+                        let q2 = Point { x: r.x + (q.x * sx), y: r.y + (q.y * sy) };
+                        let world_centre = box_transform.apply(q2);
+                        let phi = (target.transform.rotation_deg() - box_transform.rotation_deg()).to_radians();
+                        let (sin, cos) = phi.sin_cos();
+                        let quarter = ((phi.to_degrees() / 90.).round() * 90. - phi.to_degrees()).abs() < 1e-7;
+                        let (width, height) = if quarter && cos.abs() < 1e-7 { (target.size.0 * sy.abs(), target.size.1 * sx.abs()) } else if quarter { (target.size.0 * sx.abs(), target.size.1 * sy.abs()) } else { (target.size.0 * (sx * cos).hypot(sy * sin), target.size.1 * (sx * sin).hypot(sy * cos)) };
+                        let local = target.parent_inv.apply(world_centre);
+                        out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch { x: Some(local.x - width / 2.), y: Some(local.y - height / 2.), width: Some(width.max(0.01)), height: Some(height.max(0.01)), sizing: matches!(n.kind, NodeKind::Text { .. }).then_some(TextSizing::Fixed), ..Default::default() } });
+                    }
+                    return Ok(());
+                }
                 let r = match *handle {
                     None => Rect {
                         x: bounds.x + x,
@@ -487,6 +601,56 @@ impl Drag {
     }
 }
 
+fn parent_inverse(scene: &Scene, doc: &Document, id: &str) -> ResultOf<Affine> {
+    let n = doc.get(id)?;
+    let world = scene.transform(id)?;
+    let (width, height) = scene.size(id)?;
+    let local = Affine::translate(n.x + width / 2., n.y + height / 2.)
+        .mul(Affine::rotate_deg(n.rotation))
+        .mul(Affine::translate(-width / 2., -height / 2.));
+    let parent_world = world.mul(local.inverse().ok_or_else(|| DispatchError::new(ErrorKind::Validation { path: "transform".into() }, "singular transform"))?);
+    parent_world.inverse().ok_or_else(|| DispatchError::new(ErrorKind::Validation { path: "transform".into() }, "singular transform"))
+}
+
+fn rotated_resize_patch(
+    target: &Target,
+    n: &Node,
+    handle: Handle,
+    dx: f64,
+    dy: f64,
+    shift: bool,
+    alt: bool,
+) -> NodePatch {
+    let local_delta = target.transform.inverse().map_or(Vec2 { x: dx, y: dy }, |t| t.linear_apply(Vec2 { x: dx, y: dy }));
+    let old = Rect { x: 0., y: 0., width: target.size.0, height: target.size.1 };
+    let r = resized(old, handle, local_delta.x, local_delta.y, shift);
+    let anchor_old = if alt {
+        Point { x: target.size.0 / 2., y: target.size.1 / 2. }
+    } else {
+        let (hx, hy) = handle_sign(handle);
+        Point { x: if hx > 0. { 0. } else if hx < 0. { target.size.0 } else { target.size.0 / 2. }, y: if hy > 0. { 0. } else if hy < 0. { target.size.1 } else { target.size.1 / 2. } }
+    };
+    let (hx, hy) = handle_sign(handle);
+    let anchor_new = if alt {
+        Point { x: r.width / 2., y: r.height / 2. }
+    } else {
+        Point { x: if hx > 0. { 0. } else if hx < 0. { r.width } else { r.width / 2. }, y: if hy > 0. { 0. } else if hy < 0. { r.height } else { r.height / 2. } }
+    };
+    let anchor_parent = target.parent_inv.apply(target.transform.apply(anchor_old));
+    let rot = Affine::rotate_deg(n.rotation);
+    let offset = rot.linear_apply(Vec2 { x: anchor_new.x - r.width / 2., y: anchor_new.y - r.height / 2. });
+    let centre = Point { x: anchor_parent.x - offset.x, y: anchor_parent.y - offset.y };
+    NodePatch { x: Some(centre.x - r.width / 2.), y: Some(centre.y - r.height / 2.), width: Some(r.width), height: Some(r.height), sizing: matches!(n.kind, NodeKind::Text { .. }).then_some(TextSizing::Fixed), ..Default::default() }
+}
+
+fn handle_sign(handle: Handle) -> (f64, f64) {
+    match handle {
+        Handle::TopLeft => (-1., -1.), Handle::Top => (0., -1.), Handle::TopRight => (1., -1.),
+        Handle::Right => (1., 0.), Handle::BottomRight => (1., 1.), Handle::Bottom => (0., 1.),
+        Handle::BottomLeft => (-1., 1.), Handle::Left => (-1., 0.), Handle::Rotate => (0., 0.),
+    }
+}
+
 // Keep the opposite corner (or edge midpoint) stationary. A locked edge
 // scales the other dimension about its center.
 fn resized(r: Rect, handle: Handle, dx: f64, dy: f64, shift: bool) -> Rect {
@@ -500,6 +664,7 @@ fn resized(r: Rect, handle: Handle, dx: f64, dy: f64, shift: bool) -> Rect {
         Bottom => (0., 1.),
         BottomLeft => (-1., 1.),
         Left => (-1., 0.),
+        Rotate => (0., 0.),
     };
     let mut width = (r.width + hx * dx).max(0.01);
     let mut height = (r.height + hy * dy).max(0.01);
