@@ -1,5 +1,8 @@
 use super::session;
-use kyanbasu_core::{Command, CursorKind, Handle, InputEvent, Modifiers, Origin, Phase, WheelMode};
+use kyanbasu_core::{
+    Command, Controller, CursorKind, ErrorKind, Handle, InputEvent, Modifiers, Origin, Phase,
+    WheelMode,
+};
 use kyanbasu_render::CanvasRenderer;
 use nsh_core::{TouchEvent, TouchPhase, keymap::Keystroke, prelude::*};
 use nsh_gpu::GpuViewExt;
@@ -30,7 +33,9 @@ fn cursor(kind: CursorKind) -> Cursor {
 }
 
 fn dispatch(command: Command) {
-    if let Err(e) = session().dispatch(Origin::Input, vec![command], None) {
+    if let Err(e) = session().dispatch(Origin::Input, vec![command], None)
+        && !matches!(e.kind, ErrorKind::AgentWorking { .. })
+    {
         eprintln!("canvas: {e}");
     }
 }
@@ -73,10 +78,14 @@ fn touch(e: &TouchEvent) {
     } else {
         // The touch carries stale press-time flags. Key and mouse events have
         // the live ones, including Shift transitions during a captured drag.
+        let state = &session().snapshot().state;
         InputEvent::PointerMove {
             x,
             y,
-            modifiers: session().snapshot().state.input.modifiers,
+            modifiers: match state.control {
+                Controller::User => state.input.modifiers,
+                Controller::Agent(_) => Modifiers::default(),
+            },
         }
     };
     input("touch", event);

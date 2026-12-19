@@ -1,7 +1,8 @@
 use base64::prelude::*;
 use kyanbasu_core::{
     AgentKind, AgentRef, Changes, Command, Controller, DispatchError, DispatchOk, DocMeta,
-    EditorState, History, Hit, InputEvent, NodeFilter, NodeInfo, Origin, Point, Session, Space,
+    EditorState, ErrorKind, History, Hit, InputEvent, NodeFilter, NodeInfo, Origin, Point, Session,
+    Space,
 };
 use kyanbasu_render::{Offscreen, Region};
 use rmcp::{
@@ -115,11 +116,14 @@ struct Open {
 struct Connection {
     session: Arc<Session>,
     client: String,
+    kind: AgentKind,
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.session.forget(&self.client);
+        if self.kind == AgentKind::External {
+            self.session.forget(&self.client);
+        }
     }
 }
 
@@ -134,9 +138,14 @@ impl Agent {
         session: Arc<Session>,
         exporter: Arc<Mutex<Offscreen>>,
         client: String,
+        kind: AgentKind,
     ) -> Self {
         Self {
-            connection: Arc::new(Connection { session, client }),
+            connection: Arc::new(Connection {
+                session,
+                client,
+                kind,
+            }),
             exporter,
         }
     }
@@ -147,6 +156,16 @@ impl Agent {
         rev: Option<u64>,
         label: Option<String>,
     ) -> CallToolResult {
+        if self.connection.kind == AgentKind::Acp
+            && let Some(index) = commands.iter().position(|cmd| {
+                matches!(
+                    cmd,
+                    Command::Save { .. } | Command::Open { .. } | Command::NewDocument
+                )
+            })
+        {
+            return user_only(index);
+        }
         self.run(move |c| {
             c.session.dispatch_labeled(
                 Origin::Agent {
@@ -182,6 +201,14 @@ fn tool_error(error: Value) -> CallToolResult {
     )])
 }
 
+fn user_only(index: usize) -> CallToolResult {
+    tool_error(json!(DispatchError {
+        index,
+        kind: ErrorKind::UserOnly,
+        message: "File and document lifecycle actions are the user's. Ask the user.".into(),
+    }))
+}
+
 fn failure(kind: &str, message: impl std::fmt::Display) -> CallToolResult {
     tool_error(json!({"kind": kind, "message": message.to_string()}))
 }
@@ -211,8 +238,21 @@ impl ServerHandler for Agent {
 impl Agent {
     /// Call begin_work before any write. Reads never need control. After stopped_by_user,
     /// stop and wait for the user's instruction before calling begin_work again.
+    /// In the panel, this only checks control granted by the user's message.
     #[tool(output_schema = schema_for_output::<Controller>())]
     async fn begin_work(&self, context: RequestContext<RoleServer>) -> CallToolResult {
+        if self.connection.kind == AgentKind::Acp {
+            let snapshot = self.connection.session.snapshot();
+            let control = &snapshot.state.control;
+            return if matches!(control, Controller::Agent(a) if a.id == self.connection.client) {
+                CallToolResult::structured(json!(control))
+            } else {
+                failure(
+                    "not_in_control",
+                    "Control is granted when the user sends a message in the Kyanbasu panel.",
+                )
+            };
+        }
         let Some(peer) = context.peer.peer_info() else {
             return failure("internal", "missing MCP client information");
         };
@@ -226,10 +266,16 @@ impl Agent {
         .await
     }
 
-    /// Return control to the user and cancel any unfinished gesture. After
+    /// External clients return control and cancel any unfinished gesture. In the panel
+    /// the turn ends control automatically and this call has no effect. After
     /// stopped_by_user, stop and wait for the user's instruction.
     #[tool(output_schema = schema_for_output::<Controller>())]
     async fn end_work(&self) -> CallToolResult {
+        if self.connection.kind == AgentKind::Acp {
+            return CallToolResult::structured(json!(
+                self.connection.session.snapshot().state.control
+            ));
+        }
         self.run(|c| c.session.release(&c.client)).await
     }
 
@@ -318,9 +364,13 @@ impl Agent {
         .await
     }
 
-    /// Call begin_work first when writing to a path. Render a viewport, node subtree or world rectangle without editor overlays.
+    /// Render a viewport, node subtree or world rectangle without editor overlays.
+    /// Only external clients can write to a path, after begin_work. Omit path in the panel.
     #[tool(output_schema = schema_for_output::<ImageInfo>())]
     async fn export_png(&self, Parameters(p): Parameters<Export>) -> CallToolResult {
+        if p.path.is_some() && self.connection.kind == AgentKind::Acp {
+            return user_only(0);
+        }
         let session = self.connection.session.clone();
         let client = self.connection.client.clone();
         if p.path.is_some()
@@ -377,14 +427,14 @@ impl Agent {
         .unwrap_or_else(|err| failure("internal", err))
     }
 
-    /// Call begin_work first. Save the document to a .kyan file or its existing path.
+    /// External clients only. Call begin_work first. Save the document to a .kyan file or its existing path.
     #[tool(output_schema = schema_for_output::<DispatchOk>())]
     async fn save(&self, Parameters(p): Parameters<Save>) -> CallToolResult {
         self.apply(vec![Command::Save { path: p.path }], None, None)
             .await
     }
 
-    /// Call begin_work first. Open a .kyan file, replacing the current document.
+    /// External clients only. Call begin_work first. Open a .kyan file, replacing the current document.
     #[tool(output_schema = schema_for_output::<DispatchOk>())]
     async fn open(&self, Parameters(p): Parameters<Open>) -> CallToolResult {
         self.apply(vec![Command::Open { path: p.path }], None, None)

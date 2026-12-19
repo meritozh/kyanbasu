@@ -530,6 +530,8 @@ impl Session {
         let mut reset = false;
         let mut history_op = None;
         let count = cmds.len();
+        let viewer = !matches!(origin, Origin::Agent { .. })
+            && matches!(draft.state.control, Controller::Agent(_));
         let hover_only = cmds.iter().all(|cmd| match cmd {
             Command::SetHover { .. }
             | Command::Input {
@@ -537,23 +539,17 @@ impl Session {
             } => true,
             Command::Input {
                 event: InputEvent::PointerMove { .. },
-            } => !draft.state.input.dragging(),
+            } => viewer || !draft.state.input.dragging(),
             _ => false,
         });
         // Lower against the current draft (including earlier commands in this
         // batch), then apply through the same validation and history path.
         let mut pending: VecDeque<_> = cmds.into_iter().enumerate().collect();
         while let Some((i, mut cmd)) = pending.pop_front() {
-            if !matches!(origin, Origin::Agent { .. })
-                && matches!(draft.state.control, Controller::Agent(_))
-                && let Command::Input { event } = &cmd
-                && !matches!(event, InputEvent::Wheel { .. } | InputEvent::Pinch { .. })
-            {
-                continue;
-            }
             if let Some(g) = &draft.state.gesture {
                 let owner = g.origin == origin;
                 match &cmd {
+                    Command::Input { .. } if viewer => {}
                     // Retry a lost pointer-up against the restored scene.
                     Command::Input {
                         event: InputEvent::PointerDown { .. },
@@ -582,10 +578,13 @@ impl Session {
                 Command::Input { event } => {
                     draft.prune();
                     let doc = &draft.version.doc;
-                    let commands = draft
-                        .state
-                        .lower(event, doc, &self.scene(doc))
-                        .map_err(|e| e.at(i))?;
+                    let scene = self.scene(doc);
+                    let commands = if viewer {
+                        draft.state.lower_view(event, &scene)
+                    } else {
+                        draft.state.lower(event, doc, &scene)
+                    }
+                    .map_err(|e| e.at(i))?;
                     for command in commands.into_iter().rev() {
                         pending.push_front((i, command));
                     }

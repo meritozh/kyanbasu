@@ -68,12 +68,12 @@ lock before revision checks. Reads, including inline PNG exports, remain availab
   PNG exports to a path. Without control it gets `not_in_control` or `agent_working` with the current agent.
 - While an agent controls the editor, user commands may change the camera, viewport, hover, selection
   and layer expansion. Save works between gestures. Edits, tool changes, history, Open, New and explicit
-  gesture cancellation return `agent_working`. In the interim canvas input path only wheel and pinch
-  affect the camera. Other user input events leave the agent's input state untouched.
+  gesture cancellation return `agent_working`. Viewer input lowers to hover, click selection and wheel or
+  pinch navigation. It leaves the agent's input state untouched and the canvas uses the default cursor.
 - An open user gesture blocks acquisition with `busy`. Within user control, UI and canvas edits cannot
   join each other's gestures. Escape can cancel an inspector scrub. A repeat press by the drag owner
   cancels the unfinished drag and hit-tests against the restored scene.
-- Release, disconnect and Stop cancel the agent's unfinished gesture and return control in one publication.
+- Release, external disconnect and Stop cancel the agent's unfinished gesture and return control in one publication.
   Cancellation restores the document and any pan's starting camera. Already committed edits stay undoable.
   Stop records the revoked id privately. Its writes return `stopped_by_user` until control is reacquired.
 
@@ -374,7 +374,12 @@ Every handler calls `Session` APIs. None of them has its own mutation logic.
 **External connections.** Each socket, including a one-shot CLI invocation, gets a distinct
 `Agent{client: "mcp-N"}` origin. `begin_work` takes the name from MCP client info. Call it before
 writing and call `end_work` when done. `Connection::drop` calls `forget` to release ownership and
-remove the connection's Stop marker.
+remove the connection's Stop marker. The CLI retries once after `begin_work` on `not_in_control`.
+
+**Panel connections.** Each ACP session has a private listener on the same runtime, with a shared
+exporter. All its bridges use one `acp-N` identity. Only the panel controls turn boundaries. Dropping
+the listener aborts connections and calls `forget`. Panel tools reject file and document lifecycle
+actions with `user_only`. The bridge uses `KYANBASU_NO_LAUNCH=1` to avoid relaunching the app.
 
 After `stopped_by_user`, wait for the user's instruction before calling `begin_work` again. If
 `begin_work` is the first attempt after Stop, it delivers that error once. If a write already

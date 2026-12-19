@@ -1,5 +1,5 @@
 use base64::prelude::*;
-use kyanbasu_core::{Command, Controller, Origin, Session};
+use kyanbasu_core::{AgentKind, AgentRef, Command, Controller, Origin, Session};
 use rmcp::{
     Peer, RoleClient, ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -407,6 +407,114 @@ async fn exercise(path: &Path, session: &Session) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(session.editor_state().control, Controller::User);
+    private_listener(path, session, &client).await;
+}
+
+async fn private_listener(main: &Path, session: &Session, external: &Client<'_>) {
+    let agent = AgentRef {
+        id: "acp-1".into(),
+        name: "Claude".into(),
+        kind: AgentKind::Acp,
+    };
+    let listener = kyanbasu_agent::serve_private(agent.clone()).unwrap();
+    let path = listener.path().to_owned();
+    assert_ne!(path, main);
+    assert_eq!(path.parent(), main.parent());
+    assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+    let service = ().serve(UnixStream::connect(&path).await.unwrap()).await.unwrap();
+    let client = Client {
+        peer: &service,
+        schemas: external.schemas,
+    };
+    let denied = error(&client, "begin_work", json!({})).await;
+    assert_eq!(denied["kind"], "not_in_control");
+    assert!(
+        denied["message"]
+            .as_str()
+            .unwrap()
+            .contains("Kyanbasu panel")
+    );
+    let owner = json!(session.acquire(agent.clone()).unwrap());
+    assert_eq!(ok(&client, "begin_work", json!({})).await, owner);
+    assert_eq!(ok(&client, "end_work", json!({})).await, owner);
+    assert_eq!(
+        error(external, "begin_work", json!({})).await["kind"]["agent_working"]["agent"]["id"],
+        agent.id
+    );
+
+    let file = main.with_extension("private.kyan");
+    let region = json!({"type":"node","id":"card"});
+    for (tool, args) in [
+        ("save", json!({})),
+        ("save", json!({"path":file})),
+        ("open", json!({"path":file})),
+        ("export_png", json!({"region":region,"scale":1,"path":file})),
+    ] {
+        assert_eq!(error(&client, tool, args).await["kind"], "user_only");
+    }
+    for cmd in [
+        json!({"type":"save"}),
+        json!({"type":"open","path":file}),
+        json!({"type":"new_document"}),
+    ] {
+        let denied = error(
+            &client,
+            "dispatch",
+            json!({"commands":[
+                {"type":"delete_nodes","ids":["card"]}, cmd
+            ]}),
+        )
+        .await;
+        assert_eq!(denied["kind"], "user_only");
+        assert_eq!(denied["index"], 1);
+    }
+    assert!(!file.exists());
+    let inline = call(&client, "export_png", json!({"region":region,"scale":1})).await;
+    assert!(inline.content.iter().any(|c| c.as_image().is_some()));
+
+    let mut second = ().serve(UnixStream::connect(&path).await.unwrap()).await.unwrap();
+    let other = Client {
+        peer: &second,
+        schemas: external.schemas,
+    };
+    ok(
+        &other,
+        "dispatch",
+        json!({"commands":[{"type":"begin_gesture","label":"Panel"}]}),
+    )
+    .await;
+    second.close().await.unwrap();
+    let state = ok(&client, "get_editor_state", json!({})).await;
+    assert_eq!(state["control"], owner);
+    assert_eq!(state["gesture"]["origin"]["client"], agent.id);
+    assert_eq!(session.revoke(), Some(agent.clone()));
+    assert_eq!(
+        error(&client, "begin_work", json!({})).await["kind"],
+        "not_in_control"
+    );
+    assert_eq!(
+        error(&client, "undo", json!({})).await["kind"],
+        "stopped_by_user"
+    );
+    let mut handshake = UnixStream::connect(&path).await.unwrap();
+    session.acquire(agent).unwrap();
+    ok(
+        &client,
+        "dispatch",
+        json!({"commands":[{"type":"begin_gesture","label":"Teardown"}]}),
+    )
+    .await;
+    drop(listener);
+    assert!(!path.exists());
+    assert_eq!(session.editor_state().control, Controller::User);
+    assert!(session.editor_state().gesture.is_none());
+    service.waiting().await.unwrap();
+    use tokio::io::AsyncReadExt;
+    assert_eq!(handshake.read(&mut [0]).await.unwrap(), 0);
+    assert_eq!(
+        ok(external, "get_editor_state", json!({})).await["control"]["type"],
+        "user"
+    );
 }
 
 fn probe(bytes: Vec<u8>) {

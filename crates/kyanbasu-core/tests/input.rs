@@ -219,7 +219,7 @@ fn acquire(s: &Session) {
 }
 
 #[test]
-fn user_input_during_agent_control_only_moves_the_camera() {
+fn viewer_can_hover_and_move_the_camera_but_keys_are_ignored() {
     let s = Session::new();
     let id = draw(&s, "r", 0., 0., 100., 100.);
     acquire(&s);
@@ -237,14 +237,7 @@ fn user_input_during_agent_control_only_moves_the_camera() {
     key(&s, "delete", true, false);
     assert_eq!(s.editor_state(), before);
     assert!(s.node(&id).is_some());
-    s.dispatch(
-        Origin::Ui,
-        vec![Command::SetHover {
-            id: Some(id.clone()),
-        }],
-        None,
-    )
-    .unwrap();
+    send(&s, Hover { x: 50., y: 50. });
     assert_eq!(s.editor_state().hover, Some(id));
     send(
         &s,
@@ -269,6 +262,45 @@ fn user_input_during_agent_control_only_moves_the_camera() {
     );
     assert!(s.snapshot().camera.zoom > 1.);
     assert_eq!(s.editor_state().input, before.input);
+}
+
+#[test]
+fn viewer_press_selects_without_driving_or_cancelling_the_agent_drag() {
+    let s = Session::new();
+    let a = draw(&s, "r", 0., 0., 100., 100.);
+    let b = draw(&s, "r", 200., 0., 100., 100.);
+    acquire(&s);
+    down(&s, 50., 50., false);
+    assert_eq!(s.editor_state().selection, [a.clone()]);
+    assert!(s.editor_state().gesture.is_none());
+    s.dispatch(agent(), vec![press(50.), motion(70.)], None)
+        .unwrap();
+    let before = s.editor_state();
+    assert_eq!(before.cursor, CursorKind::Default);
+    down(&s, 250., 50., true);
+    assert_eq!(s.editor_state().selection, [a.clone(), b.clone()]);
+    down(&s, 50., 50., true);
+    assert_eq!(s.editor_state().selection, [b.clone()]);
+    drag(&s, 250., 50.);
+    assert_eq!(s.editor_state().hover, Some(b.clone()));
+    up(&s, 270., 80.);
+    send(&s, PointerCancel);
+    let after = s.editor_state();
+    assert_eq!(after.hover, None);
+    assert_eq!(after.input, before.input);
+    assert_eq!(after.gesture, before.gesture);
+    assert_eq!(s.node(&a).unwrap().bounds.x, 20.);
+    s.dispatch(
+        agent(),
+        vec![Command::Input {
+            event: PointerUp { x: 90., y: 50. },
+        }],
+        None,
+    )
+    .unwrap();
+    assert_eq!(s.node(&a).unwrap().bounds.x, 40.);
+    assert_eq!(s.node(&b).unwrap().bounds.x, 200.);
+    assert!(s.editor_state().gesture.is_none());
 }
 
 #[test]

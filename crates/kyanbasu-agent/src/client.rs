@@ -1,6 +1,10 @@
 use crate::{check_peer, socket_path};
-use rmcp::{ServiceExt, model::CallToolRequestParams, transport::async_rw::AsyncRwTransport};
-use serde_json::json;
+use rmcp::{
+    Peer, RoleClient, ServiceError, ServiceExt,
+    model::{CallToolRequestParams, CallToolResult},
+    transport::async_rw::AsyncRwTransport,
+};
+use serde_json::{Value, json};
 use std::{
     env, io,
     path::Path,
@@ -21,6 +25,9 @@ async fn connect(path: &Path) -> io::Result<UnixStream> {
             Ok(socket) => {
                 check_peer(&socket)?;
                 return Ok(socket);
+            }
+            Err(e) if env::var_os("KYANBASU_NO_LAUNCH").as_deref() == Some("1".as_ref()) => {
+                return Err(e);
             }
             Err(e)
                 if matches!(
@@ -68,6 +75,28 @@ pub async fn bridge(
 
 type Error = Box<dyn std::error::Error>;
 
+// One-shot CLI clients cannot carry control over from a separate invocation.
+async fn cli_call(
+    client: &Peer<RoleClient>,
+    request: CallToolRequestParams,
+) -> Result<CallToolResult, ServiceError> {
+    let result = client.call_tool(request.clone()).await?;
+    if result.is_error == Some(true)
+        && let Some(text) = result.content.first().and_then(|block| block.as_text())
+        && let Ok(envelope) = serde_json::from_str::<Value>(&text.text)
+        && envelope["error"]["kind"] == "not_in_control"
+    {
+        let begin = client
+            .call_tool(CallToolRequestParams::new("begin_work"))
+            .await?;
+        if begin.is_error == Some(true) {
+            return Ok(begin);
+        }
+        return client.call_tool(request).await;
+    }
+    Ok(result)
+}
+
 async fn run(mode: &str, args: &[String]) -> Result<i32, Error> {
     let request = match (mode, args) {
         ("--mcp", []) => None,
@@ -104,7 +133,7 @@ async fn run(mode: &str, args: &[String]) -> Result<i32, Error> {
     // Even an incompressible 4096² RGBA export fits after base64 encoding.
     let transport = AsyncRwTransport::new(read, write).with_max_line_length(96 * 1024 * 1024);
     let client = ().serve(transport).await?;
-    let result = client.call_tool(request).await?;
+    let result = cli_call(&client, request).await?;
     if result.is_error == Some(true) {
         let text = result
             .content
@@ -145,4 +174,46 @@ pub fn run_from_env() -> Option<i32> {
             Some(1)
         }
     }
+}
+
+#[tokio::test]
+async fn cli_acquires_only_for_writes_and_never_retries_stop() {
+    use kyanbasu_core::{Controller, Session, Tool};
+    use kyanbasu_render::Offscreen;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    let session = Arc::new(Session::new());
+    let agent = crate::tools::Agent::new(
+        session.clone(),
+        Arc::new(Mutex::new(Offscreen::new(session.fonts()))),
+        "mcp-cli".into(),
+        kyanbasu_core::AgentKind::External,
+    );
+    let (a, b) = tokio::io::duplex(8192);
+    let (server, client) = tokio::join!(agent.serve(a), ().serve(b));
+    let _server = server.unwrap();
+    let client = client.unwrap();
+    let read = cli_call(&client, CallToolRequestParams::new("get_editor_state"))
+        .await
+        .unwrap();
+    assert_eq!(read.structured_content.unwrap()["control"]["type"], "user");
+    let request = CallToolRequestParams::new("dispatch").with_arguments(
+        serde_json::from_value(json!({"commands":[{"type":"set_tool","tool":"rectangle"}]}))
+            .unwrap(),
+    );
+    let write = cli_call(&client, request.clone()).await.unwrap();
+    assert_ne!(write.is_error, Some(true));
+    assert_eq!(session.editor_state().tool, Tool::Rectangle);
+    assert_eq!(session.revoke().unwrap().id, "mcp-cli");
+    let stopped = cli_call(&client, request).await.unwrap();
+    assert_eq!(stopped.is_error, Some(true));
+    assert!(
+        stopped.content[0]
+            .as_text()
+            .unwrap()
+            .text
+            .contains("stopped_by_user")
+    );
+    assert_eq!(session.editor_state().control, Controller::User);
 }

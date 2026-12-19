@@ -1,6 +1,6 @@
 # Kyanbasu agent API
 
-The running app serves 13 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
+The running app serves 15 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/tools.rs`,
 `crates/kyanbasu-core/src/{command,model,snapshot,session}.rs`. The tool list and the example flows below are
@@ -14,6 +14,8 @@ the app and the client. Use a private directory; the app refuses a shared one su
 
 MCP clients speak stdio. The app binary doubles as a bridge: `Kyanbasu --mcp` copies stdin/stdout to the
 socket and starts the app with `open -b dev.kyanbasu.app` if the socket is missing (15 s timeout).
+Set `KYANBASU_NO_LAUNCH=1` to fail immediately if the socket is unavailable. The in-app ACP
+bridge uses this setting and a private socket for each panel session.
 
 Executable paths:
 
@@ -72,8 +74,34 @@ app=/Applications/Kyanbasu.app/Contents/MacOS/Kyanbasu
 "$app" --cli snapshot view.png     # export_png, viewport, scale 1; prints {width,height,rev}
 ```
 
-A CLI call is one connection. A gesture left open when the connection closes is cancelled, so send the whole
-gesture in one `dispatch` or `simulate_input`.
+Each CLI invocation opens a fresh connection. On `not_in_control`, the CLI calls `begin_work` on that
+connection and retries the original request once if granted. This also applies to `snapshot`, which writes
+a PNG. A write can therefore take control from an idle user. Stop affects only that invocation. Disconnect
+releases control and cancels unfinished gestures, so send the entire gesture in one batch.
+
+## Exclusive control
+
+The user starts in control. External MCP clients call `begin_work` before writing and `end_work` when
+finished, on the same connection. Only one agent can hold control. All dispatches require control,
+including selection and camera changes, simulated input, undo, redo, file operations and PNG exports
+to a path. Reads and inline PNG exports remain available to everyone.
+
+While an agent works, the user can inspect nodes, expand layers, hover, click to select (Shift toggles),
+and pan or zoom with wheel or pinch. The user can save between gestures. **Selection, camera and hover
+are shared.** A user click can change the targets of Delete and arrow keys, and zooming can change what
+`simulate_input` hits. Prefer `dispatch` with explicit node IDs and world geometry, converting positions to
+parent-local coordinates where required. Viewer events never drive the agent's drag.
+
+**Stop** immediately returns control to the user and rolls back any open agent gesture. Committed edits
+remain undoable. After `stopped_by_user`, stop working and wait for the user's instruction. An external
+agent may call `begin_work` again only after the user asks it to continue. Writes keep failing until
+control is granted again. If the first attempt after Stop is `begin_work`, it reports the stop once too.
+
+**In-app ACP sessions** share one identity across their private socket connections. Sending a message
+grants control for the prompt turn. Any turn end releases it. Stop also requests cancellation, and the user
+resumes by sending another message. File and document lifecycle actions belong to the user. The panel
+agent cannot use `save`, `open`, `export_png` with a path, or a batch containing `save`, `open` or
+`new_document`. Inline images remain available.
 
 ## Conventions
 
@@ -87,13 +115,23 @@ gesture in one `dispatch` or `simulate_input`.
   are unchanged, `DispatchOk` returns the current `rev` and `seq` without a publication or log entry.
   Examples include hovering the same target repeatedly and setting the current tool again.
 - **Batches are atomic.** If command *k* fails, the batch is rolled back and the error carries `index: k`.
-  An expired gesture is cancelled separately before the batch runs.
-- **Origins.** Agent edits are recorded with `origin: {"type":"agent","client":"mcp-<n>"}`. Other values: `ui`,
-  `input`, `cli`. (CLI calls through the socket also connect as `mcp-<n>`.)
+- **Origins.** External MCP and CLI edits use `{"type":"agent","client":"mcp-<n>"}`. Panel sessions use
+  `acp-<n>` as the client ID. User origins are `ui` and `input`.
 - **Undo.** One batch is one undo entry, labelled by `label` (default `"Edit"`). Selection, hover, tool, camera and
   expansion state are not in history.
 
 ## Tools
+
+### `begin_work {}`, `end_work {}`
+
+Both return the current controller, either `{"type":"user"}` or an agent such as
+`{"type":"agent","id":"mcp-1","name":"example","kind":"external"}`. The external name comes from
+MCP client info. Acquiring twice as the owner is harmless. Releasing as a non-owner changes nothing.
+Control transitions advance `seq` and appear in `get_changes`.
+
+For a panel agent (`kind: "acp"`), `begin_work` only checks whether the current turn holds control.
+Outside a turn it returns `not_in_control`. Neither `end_work` nor disconnecting a single bridge ends
+the turn. Closing the panel session releases control and closes all its bridges.
 
 ### `get_document { depth? }`
 
@@ -144,7 +182,7 @@ with `stale_revision` if the document revision differs; it applies to any batch.
 }
 ```
 ```json
-{"rev":1,"seq":1,"created_ids":["card","panel","title"],"changed_ids":["card","panel","title"]}
+{"rev":1,"seq":2,"created_ids":["card","panel","title"],"changed_ids":["card","panel","title"]}
 ```
 
 ### `undo`, `redo`
@@ -154,7 +192,7 @@ Undo and redo apply to the shared history, including edits the user made.
 
 ### `get_editor_state`
 
-`{rev, seq, selection, hover, expanded, tool, camera, viewport, gesture, input, cursor, history, meta}`.
+`{rev, seq, control, selection, hover, expanded, tool, camera, viewport, gesture, input, cursor, history, meta}`.
 
 - `camera`: `{x, y, zoom}`; `viewport`: `{width, height}` in points (0 until the canvas has laid out).
 - `gesture`: `null` or `{origin, label}`.
@@ -307,16 +345,10 @@ send `expected_rev` to guard the read.
 open apply live and collapse into one undo entry on commit. Cancel rolls back document edits and restores
 the starting camera for a pan. A single `dispatch` already groups ordinary edits into one undo entry.
 
-The user can cancel an open gesture with Escape, pointer cancellation or an explicit UI cancel.
-A user press also preempts an agent gesture. A second `pointer_down` from the same origin cancels an
-unfinished drag and starts the new press against the restored scene. After cancellation, late agent
-moves act as hover and releases do nothing. Both are ignored during another origin's drag.
-If `commit_gesture` returns `no_active_gesture`, re-read the editor state before starting another edit.
-
-An agent gesture expires after 10 seconds without a successful dispatch from its owner. Even a successful
-no-op renews the lease. Reads do not. The next dispatch from another origin triggers rollback, which can
-advance `rev` and `seq` before that batch's `expected_rev` check. The rollback survives a rejected batch.
-Closing the connection also cancels its gesture.
+A second `pointer_down` from the owner cancels an unfinished drag and starts the new press against
+the restored scene. A user press during an agent drag changes only selection. An open gesture lasts
+until commit, cancellation or return of control. If `commit_gesture` returns `no_active_gesture`,
+re-read the editor state before starting another edit.
 
 ### Input, history, files
 
@@ -353,17 +385,20 @@ failure such as `stale_revision`. Match on `error.kind` and read `error.message`
 | `"invalid_parent"` | parent is not a frame, or is inside the moved subtree |
 | `"duplicate_id"` | id is in use or retired |
 | `{"validation":{"path":"opacity"}}` | invalid value; `path` names the field |
+| `"not_in_control"` | external clients must call `begin_work` first. Panel agents must wait for a user message |
+| `{"agent_working":{"agent":{"id":"mcp-1","name":"example","kind":"external"}}}` | another agent controls the editor |
+| `"stopped_by_user"` | stop and wait for the user's instruction before resuming |
+| `"user_only"` | ask the user to perform the file or document lifecycle action |
 | `"stale_revision"` | `expected_rev` differs from the current revision |
 | `{"busy":{"gesture_label":"Inspector"}}` | an open gesture blocks the command |
 | `"no_active_gesture"` | commit without an owned gesture, including after cancellation, or cancel with no open gesture |
 | `"io"` | file open/save failure |
 | `"not_implemented"` | reserved |
 
-**Busy.** While another origin owns a gesture, document edits and attempts to cancel it from an agent
-fail with `busy`. Nested gestures, history and file commands are also blocked while a gesture is open.
-Editor-only commands and reads remain available. Check `get_editor_state` before retrying a blocked edit.
+`begin_work` returns `busy` during a user gesture. Nested gestures, history and file commands
+are also blocked while a gesture is open. Check `get_editor_state` before retrying a blocked edit.
 
-Errors outside the command batch omit `index`. The same envelope carries `not_found` for a missing
+Tool errors without a command index may omit `index`. The same envelope carries `not_found` for a missing
 `get_node` ID, `invalid_arguments` for arguments the tool cannot decode, `export` for rendering or
 layout failures, `io` for PNG write failures and `internal` for a failed worker task.
 

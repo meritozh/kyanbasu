@@ -302,7 +302,7 @@ impl Scene {
             hover,
             selection_bounds,
             handles,
-            creation_preview: state.input.preview(),
+            creation_preview: None,
         }
     }
     pub fn snapshot(
@@ -321,7 +321,10 @@ impl Scene {
             viewport: state.viewport,
             background: [245, 245, 245, 255],
             document,
-            overlay: self.overlay(&state),
+            overlay: Overlay {
+                creation_preview: state.input.preview(),
+                ..self.overlay(&state)
+            },
             state,
             meta,
             history,

@@ -3,11 +3,12 @@ mod client;
 mod tools;
 
 pub use client::{bridge, run_from_env};
-use kyanbasu_core::Session;
+use kyanbasu_core::{AgentKind, AgentRef, Session};
 use kyanbasu_render::Offscreen;
 use rmcp::ServiceExt;
 use std::{
     env, fs, io,
+    io::Read,
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener as Listener, UnixStream as Stream},
@@ -19,8 +20,9 @@ use std::{
 };
 use tokio::{
     net::{UnixListener, UnixStream},
-    runtime::Builder,
+    runtime::{Builder, Handle},
     sync::Mutex,
+    task::{JoinHandle, JoinSet},
     time::timeout,
 };
 
@@ -99,33 +101,111 @@ fn bind(path: &Path) -> io::Result<Listener> {
     Ok(listener)
 }
 
+struct Server {
+    session: Arc<Session>,
+    exporter: Arc<Mutex<Offscreen>>,
+    runtime: Handle,
+    path: PathBuf,
+}
+
+static STARTED: OnceLock<Result<Arc<Server>, String>> = OnceLock::new();
+
 /// Start once even if the native module is registered again during hot reload.
 pub fn start(session: Arc<Session>) -> Result<(), String> {
-    static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
     STARTED
         .get_or_init(|| start_thread(session).map_err(|e| e.to_string()))
-        .clone()
+        .as_ref()
+        .map(|_| ())
+        .map_err(Clone::clone)
 }
 
-fn start_thread(session: Arc<Session>) -> io::Result<()> {
-    let listener = bind(&socket_path()?)?;
+fn start_thread(session: Arc<Session>) -> io::Result<Arc<Server>> {
+    let path = socket_path()?;
+    let listener = bind(&path)?;
     let rt = Builder::new_current_thread().enable_all().build()?;
+    let server = Arc::new(Server {
+        exporter: Arc::new(Mutex::new(Offscreen::new(session.fonts()))),
+        session,
+        runtime: rt.handle().clone(),
+        path,
+    });
+    let main = server.clone();
+    let listener = {
+        let _guard = rt.enter();
+        UnixListener::from_std(listener)?
+    };
     thread::Builder::new()
         .name("kyanbasu-agent".into())
-        .spawn(move || {
-            if let Err(error) = rt.block_on(serve(listener, session)) {
-                eprintln!("Kyanbasu agent stopped: {error}");
-            }
-        })?;
-    Ok(())
+        .spawn(move || rt.block_on(serve(listener, main, None)))?;
+    Ok(server)
 }
 
-async fn serve(listener: Listener, session: Arc<Session>) -> io::Result<()> {
-    let listener = UnixListener::from_std(listener)?;
-    let exporter = Arc::new(Mutex::new(Offscreen::new(session.fonts())));
+/// The ACP session owns control across MCP reconnects and releases it on teardown.
+pub struct PrivateListener {
+    path: PathBuf,
+    task: JoinHandle<()>,
+    session: Arc<Session>,
+    id: String,
+}
+
+impl PrivateListener {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrivateListener {
+    fn drop(&mut self) {
+        self.task.abort();
+        let _ = fs::remove_file(&self.path);
+        self.session.forget(&self.id);
+    }
+}
+
+pub fn serve_private(agent: AgentRef) -> io::Result<PrivateListener> {
+    let server = STARTED
+        .get()
+        .ok_or_else(|| io::Error::other("agent server not started"))?
+        .as_ref()
+        .map_err(|e| io::Error::other(e.clone()))?;
+    if agent.kind != AgentKind::Acp || !agent.id.starts_with("acp-") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an ACP session",
+        ));
+    }
+    // Keep the filename short for sockaddr_un on macOS.
+    let mut random = [0; 8];
+    fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    let path = server
+        .path
+        .with_file_name(format!("acp-{:016x}.sock", u64::from_ne_bytes(random)));
+    let listener = bind(&path)?;
+    let _guard = server.runtime.enter();
+    let listener = UnixListener::from_std(listener).inspect_err(|_| {
+        let _ = fs::remove_file(&path);
+    })?;
+    let task = server
+        .runtime
+        .spawn(serve(listener, server.clone(), Some(agent.id.clone())));
+    Ok(PrivateListener {
+        path,
+        task,
+        session: server.session.clone(),
+        id: agent.id,
+    })
+}
+
+async fn serve(listener: UnixListener, server: Arc<Server>, acp_id: Option<String>) {
+    // Dropping the accept loop aborts all its handshakes and running MCP services.
+    let mut connections = JoinSet::new();
     let mut next = 0u64;
     loop {
-        let (socket, _) = match listener.accept().await {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            _ = connections.join_next(), if !connections.is_empty() => continue,
+        };
+        let (socket, _) = match accepted {
             Ok(pair) => pair,
             Err(error) => {
                 eprintln!("Kyanbasu agent accept: {error}");
@@ -137,9 +217,15 @@ async fn serve(listener: Listener, session: Arc<Session>) -> io::Result<()> {
             eprintln!("Kyanbasu agent rejected connection: {error}");
             continue;
         }
-        next += 1;
-        let agent = tools::Agent::new(session.clone(), exporter.clone(), format!("mcp-{next}"));
-        tokio::spawn(async move {
+        let (id, kind) = match &acp_id {
+            Some(id) => (id.clone(), AgentKind::Acp),
+            None => {
+                next += 1;
+                (format!("mcp-{next}"), AgentKind::External)
+            }
+        };
+        let agent = tools::Agent::new(server.session.clone(), server.exporter.clone(), id, kind);
+        connections.spawn(async move {
             if let Ok(Ok(service)) = timeout(Duration::from_secs(30), agent.serve(socket)).await {
                 let _ = service.waiting().await;
             }

@@ -81,6 +81,9 @@ impl EditorState {
 
     pub(crate) fn cursor_kind(&self) -> CursorKind {
         use CursorKind::*;
+        if matches!(self.control, Controller::Agent(_)) {
+            return Default;
+        }
         match self.input.drag.as_ref().map(|d| &d.action) {
             Some(Action::Pan) => Grabbing,
             Some(Action::Draw { .. }) => Crosshair,
@@ -91,6 +94,66 @@ impl EditorState {
             None if self.hover.is_some() => self.input.handle.map_or(Move, Resize),
             None => Default,
         }
+    }
+
+    // A viewer shares selection and camera, but never drives the controller's tool or drag.
+    pub(crate) fn lower_view(&self, event: InputEvent, scene: &Scene) -> ResultOf<Vec<Command>> {
+        use InputEvent::*;
+        let hit = |x, y| -> ResultOf<Option<NodeId>> {
+            let p = self.camera.view_to_world(point(x, y)?);
+            Ok(scene.hit(self, p).map(|h| h.id))
+        };
+        let mut out = vec![];
+        match event {
+            PointerMove { x, y, .. } | Hover { x, y } => {
+                out.push(Command::SetHover { id: hit(x, y)? });
+            }
+            PointerDown {
+                x, y, modifiers, ..
+            } => {
+                out.push(Command::SetSelection {
+                    ids: hit(x, y)?.into_iter().collect(),
+                    mode: if modifiers.shift {
+                        SelectionMode::Toggle
+                    } else {
+                        SelectionMode::Replace
+                    },
+                });
+            }
+            PointerCancel => out.push(Command::SetHover { id: None }),
+            PointerUp { .. } | Key { .. } => {}
+            Wheel {
+                x,
+                y,
+                dx,
+                dy,
+                mode,
+                modifiers,
+            } => {
+                let p = point(x, y)?;
+                require(dx.is_finite() && dy.is_finite(), "wheel")?;
+                let (sx, sy) = match mode {
+                    WheelMode::Points => (1., 1.),
+                    WheelMode::Lines => (16., 16.),
+                    WheelMode::Pages => (self.viewport.width, self.viewport.height),
+                };
+                let mut c = self.camera;
+                if modifiers.ctrl || modifiers.meta {
+                    c = c.anchored_zoom(p, (-dy * sy * 0.005).exp_m1());
+                } else {
+                    c.x -= dx * sx;
+                    c.y -= dy * sy;
+                }
+                out.push(camera(c));
+            }
+            Pinch { x, y, delta, phase } => {
+                require(delta.is_finite(), "pinch")?;
+                if phase != Phase::Cancel {
+                    out.push(camera(self.camera.anchored_zoom(point(x, y)?, delta)));
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub(crate) fn lower(
@@ -137,36 +200,7 @@ impl EditorState {
                 };
                 out.push(Command::SetHover { id: None });
             }
-            Wheel {
-                x,
-                y,
-                dx,
-                dy,
-                mode,
-                modifiers,
-            } => {
-                let p = point(x, y)?;
-                require(dx.is_finite() && dy.is_finite(), "wheel")?;
-                let (sx, sy) = match mode {
-                    WheelMode::Points => (1., 1.),
-                    WheelMode::Lines => (16., 16.),
-                    WheelMode::Pages => (self.viewport.width, self.viewport.height),
-                };
-                let mut c = self.camera;
-                if modifiers.ctrl || modifiers.meta {
-                    c = c.anchored_zoom(p, (-dy * sy * 0.005).exp_m1());
-                } else {
-                    c.x -= dx * sx;
-                    c.y -= dy * sy;
-                }
-                out.push(camera(c));
-            }
-            Pinch { x, y, delta, phase } => {
-                require(delta.is_finite(), "pinch")?;
-                if phase != Phase::Cancel {
-                    out.push(camera(self.camera.anchored_zoom(point(x, y)?, delta)));
-                }
-            }
+            Wheel { .. } | Pinch { .. } => return self.lower_view(event, scene),
             Key {
                 key,
                 down,
