@@ -64,7 +64,7 @@ ACP -32603: Internal error
 {"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.","code":"model_not_found","subreason":"model_not_in_accessible_catalog"}}
 ```
 
-**Signed-in Codex tool execution and node creation were not run** because inference failed before a tool call.
+In this packaged run, inference failed before a tool call.
 No model switch or global configuration edit was made. The ACP formatter previously discarded
 `data.message`, leaving only the first line. A regression test failed on that output and passed
 after preserving the message without displaying the rest of the data object.
@@ -73,8 +73,8 @@ after preserving the message without displaying the rest of the data object.
 
 Ran `apple-ship dev` with an isolated temporary `CODEX_HOME`, offline npm and a loopback Responses
 fixture. Only the model output was simulated. The native panel, Codex ACP 0.16.0, private host
-`--mcp` bridge and editor were real. The signed-in account limitation above remains unverified
-with a working model. No global configuration changed.
+`--mcp` bridge and editor were real. This run did not exercise signed-in inference.
+No global configuration changed.
 
 - Codex acquired `acp-1` and dispatched a 100 × 60 rectangle at (96, 480). The layer, canvas
   and `get_node` agreed. The next `apply_patch` request showed a file path, diff and two choices
@@ -89,6 +89,20 @@ with a working model. No global configuration changed.
   control at 12. The probe file was still absent. No shell request was exercised.
   The permission rows showed their final decisions, though Codex left the corresponding
   tool rows at “in progress” without a terminal tool update.
+
+## Signed-in Codex recheck · `e486f56`
+
+The verifier reported one successful `apple-ship dev` turn that created `CodexRect` and
+returned control to the user. The next two requests, for `CodexRect2` and an `apply_patch`
+probe, failed before tool execution with the account/model error above. The panel displayed
+the error and the user retained control. The successful turn has no saved tool trace, so
+repeatable signed-in editing and a signed-in permission prompt remain unverified.
+
+Claude's built-in tools and the Codex shell tool are disabled for panel sessions.
+To recheck file permissions with a working Codex model, request an `apply_patch` edit to
+a new disposable file. Confirm the panel shows the target and diff and the file is absent
+while waiting. Reject the request, then check that the file is still absent and control
+has returned to the user.
 
 ## Process lifecycle
 

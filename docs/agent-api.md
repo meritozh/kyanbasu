@@ -41,6 +41,10 @@ server is configured. No global MCP registration is needed. Switching agents tea
 session and clears its transcript. Codex uses the adapter's configured model. If the account cannot
 access it, the panel reports the provider error and returns control without switching models.
 
+The panel disables Claude's built-in tools and Codex's shell tool. Asking for a shell command
+can therefore produce a refusal without a permission prompt. Codex can still request a file
+edit through `apply_patch`.
+
 Only a permission request identified by adapter metadata as a `kyanbasu_panel` tool call can receive
 automatic `allow_once`. Other requests, including shell commands, file changes, other servers and
 unrecognized requests, go to the panel for a one-time decision. If there are no one-time options,

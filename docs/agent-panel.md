@@ -251,7 +251,7 @@ and on child exit; drain timeout -> teardown and fresh session; no child left af
 | `npx`/`node` resolvable from a Finder/`open` launch | smoke node (deployed app) | §7.3 login-shell lookup; panel error |
 | Adapters exit on stdin EOF after an app crash | Claude exited, active Codex survived SIGKILL of the app | Normal Quit tears down both adapters |
 | Claude MCP server name match in `_meta` with our name | ACP node (fake) + smoke node (real) | unrecognised -> user is asked (safe default) |
-| Signed-in Codex model calls | Rejected upstream, see §11 | Report the error without switching models or editing `~/.codex` |
+| Signed-in Codex model calls | One edit reported, subsequent calls rejected upstream (§11) | Report the error without switching models or editing `~/.codex` |
 | Adding agent-client-protocol leaves existing lock pins unchanged | ACP node (root lock), panel node (ext lock) | stop and report; never upgrade |
 | Adapter finishes old tool calls before the terminal reply | Late writes rejected after Stop, before reacquisition | A noncompliant adapter could send an old write after the next turn acquires the same identity |
 Not relied on: adapters restarting a closed MCP bridge (we only close bridges when tearing the whole session down).
@@ -269,8 +269,10 @@ Not relied on: adapters restarting a closed MCP bridge (we only close bridges wh
 - App-local npm cache: extra env and registry mismatch risk (ENOTCACHED seen); exact versions already pin it.
 
 ## §11 Risks
-Signed-in Codex inference failed upstream (model_not_found) in all 4 probes. With isolated local model
-responses, the real Codex adapter executed canvas edits and requested permission for `apply_patch`
+The four initial signed-in Codex probes failed upstream (`model_not_found`). A later run reported
+one successful edit, then two model rejections before tool execution. The signed-in file permission
+check remains unverified. With isolated local model responses, the real Codex adapter executed canvas
+edits and requested permission for `apply_patch`
 ([native verification](reviews/agent-panel-smoke.md)). The first npx start took 9-15 s. Claude
 `settingSources:["user"]` may load user hooks/plugins. Codex keeps the user's globally configured MCP servers, and
 apply_patch/view_image stay available. The panel can only mediate requests the adapter sends. The shared selection/camera hazard
