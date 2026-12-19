@@ -40,6 +40,7 @@ pub struct Overlay {
     pub handles: Vec<(Handle, Point)>,
     pub rotate_zones: Vec<Point>,
     pub creation_preview: Option<Rect>,
+    pub marquee: Option<Rect>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrientedBox {
@@ -160,6 +161,7 @@ pub struct RenderSnapshot {
     pub clips: Arc<Vec<Clip>>,
     pub overlay: Overlay,
     geometry: Arc<HashMap<NodeId, Geometry>>,
+    parents: Arc<HashMap<NodeId, (Option<NodeId>, bool)>>,
 }
 #[derive(Clone, Debug)]
 struct Geometry {
@@ -178,6 +180,7 @@ pub(crate) struct Scene {
     list: Arc<Vec<DisplayItem>>,
     geometry: Arc<HashMap<NodeId, Geometry>>,
     clips: Arc<Vec<Clip>>,
+    parents: Arc<HashMap<NodeId, (Option<NodeId>, bool)>>,
 }
 #[derive(Clone, Copy)]
 struct Ancestors {
@@ -193,6 +196,7 @@ impl Scene {
         let mut list = Vec::with_capacity(doc.nodes.len());
         let mut geometry = HashMap::with_capacity(doc.nodes.len());
         let mut clips = Vec::new();
+        let parents = doc.nodes.iter().map(|(id, n)| (id.clone(), (n.parent.clone(), matches!(n.kind, NodeKind::Group { .. })))).collect();
         let root = Ancestors {
             transform: Affine::IDENTITY,
             clip: None,
@@ -333,6 +337,7 @@ impl Scene {
             list: Arc::new(list),
             geometry: Arc::new(geometry),
             clips: Arc::new(clips),
+            parents: Arc::new(parents),
         }
     }
     pub fn bounds(&self, ids: Option<&[NodeId]>) -> Option<Rect> {
@@ -485,6 +490,7 @@ impl Scene {
             handles,
             rotate_zones,
             creation_preview: None,
+            marquee: None,
         }
     }
     pub fn snapshot(
@@ -505,6 +511,7 @@ impl Scene {
             document,
             overlay: Overlay {
                 creation_preview: state.input.preview(),
+                marquee: state.input.marquee(),
                 ..self.overlay(&state)
             },
             state,
@@ -513,6 +520,7 @@ impl Scene {
             display_list: self.list.clone(),
             clips: self.clips.clone(),
             geometry: self.geometry.clone(),
+            parents: self.parents.clone(),
         }
     }
 }
@@ -522,6 +530,7 @@ impl RenderSnapshot {
             list: self.display_list.clone(),
             geometry: self.geometry.clone(),
             clips: self.clips.clone(),
+            parents: self.parents.clone(),
         }
     }
     pub fn node(&self, id: &str) -> Option<NodeInfo> {
@@ -615,22 +624,30 @@ impl RenderSnapshot {
         }
     }
     pub fn hit_test(&self, point: Point, space: Space) -> Option<Hit> {
+        self.hit_test_with_deep(point, space, false)
+    }
+    pub fn hit_test_with_deep(&self, point: Point, space: Space, deep: bool) -> Option<Hit> {
         let p = match space {
             Space::World => point,
             Space::View => self.camera.view_to_world(point),
         };
-        hit(
+        let result = hit(
             &self.display_list,
             &self.clips,
             &self.overlay,
             &self.state,
             p,
-        )
+            true,
+        );
+        if deep { result } else { result.map(|h| promote_group(&self.document, h)) }
     }
 }
 impl Scene {
     pub(crate) fn hit(&self, state: &EditorState, p: Point) -> Option<Hit> {
-        hit(&self.list, &self.clips, &self.overlay(state), state, p)
+        hit(&self.list, &self.clips, &self.overlay(state), state, p, true).map(|h| promote_group_from_scene(self, h))
+    }
+    pub(crate) fn hit_deep(&self, state: &EditorState, p: Point) -> Option<Hit> {
+        hit(&self.list, &self.clips, &self.overlay(state), state, p, true)
     }
     pub(crate) fn locked(&self, id: &str) -> bool {
         self.geometry[id].locked
@@ -668,6 +685,42 @@ impl Scene {
             })
             .map(|item| item.node.id.clone())
     }
+    pub(crate) fn marquee_hits(&self, doc: &Document, marquee: Rect) -> Vec<NodeId> {
+        self.geometry.iter().filter_map(|(id, g)| {
+            let n = doc.nodes.get(id)?;
+            if !g.visible || g.locked || matches!(n.kind, NodeKind::Group { .. }) { return None; }
+            obb_intersects_rect(g.transform, g.size, marquee).then_some(id.clone())
+        }).collect()
+    }
+}
+
+fn obb_intersects_rect(transform: Affine, size: (f64, f64), rect: Rect) -> bool {
+    let corners = [
+        transform.apply(Point { x: 0., y: 0. }),
+        transform.apply(Point { x: size.0, y: 0. }),
+        transform.apply(Point { x: size.0, y: size.1 }),
+        transform.apply(Point { x: 0., y: size.1 }),
+    ];
+    let axes = [
+        Vec2 { x: transform.a, y: transform.b },
+        Vec2 { x: transform.c, y: transform.d },
+        Vec2 { x: 1., y: 0. },
+        Vec2 { x: 0., y: 1. },
+    ];
+    let rc = [
+        Point { x: rect.x, y: rect.y },
+        Point { x: rect.x + rect.width, y: rect.y },
+        Point { x: rect.x + rect.width, y: rect.y + rect.height },
+        Point { x: rect.x, y: rect.y + rect.height },
+    ];
+    axes.iter().all(|axis| {
+        let len = (axis.x * axis.x + axis.y * axis.y).sqrt().max(1e-12);
+        let axis = Vec2 { x: axis.x / len, y: axis.y / len };
+        let project = |p: Point| p.x * axis.x + p.y * axis.y;
+        let (a0, a1) = corners.iter().map(|p| project(*p)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        let (b0, b1) = rc.iter().map(|p| project(*p)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        a1 >= b0 && b1 >= a0
+    })
 }
 fn hit(
     list: &[DisplayItem],
@@ -675,6 +728,7 @@ fn hit(
     overlay: &Overlay,
     state: &EditorState,
     p: Point,
+    _deep: bool,
 ) -> Option<Hit> {
     if let Some(id) = state.selection.first() {
         let distance = |q: Point| (p.x - q.x).hypot(p.y - q.y);
@@ -712,13 +766,39 @@ fn hit(
             }
         }
     }
-    list.iter()
+    let result = list.iter()
         .rev()
         .find(|item| !item.locked && clip_contains(clips, item.clip, p) && item.contains(p))
         .map(|item| Hit {
             id: item.node.id.clone(),
             handle: None,
-        })
+        });
+    result
+}
+
+fn promote_group(doc: &Document, mut hit: Hit) -> Hit {
+    let mut current = hit.id.clone();
+    let mut outermost = None;
+    while let Some(node) = doc.nodes.get(&current) {
+        if matches!(node.kind, NodeKind::Group { .. }) { outermost = Some(current.clone()); }
+        let Some(parent) = node.parent.clone() else { break };
+        current = parent;
+    }
+    if let Some(id) = outermost { hit.id = id; }
+    hit
+}
+
+fn promote_group_from_scene(scene: &Scene, hit: Hit) -> Hit {
+    // Scene geometry retains the immutable node arcs, including parent links.
+    let mut current = hit.id.clone();
+    let mut outermost = None;
+    while let Some((parent, is_group)) = scene.parents.get(&current) {
+        if *is_group { outermost = Some(current.clone()); }
+        let parent = parent.clone();
+        let Some(parent) = parent else { break };
+        current = parent;
+    }
+    if let Some(id) = outermost { Hit { id, ..hit } } else { hit }
 }
 
 fn clip_contains(clips: &[Clip], mut index: Option<u32>, p: Point) -> bool {

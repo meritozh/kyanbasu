@@ -9,6 +9,7 @@ const SHADOW: u32 = 1;
 const OUTLINE: u32 = 2;
 const HANDLE: u32 = 3;
 const GLYPH: u32 = 4;
+const MARQUEE: u32 = 5;
 
 // Keep these layouts in sync with scene.wgsl.
 #[repr(C)]
@@ -265,6 +266,14 @@ pub(super) fn overlays(o: &Overlay) -> Vec<Instance> {
     if let Some(r) = o.creation_preview {
         result.push(Instance {
             kind: OUTLINE,
+            rect: rect(r),
+            xform: [1., 0., 0., 1., 0., 0.],
+            ..Default::default()
+        });
+    }
+    if let Some(r) = o.marquee {
+        result.push(Instance {
+            kind: MARQUEE,
             rect: rect(r),
             xform: [1., 0., 0., 1., 0., 0.],
             ..Default::default()

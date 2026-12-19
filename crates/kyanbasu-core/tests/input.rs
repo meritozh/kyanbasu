@@ -618,6 +618,36 @@ fn lost_pointer_up_restarts_on_the_restored_scene() {
 }
 
 #[test]
+fn marquee_selects_without_undo_and_cancel_restores_press_selection() {
+    let s = Session::with_initial_commands(vec![
+        Command::CreateNode { id: Some("left".into()), parent: None, index: None, node: NodeInit { x: 10., y: 10., width: 20., height: 20., ..Default::default() } },
+        Command::CreateNode { id: Some("right".into()), parent: None, index: None, node: NodeInit { x: 100., y: 100., width: 20., height: 20., ..Default::default() } },
+    ]).unwrap();
+    send(&s, PointerDown { x: 0., y: 0., clicks: 1, modifiers: Modifiers::default() });
+    assert_eq!(s.editor_state().gesture.as_ref().unwrap().label, "Select");
+    let busy = s.acquire(AgentRef { id: "marquee-agent".into(), name: "agent".into(), kind: AgentKind::External });
+    assert!(matches!(busy.unwrap_err().kind, ErrorKind::Busy { .. }));
+    send(&s, PointerMove { x: 50., y: 50., modifiers: Modifiers::default() });
+    assert_eq!(s.editor_state().selection, vec!["left"]);
+    assert!(s.snapshot().overlay.marquee.is_some());
+    send(&s, PointerCancel);
+    assert!(s.editor_state().selection.is_empty());
+    assert!(!s.history().can_undo);
+}
+
+#[test]
+fn cmd_a_selects_visible_unlocked_siblings_and_alt_aligns() {
+    let s = Session::with_initial_commands(vec![
+        Command::CreateNode { id: Some("a".into()), parent: None, index: None, node: NodeInit { x: 10., ..Default::default() } },
+        Command::CreateNode { id: Some("b".into()), parent: None, index: None, node: NodeInit { x: 100., ..Default::default() } },
+    ]).unwrap();
+    send(&s, Key { key: "a".into(), down: true, modifiers: Modifiers { meta: true, ..Default::default() } });
+    assert_eq!(s.editor_state().selection, vec!["a", "b"]);
+    send(&s, Key { key: "a".into(), down: true, modifiers: Modifiers { alt: true, ..Default::default() } });
+    assert_eq!(s.node("a").unwrap().bounds.x, s.node("b").unwrap().bounds.x);
+}
+
+#[test]
 fn revoking_an_agent_pan_restores_the_camera() {
     let s = Session::new();
     key(&s, "h", true, false);

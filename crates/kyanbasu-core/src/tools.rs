@@ -34,8 +34,16 @@ struct Drag {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
-enum Action {
+pub(crate) enum Action {
     Pan,
+    Marquee {
+        start_world: Point,
+        current_world: Point,
+        press_selection: Vec<NodeId>,
+        base_selection: Vec<NodeId>,
+        click: Option<NodeId>,
+        active: bool,
+    },
     Rotate {
         targets: Vec<RotateTarget>,
         pivot: Point,
@@ -95,15 +103,29 @@ impl InputState {
     pub(crate) fn dragging(&self) -> bool {
         self.drag.is_some()
     }
+    pub(crate) fn marquee(&self) -> Option<Rect> {
+        match self.drag.as_ref().map(|d| &d.action) {
+            Some(Action::Marquee { start_world, current_world, .. }) => Some(Rect {
+                x: start_world.x.min(current_world.x),
+                y: start_world.y.min(current_world.y),
+                width: (start_world.x - current_world.x).abs(),
+                height: (start_world.y - current_world.y).abs(),
+            }),
+            _ => None,
+        }
+    }
 }
 
 impl EditorState {
     pub(crate) fn finish_gesture(&mut self, cancel: bool) {
         if let Some(drag) = self.input.drag.take()
             && cancel
-            && matches!(drag.action, Action::Pan)
         {
-            self.camera = drag.camera;
+            match drag.action {
+                Action::Pan => self.camera = drag.camera,
+                Action::Marquee { press_selection, .. } => self.selection = press_selection,
+                _ => {}
+            }
         }
     }
 
@@ -114,6 +136,7 @@ impl EditorState {
         }
         match self.input.drag.as_ref().map(|d| &d.action) {
             Some(Action::Pan) => Grabbing,
+            Some(Action::Marquee { .. }) => Crosshair,
             Some(Action::Draw { .. }) => Crosshair,
             Some(Action::Rotate { .. }) => Grabbing,
             Some(Action::Transform { handle, .. }) => handle.map_or(Move, Resize),
@@ -215,13 +238,13 @@ impl EditorState {
         let mut out = vec![];
         match event {
             PointerDown {
-                x, y, modifiers, ..
+                x, y, modifiers, clicks
             } => {
                 debug_assert!(!self.input.dragging());
                 self.input.modifiers = modifiers;
                 self.input.handle = None;
                 out.push(Command::SetHover { id: None });
-                self.press(point(x, y)?, doc, scene, &mut out)?;
+                self.press(point(x, y)?, clicks, doc, scene, &mut out)?;
             }
             PointerMove { x, y, modifiers } => {
                 self.input.modifiers = modifiers;
@@ -266,7 +289,7 @@ impl EditorState {
                     if key == "shift" {
                         drag.update(drag.last, modifiers.shift, modifiers.alt, false, doc, scene, &mut out)?;
                     }
-                } else if down && !modifiers.ctrl && !modifiers.meta && !modifiers.alt {
+                } else if down {
                     self.shortcut(&key, doc, &mut out)?;
                 }
             }
@@ -289,6 +312,28 @@ impl EditorState {
     }
 
     fn shortcut(&self, key: &str, doc: &Document, out: &mut Vec<Command>) -> ResultOf<()> {
+        if self.input.modifiers.meta && key == "a" {
+            let parent = self.selection.first().and_then(|id| doc.get(id).ok()).and_then(|n| n.parent.clone());
+            let ids = if let Some(parent) = parent {
+                doc.get(&parent)?.kind.children().to_vec()
+            } else {
+                doc.roots.clone()
+            };
+            let ids = ids.into_iter().filter(|id| selectable(doc, id)).collect();
+            out.push(select(ids));
+            return Ok(());
+        }
+        if self.input.modifiers.alt {
+            if self.input.modifiers.shift && matches!(key, "h" | "v") {
+                out.push(Command::DistributeNodes { ids: self.selection.clone(), axis: if key == "h" { DistributionAxis::Horizontal } else { DistributionAxis::Vertical }, spacing: None });
+                return Ok(());
+            }
+            let align = match key { "a" => Some(Align::Left), "d" => Some(Align::Right), "w" => Some(Align::Top), "s" => Some(Align::Bottom), "h" => Some(Align::Center), "v" => Some(Align::Middle), _ => None };
+            if let Some(align) = align {
+                out.push(Command::AlignNodes { ids: self.selection.clone(), align, to: None });
+                return Ok(());
+            }
+        }
         let tool = match key {
             "v" => Tool::Select,
             "f" => Tool::Frame,
@@ -331,6 +376,7 @@ impl EditorState {
     fn press(
         &mut self,
         start: Point,
+        clicks: u32,
         doc: &Document,
         scene: &Scene,
         out: &mut Vec<Command>,
@@ -367,10 +413,15 @@ impl EditorState {
                 },
             ),
             Tool::Select => {
-                let Some(Hit { id, handle }) = scene.hit(self, p) else {
-                    out.push(select(vec![]));
+                let raw_hit = scene.hit_deep(self, p);
+                let Some(Hit { id: raw_id, handle }) = raw_hit.clone() else {
+                    self.input.drag = Some(Drag { start, last: start, camera: self.camera, action: Action::Marquee {
+                        start_world: p, current_world: p, press_selection: self.selection.clone(), base_selection: self.input.modifiers.shift.then(|| self.selection.clone()).unwrap_or_default(), click: None, active: false,
+                    }});
+                    out.push(Command::BeginGesture { label: "Select".into() });
                     return Ok(());
                 };
+                let id = promote_hit(doc, &raw_id, self.input.modifiers.meta, clicks >= 2);
                 if handle.is_none() && self.input.modifiers.shift {
                     out.push(Command::SetSelection {
                         ids: vec![id],
@@ -379,6 +430,18 @@ impl EditorState {
                     return Ok(());
                 }
                 let selected = self.selection.contains(&id);
+                let body_marquee = handle.is_none()
+                    && !selected
+                    && doc.get(&id)?.parent.is_none()
+                    && !doc.get(&id)?.kind.children().is_empty();
+                if body_marquee {
+                    out.push(select(vec![id.clone()]));
+                    self.input.drag = Some(Drag { start, last: start, camera: self.camera, action: Action::Marquee {
+                        start_world: p, current_world: p, press_selection: self.selection.clone(), base_selection: vec![], click: Some(id), active: false,
+                    }});
+                    out.push(Command::BeginGesture { label: "Select".into() });
+                    return Ok(());
+                }
                 let click =
                     (selected && self.selection.len() > 1 && handle.is_none()).then(|| id.clone());
                 // The hit itself is unlocked. Layer selection can also include
@@ -393,8 +456,16 @@ impl EditorState {
                     out.push(select(vec![id.clone()]));
                     vec![id.clone()]
                 };
+                let top_ids = doc.top_level(&ids)?;
+                let mut transform_ids = top_ids.clone();
+                if handle.is_some() {
+                    for key in &top_ids {
+                        collect_descendants(doc, key, &mut transform_ids);
+                    }
+                }
                 let mut nodes = vec![];
-                for key in doc.top_level(&ids)? {
+                for key in transform_ids {
+                    if scene.locked(&key) { continue; }
                     let n = doc.get(&key)?;
                     nodes.push(Target {
                         rect: scene.rect(&key)?,
@@ -405,7 +476,7 @@ impl EditorState {
                         size: (n.width, n.height),
                     });
                 }
-                let bounds = scene.bounds(Some(&ids)).unwrap();
+                let bounds = scene.bounds(Some(&top_ids)).unwrap();
                 let box_bounds = scene.selection_box(self).unwrap_or(OrientedBox { transform: Affine::translate(bounds.x, bounds.y), size: (bounds.width, bounds.height) });
                 if handle == Some(Handle::Rotate) {
                     let selected = self.selection.iter().filter(|id| ids.contains(id)).cloned().collect::<Vec<_>>();
@@ -453,6 +524,23 @@ impl EditorState {
     }
 }
 
+fn selectable(doc: &Document, id: &str) -> bool {
+    let mut current = Some(id);
+    while let Some(key) = current {
+        let Ok(node) = doc.get(key) else { return false; };
+        if node.locked || !node.visible { return false; }
+        current = node.parent.as_deref();
+    }
+    true
+}
+
+fn collect_descendants(doc: &Document, id: &str, out: &mut Vec<NodeId>) {
+    for child in doc.nodes[id].kind.children() {
+        out.push(child.clone());
+        collect_descendants(doc, child, out);
+    }
+}
+
 impl Drag {
     fn update(
         &mut self,
@@ -474,6 +562,24 @@ impl Drag {
                 self.camera.y + dy,
                 self.camera.zoom,
             ))),
+            Action::Marquee { start_world, current_world, press_selection: _, base_selection, click, active } => {
+                let world = self.camera.view_to_world(p);
+                *current_world = world;
+                if !*active && dx.hypot(dy) < 2. {
+                    if end {
+                        if let Some(id) = click.take() { out.push(select(vec![id])); }
+                        else { out.push(select(base_selection.clone())); }
+                    }
+                    return Ok(());
+                }
+                *active = true;
+                let marquee = Rect { x: start_world.x.min(world.x), y: start_world.y.min(world.y), width: (start_world.x-world.x).abs(), height: (start_world.y-world.y).abs() };
+                let mut ids = base_selection.clone();
+                for id in scene.marquee_hits(doc, marquee) {
+                    if !ids.contains(&id) { ids.push(id); }
+                }
+                out.push(Command::SetSelection { ids, mode: SelectionMode::Replace });
+            }
             Action::Rotate { targets, pivot, start_angle, multi } => {
                 let world = self.camera.view_to_world(p);
                 let angle = (world.y - pivot.y).atan2(world.x - pivot.x);
@@ -702,6 +808,21 @@ fn select(ids: Vec<NodeId>) -> Command {
         ids,
         mode: SelectionMode::Replace,
     }
+}
+
+fn promote_hit(doc: &Document, id: &NodeId, deepest: bool, double_click: bool) -> NodeId {
+    if deepest { return id.clone(); }
+    let mut chain = vec![id.clone()];
+    let mut parent = doc.nodes.get(id).and_then(|n| n.parent.clone());
+    while let Some(p) = parent {
+        chain.push(p.clone());
+        parent = doc.nodes.get(&p).and_then(|n| n.parent.clone());
+    }
+    let groups: Vec<_> = chain.iter().filter(|key| matches!(doc.nodes[*key].kind, NodeKind::Group { .. })).cloned().collect();
+    let Some(outer) = groups.last() else { return id.clone(); };
+    if !double_click { return outer.clone(); }
+    // A double click enters one level into the outermost group.
+    chain.iter().rev().skip_while(|key| *key != outer).nth(1).cloned().unwrap_or_else(|| id.clone())
 }
 
 fn create(

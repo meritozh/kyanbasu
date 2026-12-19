@@ -126,6 +126,15 @@ pub fn Canvas() -> impl IntoElement {
         "shift+right",
         "shift+up",
         "shift+down",
+        "cmd+a",
+        "alt+a",
+        "alt+d",
+        "alt+w",
+        "alt+s",
+        "alt+h",
+        "alt+v",
+        "alt+shift+h",
+        "alt+shift+v",
     ];
     gpu_view()
         .renderer(move || CanvasRenderer::new(s.clone(), s.fonts()))

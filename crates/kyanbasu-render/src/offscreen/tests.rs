@@ -451,6 +451,16 @@ fn overlay_tracks_camera_and_editor_without_document_edits() {
     assert_eq!(initial(270, 21), render(false)(270, 21));
     assert_eq!(initial(240, 20), [255; 4]); // handle centre
     assert_eq!(initial(232, 20), blue);
+    session.dispatch(Origin::Input, vec![Command::Input { event: InputEvent::PointerDown {
+        x: 230., y: 80., clicks: 1, modifiers: Modifiers::default(),
+    } }], None).unwrap();
+    session.dispatch(Origin::Input, vec![Command::Input { event: InputEvent::PointerMove {
+        x: 260., y: 110., modifiers: Modifiers::default(),
+    } }], None).unwrap();
+    let marquee = render(true);
+    let pixel = marquee(490, 190);
+    assert!(pixel[2] > pixel[0] && pixel[3] > 0, "marquee overlay pixel: {pixel:?}");
+    session.dispatch(Origin::Input, vec![Command::Input { event: InputEvent::PointerCancel }], None).unwrap();
     session
         .dispatch(
             Origin::Ui,

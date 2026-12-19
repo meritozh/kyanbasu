@@ -47,6 +47,7 @@ const GLYPH = 4u;
 const SHADOW = 1u;
 const OUTLINE = 2u;
 const HANDLE = 3u;
+const MARQUEE = 5u;
 
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -218,6 +219,11 @@ fn clipCoverage(world: vec2f, first: u32) -> f32 {
         let blue = vec4f(0.08,0.49,1.0,1.0);
         if d < -1.0 && i.kind == HANDLE { return vec4f(1); }
         return blue*select(0.0,1.0,d < 0.0 && d >= -1.0);
+    }
+    if i.kind == MARQUEE {
+        let fill = vec4f(0.08, 0.49, 1.0, 0.10);
+        let edge = vec4f(0.08, 0.49, 1.0, 1.0);
+        return select(fill, edge, d >= -1.0 / camera.zoom);
     }
     if i.kind == SHADOW {
         let sigma = i.sigma*camera.zoom;

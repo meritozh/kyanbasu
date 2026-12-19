@@ -249,8 +249,8 @@ impl SceneRenderer {
             self.text_view = stream.has_text.then_some(text_view);
             self.atlas.trim();
             self.batches = stream.batches;
-            // Reserve space after the scene for three outlines and eight handles.
-            let capacity = stream.instances.len() + 11;
+            // Reserve space after the scene for outlines, handles and a marquee.
+            let capacity = stream.instances.len() + 12;
             if self.instances.size() < (capacity * size_of::<Instance>()) as u64 {
                 self.instances = storage::<Instance>(device, capacity);
                 self.bindings = None;

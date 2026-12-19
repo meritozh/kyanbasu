@@ -74,6 +74,8 @@ struct HitRequest {
     x: f64,
     y: f64,
     space: Space,
+    #[serde(default)]
+    deep: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -351,7 +353,7 @@ impl Agent {
             hit: self
                 .connection
                 .session
-                .hit_test(Point { x: p.x, y: p.y }, p.space),
+                .hit_test_with_deep(Point { x: p.x, y: p.y }, p.space, p.deep),
         })
     }
 

@@ -492,3 +492,17 @@ For example, a deterministic agent batch is
 
 The same JSON is accepted by the CLI as `Kyanbasu --cli call dispatch '<json>'`.
 Translation-only text keeps the four horizontal atlas subpixel bins and snaps its pixel origin. Rotated text uses bin zero with linear mask sampling. Selection outlines and handles also snap in pixel space when their transform is translation-only, while rotated outlines retain their oriented geometry.
+
+### Marquee selection and group promotion
+
+`simulate_input` uses the normal Select tool for marquee selection. A drag that starts on empty canvas, or a
+two-point-or-more drag from the body of an unselected root frame with children, opens a `Select` gesture. Each move
+replaces the selection with the press-time base plus nodes whose oriented bounding box intersects the marquee. The
+intersection is an OBB/SAT test, so an AABB corner miss does not select a rotated node. Shift keeps the press-time
+selection as the additive base. A click on a frame still selects the frame. `acquire` reports
+`{"busy":{"gesture_label":"Select"}}` while the marquee is active. Escape, pointer cancel and lost-pointer-up
+recovery cancel it and restore the press-time selection. Marquee changes never create an undo entry. The viewer input
+surface keeps click and Shift-toggle selection and does not open a marquee.
+
+`hit_test` accepts optional `deep: true`. The default canvas hit promotes a child hit to the outermost group. A
+double-click enters one level and Cmd-click (or `deep: true`) returns the deepest hit. Shift toggles the promoted id.

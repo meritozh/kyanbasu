@@ -59,7 +59,7 @@ export function installMenu() {
           { role: "cut" },
           { role: "copy" },
           { role: "paste" },
-          { role: "selectAll" },
+          { label: "Select All", disabled: !canEdit(), onSelect: () => dispatch({ type: "input", event: { type: "key", key: "a", down: true, modifiers: { meta: true } } }) },
         ],
       },
       {

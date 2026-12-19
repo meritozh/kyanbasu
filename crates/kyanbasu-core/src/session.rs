@@ -921,6 +921,9 @@ impl Session {
     pub fn hit_test(&self, point: Point, space: Space) -> Option<Hit> {
         self.published.load().hit_test(point, space)
     }
+    pub fn hit_test_with_deep(&self, point: Point, space: Space, deep: bool) -> Option<Hit> {
+        self.published.load().hit_test_with_deep(point, space, deep)
+    }
     pub fn layer_rows(&self) -> Vec<LayerRow> {
         self.published.load().layer_rows()
     }
