@@ -180,6 +180,40 @@ fn exporter(session: &Session) -> Option<Offscreen> {
     }
 }
 
+fn pixels(
+    gpu: &mut Gpu,
+    session: &Session,
+    format: TextureFormat,
+    scale: f32,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let mut raw = gpu
+        .read(
+            session.snapshot(),
+            (width, height),
+            scale,
+            format,
+            DrawOptions {
+                overlays: false,
+                background: Some([0; 4]),
+            },
+        )
+        .unwrap();
+    if format == TextureFormat::Bgra8Unorm {
+        for pixel in raw.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+    }
+    raw
+}
+
+fn pixel(raw: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    raw[((y * width + x) * 4) as usize..((y * width + x) * 4 + 4) as usize]
+        .try_into()
+        .unwrap()
+}
+
 #[test]
 fn gpu_pixels() {
     let session = fixture();
@@ -513,4 +547,311 @@ fn clip_chain_reads_every_frame_and_clips_rotated_frames() {
         "inside the rotated frame near its top vertex: {}",
         a(150, 6)
     );
+}
+
+#[test]
+fn rotated_rect_has_diagonal_aa_and_format_stable_pixels() {
+    let session = Arc::new(Session::new());
+    session
+        .dispatch(
+            Origin::Ui,
+            vec![
+                Command::SetViewportSize {
+                    width: 100.,
+                    height: 100.,
+                },
+                create(
+                    "rotated",
+                    None,
+                    NodeInit {
+                        x: 35.,
+                        y: 35.,
+                        width: 30.,
+                        height: 30.,
+                        rotation: 45.,
+                        fills: vec![solid("#ff0000ff")],
+                        ..Default::default()
+                    },
+                ),
+            ],
+            None,
+        )
+        .unwrap();
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let image = export
+        .render_png(
+            &session.snapshot(),
+            Region::Node {
+                id: "rotated".into(),
+                padding: 0.,
+            },
+            1.,
+            None,
+        )
+        .unwrap();
+    assert_eq!((image.width, image.height), (43, 43));
+    for scale in [1., 1.6, 2.] {
+        let size = ((100. * scale) as u32, (100. * scale) as u32);
+        let rgba = pixels(
+            export.gpu().unwrap(),
+            &session,
+            TextureFormat::Rgba8Unorm,
+            scale,
+            size.0,
+            size.1,
+        );
+        let bgra = pixels(
+            export.gpu().unwrap(),
+            &session,
+            TextureFormat::Bgra8Unorm,
+            scale,
+            size.0,
+            size.1,
+        );
+        assert_eq!(rgba, bgra, "rotated pixels differ at {scale}x");
+        let centre = pixel(&rgba, size.0, (50. * scale) as u32, (50. * scale) as u32);
+        assert_eq!(centre, [255, 0, 0, 255]);
+        assert_eq!(pixel(&rgba, size.0, (35. * scale) as u32, (35. * scale) as u32)[3], 0);
+        let aa = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 0 && p[3] < 255)
+            .count();
+        assert!(aa > 8, "45 degree edge has no AA ramp at {scale}x");
+    }
+}
+
+#[test]
+fn rounded_rotated_frame_clips_child_at_corner() {
+    let session = Arc::new(Session::new());
+    session
+        .dispatch(
+            Origin::Ui,
+            vec![
+                Command::SetViewportSize {
+                    width: 100.,
+                    height: 100.,
+                },
+                create(
+                    "frame",
+                    None,
+                    NodeInit {
+                        kind: NodeKind::Frame {
+                            children: vec![],
+                            clip_content: true,
+                        },
+                        x: 25.,
+                        y: 25.,
+                        width: 40.,
+                        height: 40.,
+                        rotation: 22.,
+                        corner_radius: [12.; 4],
+                        fills: vec![],
+                        ..Default::default()
+                    },
+                ),
+                create(
+                    "child",
+                    Some("frame"),
+                    NodeInit {
+                        x: -10.,
+                        y: -10.,
+                        width: 60.,
+                        height: 60.,
+                        fills: vec![solid("#00ff00ff")],
+                        ..Default::default()
+                    },
+                ),
+            ],
+            None,
+        )
+        .unwrap();
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let raw = pixels(
+        export.gpu().unwrap(),
+        &session,
+        TextureFormat::Rgba8Unorm,
+        1.,
+        100,
+        100,
+    );
+    assert_eq!(pixel(&raw, 100, 50, 50)[3], 255);
+    assert_eq!(pixel(&raw, 100, 27, 27)[3], 0);
+}
+
+#[test]
+fn rotated_text_stays_inside_oriented_box_and_shadow_offset_rotates() {
+    let session = Arc::new(Session::new());
+    session
+        .dispatch(
+            Origin::Ui,
+            vec![
+                Command::SetViewportSize {
+                    width: 180.,
+                    height: 140.,
+                },
+                create(
+                    "text",
+                    None,
+                    NodeInit {
+                        kind: NodeKind::Text {
+                            content: "Rotated".into(),
+                            font_family: "Inter".into(),
+                            font_size: 32.,
+                            font_weight: 400,
+                            line_height: None,
+                            letter_spacing: 0.,
+                            align: TextAlign::Left,
+                            sizing: TextSizing::AutoWidth,
+                        },
+                        x: 20.,
+                        y: 15.,
+                        rotation: 31.,
+                        fills: vec![solid("#ff4000ff")],
+                        ..Default::default()
+                    },
+                ),
+                create(
+                    "shadow",
+                    None,
+                    NodeInit {
+                        x: 90.,
+                        y: 30.,
+                        width: 20.,
+                        height: 20.,
+                        rotation: 90.,
+                        fills: vec![solid("#ffffffff")],
+                        shadow: Some(DropShadow {
+                            color: "#000000ff".into(),
+                            x: 20.,
+                            y: 0.,
+                            blur: 2.,
+                            spread: 0.,
+                            visible: true,
+                        }),
+                        ..Default::default()
+                    },
+                ),
+            ],
+            None,
+        )
+        .unwrap();
+    let text_item = session
+        .snapshot()
+        .display_list
+        .iter()
+        .find(|item| item.node.id == "text")
+        .unwrap()
+        .clone();
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let raw = pixels(
+        export.gpu().unwrap(),
+        &session,
+        TextureFormat::Rgba8Unorm,
+        1.,
+        180,
+        140,
+    );
+    let inverse = text_item.transform.inverse().unwrap();
+    for (i, p) in raw.as_chunks::<4>().0.iter().enumerate() {
+        if p[3] == 0 || p[0] < 200 {
+            continue;
+        }
+        let world = inverse.apply(Point {
+            x: (i as u32 % 180) as f64 + 0.5,
+            y: (i as u32 / 180) as f64 + 0.5,
+        });
+        assert!(
+            world.x >= -4. && world.x <= text_item.size.0 + 4.,
+            "ink outside x: {world:?} size {:?}",
+            text_item.size
+        );
+        assert!(
+            world.y >= -4. && world.y <= text_item.size.1 + 4.,
+            "ink outside y: {world:?} size {:?}",
+            text_item.size
+        );
+    }
+    assert!(pixel(&raw, 180, 100, 55)[3] > 10, "local x shadow did not rotate down");
+    assert_eq!(pixel(&raw, 180, 130, 40)[3], 0, "shadow leaked along world x");
+}
+
+#[test]
+fn translation_snapping_keeps_text_and_outline_crisp() {
+    let make = |camera_x| {
+        let session = Arc::new(Session::new());
+        session
+            .dispatch(
+                Origin::Ui,
+                vec![
+                    Command::SetViewportSize {
+                        width: 100.,
+                        height: 70.,
+                    },
+                    Command::SetCamera {
+                        x: camera_x,
+                        y: 0.,
+                        zoom: 1.,
+                    },
+                    create(
+                        "text",
+                        None,
+                        NodeInit {
+                            kind: NodeKind::Text {
+                                content: "H".into(),
+                                font_family: "Inter".into(),
+                                font_size: 24.,
+                                font_weight: 400,
+                                line_height: None,
+                                letter_spacing: 0.,
+                                align: TextAlign::Left,
+                                sizing: TextSizing::AutoWidth,
+                            },
+                            x: 10.,
+                            y: 10.,
+                            fills: vec![solid("#ff4000ff")],
+                            ..Default::default()
+                        },
+                    ),
+                    Command::SetSelection {
+                        ids: vec!["text".into()],
+                        mode: SelectionMode::Replace,
+                    },
+                ],
+                None,
+            )
+            .unwrap();
+        session
+    };
+    let a = make(0.);
+    let b = make(0.3);
+    let Some(mut ea) = exporter(&a) else {
+        return;
+    };
+    let Some(mut eb) = exporter(&b) else {
+        return;
+    };
+    for format in [TextureFormat::Rgba8Unorm, TextureFormat::Bgra8Unorm] {
+        let pa = pixels(ea.gpu().unwrap(), &a, format, 1., 100, 70);
+        let pb = pixels(eb.gpu().unwrap(), &b, format, 1., 100, 70);
+        let alpha = |data: &[u8]| data.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
+        let max_alpha = |data: &[u8]| data.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap();
+        let outline = |data: &[u8]| {
+            data.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[2] > 200 && p[1] > 80)
+                .count()
+        };
+        assert_eq!(alpha(&pa), alpha(&pb), "text changed ink count in {format:?}");
+        assert_eq!(max_alpha(&pa), max_alpha(&pb), "text softened in {format:?}");
+        assert_eq!(outline(&pa), outline(&pb), "outline softened in {format:?}");
+    }
 }

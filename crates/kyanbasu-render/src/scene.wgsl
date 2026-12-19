@@ -64,14 +64,28 @@ struct Vertex {
     let translation = i.xform_tail.xy;
     var localCenter = i.rect.xy + half;
     var size = localSize;
+    let translationOnly = abs(i.xform.x - 1.0) < 1e-6 && abs(i.xform.y) < 1e-6
+        && abs(i.xform.z) < 1e-6 && abs(i.xform.w - 1.0) < 1e-6;
+    let worldCenter = localCenter + translation;
     // At native mask size, align texel centres with pixels. Horizontal
     // subpixel positioning is already baked into the sampled outline.
-    if i.kind == GLYPH && abs(size.x - i.radii.z) < 0.001 {
-        localCenter = localCenter;
+    if translationOnly && i.kind == GLYPH && abs(size.x * camera.zoom - i.radii.z) < 0.001 {
+        let origin = (worldCenter - half) * camera.zoom + camera.translation;
+        let snapped = round(origin);
+        localCenter += (snapped - origin) / camera.zoom;
     }
-    if i.kind == HANDLE {
+    if translationOnly && i.kind == OUTLINE {
+        let origin = (worldCenter - half) * camera.zoom + camera.translation;
+        let far = (worldCenter + half) * camera.zoom + camera.translation;
+        let snappedOrigin = round(origin);
+        let snappedFar = round(far);
+        localCenter = ((snappedOrigin + snappedFar) * 0.5 - camera.translation) / camera.zoom - translation;
+        size = max(snappedFar - snappedOrigin, vec2f(0.0)) / camera.zoom;
+    }
+    if translationOnly && i.kind == HANDLE {
         let radius = round(4.0 * camera.scale);
-        localCenter = localCenter;
+        localCenter = (round(worldCenter * camera.zoom + camera.translation) - camera.translation)
+            / camera.zoom - translation;
         size = vec2f(radius * 2.0) / camera.zoom;
     }
     let corners = array(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));

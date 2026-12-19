@@ -460,3 +460,4 @@ layout failures, `io` for PNG write failures and `internal` for a failed worker 
 
 ### M1a rotation and export notes
 Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. `export_png` for a rotated node uses the axis-aligned bounds of its four transformed corners.
+Translation-only text keeps the four horizontal atlas subpixel bins and snaps its pixel origin. Rotated text uses bin zero with linear mask sampling. Selection outlines and handles also snap in pixel space when their transform is translation-only, while rotated outlines retain their oriented geometry.

@@ -11,7 +11,6 @@ use std::{
 pub struct DisplayItem {
     /// All paints, stroke, shadow and local radii are shared with the document.
     pub node: Arc<Node>,
-    pub rect: Rect,
     pub transform: Affine,
     pub size: (f64, f64),
     pub aabb: Rect,
@@ -280,7 +279,6 @@ impl Scene {
             if visible {
                 list.push(DisplayItem {
                     node: n.clone(),
-                    rect,
                     transform,
                     size: (width, height),
                     aabb,

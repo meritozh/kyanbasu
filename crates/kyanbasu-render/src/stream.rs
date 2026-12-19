@@ -134,7 +134,15 @@ impl Stream {
             let node = &item.node;
             if let Some(text) = &item.text {
                 stream.has_text = true;
-                let origin = [item.rect.x as f32, item.rect.y as f32];
+                // Glyph positions are local to the text box. Translation-only
+                // nodes contribute their world origin while the atlas is built
+                // so its four subpixel bins remain correct. Rotated text uses
+                // bin zero and lets the shader sample the mask bilinearly.
+                let origin = if item.transform.is_translation() {
+                    [item.transform.e as f32, item.transform.f as f32]
+                } else {
+                    [0.; 2]
+                };
                 for run in &text.runs {
                     glyphs.run(run, origin, |quad| {
                         stream.page = quad.page;
