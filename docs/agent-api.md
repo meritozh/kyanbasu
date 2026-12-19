@@ -42,9 +42,9 @@ servers, apps and plugins for the session. A global server named `kyanbasu_panel
 the private identity and prevents Codex startup. No global MCP registration is needed.
 
 Switching agents tears down the old session and clears its transcript. Both CLIs keep their configured models. A startup or prompt failure
-returns control and displays an error without switching models. Codex sessions fail to start if
-the returned approval policy or sandbox type differs from the requested settings or the SDK
-cannot verify that only the private MCP server is enabled.
+returns control and displays an error without switching models. Codex sessions start only if the
+CLI confirms on-request approval, the user as reviewer and a read-only sandbox, and the SDK
+verifies that only the private MCP server is enabled.
 
 A shell request can produce a refusal without a permission prompt. Codex may still request a
 file edit through `apply_patch`. The panel only sees requests the CLI forwards.
@@ -53,8 +53,9 @@ Automatic `allow_once` requires the active session and `toolCall._meta.acpUniver
 equal to `kyanbasu_panel`. Claude must report source `dynamic` and an exact `mcp__kyanbasu_panel__`
 name with a registered tool suffix. Codex must report source `codex_mcp_elicitation` and
 `codexApprovalKind` equal to `mcp_tool_call`. Other requests, including shell commands, file changes, other servers and
-unrecognized requests, go to the panel for a one-time decision. If there are no one-time options,
-the only choice is Deny. Stop cancels pending requests.
+unrecognized requests, go to the panel for a one-time decision. For Codex requests for additional
+permissions (`item/permissions/requestApproval`), **Allow once** grants those permissions for the
+rest of the turn. If there are no one-time options, the only choice is Deny. Stop cancels pending requests.
 
 ### Claude Code
 

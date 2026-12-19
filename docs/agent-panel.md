@@ -159,7 +159,7 @@ find the path; it could equally call begin_work on the main socket, so no ticket
 
 §7.1 Dependencies. Keep `agent-client-protocol` at 5.9.0 with `process` for the stdio test peer.
 The three Rust path dependencies `acp-core`, `acp-claude` and `acp-codex` require a sibling checkout
-at `../acp-universe` containing commit `975e1f2c99891c502a9d01f95588cf6cfd58ac53` or later.
+at `../acp-universe` containing commit `c4f682eeb0a44e077bc405e3474b3000140d0fa8` or later.
 Cargo does not pin a path revision. That minimum includes MCP permission provenance, Codex thread
 validation and MCP isolation, file approval paths and diffs, cancellation, process cleanup and diagnostic redaction.
 Both the workspace and native extension lockfiles allow additions only for this migration.
@@ -189,7 +189,8 @@ Permission responders wait in `cx.spawn` so dispatch can continue.
 §7.4 Session setup. The first Send starts a 60 s setup window without acquiring control. The CLI and
 session share `~/Library/Application Support/dev.kyanbasu.app/agent` as cwd. Initialize ACP V1, bind
 `serve_private`, then send `session/new` with the MCP entry. The builders fix permissions before launch.
-The SDK rejects a Codex `thread/start` reply with missing or mismatched approval policy or sandbox type.
+The SDK rejects a Codex `thread/start` reply unless it confirms `approvalPolicy: "on-request"`,
+`approvalsReviewer: "user"` and `sandbox.type: "readOnly"`.
 Before publishing the session it checks `mcpServerStatus/list` for that thread. Only `kyanbasu_panel` may
 be enabled. Disabled entries must have empty tool lists. A missing panel, extra enabled server, incomplete
 inventory or failed check aborts setup. Strict mode excludes daemon proxies and persisted thread loads.
@@ -223,7 +224,9 @@ before the first prompt, independently of the permission card.
 
 Tool input and display titles cannot establish provenance. Show every other request, including shell commands
 and file changes, with unique `allow_once` and `reject_once` options only. If none qualify, Deny returns
-`Cancelled`. Pending requests keep control until a decision or Stop. Stop cancels pending requests.
+`Cancelled`. For Codex `item/permissions/requestApproval`, Allow once grants the requested permissions
+for the rest of the current turn (`scope: "turn"`). Pending requests keep control until a decision or Stop.
+Stop cancels pending requests.
 
 §7.8 Transcript (Rust-owned; survives TSX hot reload): items `User{text}`, `Agent{text}` (AgentMessageChunk
 appended), `Tool{id,title,status}` (upsert by toolCallId), `Permission{id,title,detail,options,state}`,
