@@ -18,7 +18,7 @@ open, PNG export. See [docs/architecture.md](docs/architecture.md) for scope and
 - `nsh` 0.10.x (the repo pins `>=0.10, <0.11`; tested with 0.10.0).
 - Rust 1.96 or newer (parley 0.14 requires it; tested with 1.100.1).
 - A sibling [acp-universe](https://github.com/meritozh/acp-universe) checkout at `../acp-universe`
-  containing `bbd5b3adf754d28eb0d8c245131b96fbb4a223d7` or later for the Rust path dependencies.
+  containing `203abb998dcf2628ccfe97acb917517822adca7e` or later for the Rust path dependencies.
 - `apple-ship` for running, signing and packaging.
 - An Apple signing identity for `deploy` and `ship`. Check with `apple-ship account`.
 

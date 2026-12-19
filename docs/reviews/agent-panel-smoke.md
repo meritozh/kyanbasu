@@ -144,3 +144,91 @@ observed Claude after 5.3 seconds. Its eventual natural exit time is unknown.
 Both repositories passed `cargo test --workspace`. Kyanbasu's existing release timing probe
 remained ignored. The native manifest tests passed (3), `nsh check` passed and `nsh test` passed
 all 9 tests, including the agent picker, read-only inspection and Stop with the panel hidden.
+
+## Live Rust SDK panel · 2026-12-19
+
+Kyanbasu main `dc47f29`, macOS arm64, cua-driver 0.57.0, Claude Code 2.1.348 and codex-cli
+0.178.0. Used the unsaved Dusk document, the signed-in CLIs and their existing models. The local
+acp-universe checkout started at `bbd5b3a`. The file approval fix is on upstream main at
+`203abb998dcf2628ccfe97acb917517822adca7e`.
+
+### External MCP and permission diagnosis
+
+- **External MCP passed.** In `apple-ship dev`, a persistent stdio bridge rejected a dispatch
+  before `begin_work` with `not_in_control`. SmokeSDK (`mcp-2`) acquired at seq 349 and created
+  `ext1` at 350. Toolbar Stop returned control at 351. The same peer's next dispatch returned
+  `isError: true` and `stopped_by_user`. Reacquisition and retry created `ext2` at 353.
+  `end_work` returned User at 354. A final acquisition and stdio disconnect returned control
+  at 356. The bridge exited with status 0.
+- **Codex approval details failed on the first run.** The dev panel offered only Allow once
+  and Reject once. Rejecting left `sdk-deny-1918.txt` absent and returned control at seq 358.
+  The permission row showed IDs but omitted the target and diff. A direct read-only app-server
+  probe with the configured `gpt-6.3-astra` model showed both in `item/started`. The subsequent
+  `item/fileChange/requestApproval` contained only a reference to the item. The SDK now joins
+  these events by thread, turn and item, including patch updates. The conformance test
+  `codex_file_approval_includes_the_matching_patch` failed with a null patch before the fix
+  and passed afterward, including two concurrent items and an update from a stale turn.
+- **Codex denial passed on retest.** Rebuilt with `apple-ship dev` against `203abb9`.
+  The visible card showed the full target ending in `agent/sdk-deny-1918.txt`, operation
+  `add`, diff `HI\n`, and only Allow once and Reject once. The file was absent both while
+  waiting and after Reject once. The panel showed “rejected”, the tool showed “failed”
+  and control returned at seq 4. No shell command was approved or needed.
+
+### Stop and 继续 · passed
+
+On that same dev session a second Codex `apply_patch` request for `sdk-stop-1918.txt` was
+awaiting permission at seq 5. Panel Stop marked it cancelled. The first editor read after
+the click showed User, no gesture, seq 6 and unchanged rev 1. A deliberately late
+`dispatch` containing `commit_gesture` through that ACP session's private socket exited 1
+with `error.kind = "stopped_by_user"`. A second read still showed seq 6 and rev 1.
+This tests revocation before reacquisition. It does not time a naturally in-flight write.
+
+Sent just `继续`. The same Codex `acp-1` acquired at seq 7. Two dispatch attempts showed
+“failed” without a publication. A subsequent `kyanbasu_panel/dispatch` completed without
+a permission click and created the previously requested `resumed` at seq 8. `get_node`
+confirmed an 80 × 60 rectangle at (100, 480), rev 2. Control returned at seq 9.
+Both probe files remained absent. Stop was exercised while waiting for approval. Cancellation
+during execution remains unverified. Cmd-Q removed the dev host, Codex PID 51332,
+bridge 51453 and all other sampled descendants by the one-second check.
+
+### Packaged app
+
+Rebuilt with `apple-ship deploy --platform macos --no-launch` after the SDK fix. Used
+`open -n --env PATH=/usr/bin:/bin:/usr/sbin:/sbin target/apple-ship/macos-dev/Kyanbasu.app`
+to exercise Launch Services with a Finder-like environment. Verified that PATH and
+`SHELL=/bin/zsh` on each app process. These were separate launches with fresh documents.
+
+| Check | Result and evidence |
+|---|---|
+| CLI resolution | **Pass.** Observed `/Users/gaowanqiu/.local/bin/claude -p` and `/opt/homebrew/bin/codex app-server` as direct app children. Both started the packaged `Kyanbasu --mcp`. |
+| Claude default | **Pass.** Seq 4–6 showed Claude acquire, create `sdkClaude`, return control. The panel showed completed `mcp__kyanbasu_panel__dispatch`. `get_node` confirmed an 80 × 60 rectangle at (110, 480), rev 2. |
+| Codex picker | **Pass.** Seq 4–6 showed Codex acquire, create `sdkCodex`, return control. The panel showed completed `kyanbasu_panel/dispatch` and OK. `get_node` confirmed an 80 × 60 rectangle at (220, 480), rev 2. No model override or model error. |
+| Read-only and own-tool approval | **Pass.** During both turns `get_editor_state` reported the selected ACP owner. The working strip showed Stop. Toolbar editing tools and layer lock/visibility lost their press actions and regained them on return. Neither dispatch required a permission click. The exact ACP metadata and option ID are covered by tests, invisible in the UI. |
+| Codex file denial | **Pass.** Seq 7–8. The packaged card also showed the target, add diff and only Allow once and Reject once. Reject once produced “rejected”. The file was absent before and after, owner User, still rev 2. |
+| Claude built-in Write | **Unreachable as configured.** Seq 7–8. Claude answered `NO_TOOL`, no permission appeared, and `sdk-claude-1918.txt` was absent. This provides no live Claude rejection evidence. |
+| Normal Quit | **Pass.** After Cmd-Q with each session idle, the app, CLI and bridge PIDs (Claude 56734/57196/57213, Codex 57872/58400/58492) and other sampled descendants were absent at the one-second checks. |
+
+### Abrupt termination · residual risk
+
+In two additional packaged launches, sent SIGKILL only to the app while the editor showed
+the ACP owner at seq 4 and the CLI and bridge were live. Sampled the process tree by PID.
+The elapsed times below bracket disappearance in these runs. They are not exit deadlines.
+
+| CLI | App / CLI / bridge PID | Bridge first absent | CLI last present | CLI first absent |
+|---|---|---|---|---|
+| Claude | 60150 / 60363 / 60371 | 0.310 s | 6.042 s | 10.034 s |
+| Codex | 60450 / 60754 / 60775 | 0.295 s | 1.033 s | 3.103 s |
+
+Both CLIs were reparented to PID 1 and exited without intervention. No tracked descendants
+remained. Removed the private sockets from these probes and verified a fresh launch with
+User control. An earlier idle Claude sample during repackaging lacked a live bridge and is
+excluded from the table. A hard kill bypasses SDK cleanup. Other workloads or independently
+spawned processes may survive longer.
+
+### Gates after the upstream fix
+
+Both repositories passed `cargo test --workspace` (41 SDK tests, Kyanbasu's existing
+`snapshot::rebuild_10k` timing probe ignored). Kyanbasu also passed
+`cargo test --manifest-path ext/kyanbasu-native/Cargo.toml` (3), `nsh check` and `nsh test` (9).
+Against the migration baselines, the two Kyanbasu locks each added 60 lines and the SDK
+lock added two, with no deletions. The smoke fix itself changed no lockfile.

@@ -159,10 +159,10 @@ find the path; it could equally call begin_work on the main socket, so no ticket
 
 §7.1 Dependencies. Keep `agent-client-protocol` at 5.9.0 with `process` for the stdio test peer.
 The three Rust path dependencies `acp-core`, `acp-claude` and `acp-codex` require a sibling checkout
-at `../acp-universe` containing commit `bbd5b3adf754d28eb0d8c245131b96fbb4a223d7` or later.
+at `../acp-universe` containing commit `203abb998dcf2628ccfe97acb917517822adca7e` or later.
 Cargo does not pin a path revision. That minimum includes MCP permission provenance, Codex thread
-validation, cancellation, process cleanup and diagnostic redaction. Both the workspace and native
-extension lockfiles allow additions only for this migration.
+validation, file approval paths and diffs, cancellation, process cleanup and diagnostic redaction.
+Both the workspace and native extension lockfiles allow additions only for this migration.
 
 §7.2 Runtime. A process-wide `OnceLock` holds the handle. One worker thread runs a current-thread Tokio
 runtime. `AgentSpec::launch` returns a `DynConnectTo<Client>` for `Client.v1().connect_with`.
@@ -257,11 +257,14 @@ its PID after switching agents on a live worker runtime. These tests need no CLI
 ## §9 Verification and fallbacks
 | Check | Evidence | Fallback or limitation |
 |---|---|---|
-| `current_exe()` answers `--mcp` | SDK probes used the existing app bridge for both agents | Recheck the new build in native smoke |
-| `claude` and `codex` resolvable from Finder | Deployed app smoke with minimal PATH required | §7.3 login-shell lookup, then panel error |
-| CLIs exit after app SIGKILL | Scratch host showed a surviving Claude process (§11) | Measure separately from normal Quit in deployed smoke |
-| `kyanbasu_panel` provenance in `_meta.acpUniverse` | SDK conformance tests, live MCP ping fixtures and panel peer tests | Missing or contradictory evidence goes to the user |
-| Codex model calls | Signed-in SDK probe returned PONG and EndTurn | Keep the configured model and show errors |
+| `current_exe()` answers `--mcp` | Packaged Claude and Codex each created a rectangle via a private bridge | See the [live smoke record](reviews/agent-panel-smoke.md#live-rust-sdk-panel--2026-12-19) |
+| CLI resolution from Finder-like PATH | Both signed-in turns passed via `open` with only system directories on PATH and `SHELL=/bin/zsh` | §7.3 login-shell lookup, then panel error |
+| Normal Quit | App, CLI, bridge and sampled descendants gone at the one-second checks | Both packaged sessions were idle |
+| CLI exit after app SIGKILL | Active Claude gone by 10.034 s, Codex by 3.103 s in separate runs | Both briefly survived the app (§11) |
+| `kyanbasu_panel` provenance in `_meta.acpUniverse` | SDK and panel tests verify fields and once-only policy. Both live dispatches completed without a click | Unknown provenance goes to the user |
+| Codex model calls | Signed-in packaged turn created `sdkCodex` and returned control without a model error | Keep the configured model and show errors |
+| File approval | Codex showed target and diff with Allow once and Reject once. Rejection left no file | Claude built-in Write unavailable |
+| Control and Stop | Editing was disabled during both turns. Stop during Codex approval returned control to the user. A late private commit failed with `stopped_by_user` and `继续` resumed the same session | External MCP required `begin_work` and released on Stop, `end_work` and disconnect |
 | Existing lock pins | Both Cargo lockfile diffs contain additions only | Keep the native `nsh-dev` pin |
 | Agent finishes tool calls before the terminal reply | Late commits rejected after Stop before reacquisition | An old write after the next turn acquires the same identity remains a risk |
 
@@ -286,10 +289,11 @@ its PID after switching agents on a live worker runtime. These tests need no CLI
   The panel can mediate only requests forwarded by the CLI.
 - Codex 0.178.0 read back `features.unified_exec=false`, but the same one-line `pwd` probe returned
   `NO_TOOL` with zero tool calls both with and without that override, so the panel omits it. This does
-  not guarantee shell absence. Treat `apply_patch` and `view_image` as potentially available.
-  Live cancellation inside a Codex tool still needs verification.
-- In a scratch-host SIGKILL probe Claude was still alive at 5.3 s. Descendants in other process groups
-  can also outlive the host. A process running as the same user can access the private socket.
+  not guarantee shell absence. Live `apply_patch` reached approval. Treat `view_image` as potentially
+  available. Stop cancelled a pending file approval. Cancellation during tool execution remains unverified.
+- SIGKILL bypasses shutdown. In packaged active-turn probes both bridges disappeared within 0.31 s,
+  but Claude was still present at 6.042 s and Codex at 1.033 s. Both exited naturally in these runs.
+  There is no guaranteed exit deadline. Stale private sockets can remain. A same-UID process can access a live socket.
 - Shared selection and camera can affect simulated input (§2.4). A CLI write can take control from an idle user (§5.3).
 
 ## §12 Defaults chosen that deserve user sign-off
