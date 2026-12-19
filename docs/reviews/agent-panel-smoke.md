@@ -258,3 +258,34 @@ left `node_repl` and `pencil` enabled. The SDK fix is in acp-universe `975e1f2`.
 After the live run the SDK also tightened rejection of malformed tool lists. The final revision
 passed both `cargo test --workspace` runs (42 SDK tests and the existing ignored Kyanbasu timing
 probe), `cargo test --manifest-path ext/kyanbasu-native/Cargo.toml` (3), `nsh check` and `nsh test` (9).
+
+## Codex direct tools · 2026-12-19
+
+Tested the in-process Rust panel client with acp-universe `7de71667d3d2d924fb0b7096090cf04c55cafa51`,
+Codex CLI 0.178.0 and the signed-in default `gpt-6.3-astra`. The scratch executable used the real
+`Handle`, editor and private `--mcp` bridge. A stdio recorder queried `thread/loaded/list` after each
+turn. These observations cover panel state and CLI traffic. No packaged UI run was performed for this change.
+
+- **Delegation and exec.** The first two prompts requested a child agent and `functions.exec text(123)`.
+  The replies were `NO_AGENT` and `NO_EXEC`. There was one `thread/started`, no child activity and just
+  the original ID on all four loaded-thread checks, each with a null cursor.
+- **Private MCP.** The panel recorded completed `kyanbasu_panel/begin_work` and
+  `kyanbasu_panel/dispatch` with no manual card. The editor contained `strictProbe` after one
+  create command. The earlier natural-language run had three visible failed dispatches before
+  succeeding. The final run supplied the exact rectangle command. Control returned after every turn.
+- **File approval.** The panel exposed the target `strict-proof.txt`, add diff and exactly Allow once
+  and Reject once. Choosing Reject once left the card rejected, the tool failed and the file absent.
+- **Independent inventory.** A local Responses fixture captured the CLI's actual `additional_tools`
+  for the same model with a one-tool private MCP fixture. It contained only `apply_patch`,
+  `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` and the fixture's
+  `kyanbasu_panel.ping`. Live resource probes produced `mcpToolCall` start and completion items,
+  including a failed read. The CLI has no complete built-in inventory RPC at session start.
+- **Failure paths.** The SDK mock checks missing or conflicting configuration, ignored catalog
+  overrides, effective flags, incomplete inventory and foreign requests and notifications.
+  A foreign event triggered an interrupt, no permission callback and rejection of subsequent prompts.
+  The panel peer test covers active and idle violations, error display and return of control.
+
+Both `cargo test --workspace` runs passed (44 SDK tests, 47 counted Kyanbasu tests plus the
+standalone ACP client harness, one ignored timing probe). Kyanbasu also passed
+`cargo test --manifest-path ext/kyanbasu-native/Cargo.toml` (3), `nsh check` and `nsh test` (9).
+The SDK lock added 14 lines. Both Kyanbasu locks added one dependency line. No locked versions changed.

@@ -233,6 +233,21 @@ fn fake(agent: &str) {
                     "cancelled"
                 }
             }
+            "foreign" | "foreign_idle" => {
+                if text == "foreign_idle" {
+                    reply(id, json!({"stopReason":"end_turn"}));
+                    while !file("idle").exists() {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                }
+                update(
+                    json!({"sessionUpdate":"session_info_update","_meta":{"acpUniverse":{
+                        "postureViolation":"Codex tool posture violation: unexpected foreign thread. Session closed."
+                    }}}),
+                );
+                thread::sleep(Duration::from_secs(60));
+                unreachable!()
+            }
             "mode_update" => {
                 update(json!({"sessionUpdate":"current_mode_update","currentModeId":"auto"}));
                 thread::sleep(Duration::from_secs(60));
@@ -496,6 +511,23 @@ fn exercise() {
         assert!(wait(&mut rx, Status::Error).error.unwrap().contains("mode"));
         user();
         gone(current);
+    }
+    for prompt in ["foreign", "foreign_idle"] {
+        assert!(h.send(prompt));
+        if prompt == "foreign_idle" {
+            wait(&mut rx, Status::Idle);
+            fs::write(file("idle"), "").unwrap();
+        }
+        let failure = wait(&mut rx, Status::Error);
+        assert!(failure.error.unwrap().contains("foreign thread"));
+        assert!(
+            failure
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Notice { text } if text.contains("foreign thread")))
+        );
+        user();
+        gone(child());
     }
     for text in ["rpc", "bad", "exit"] {
         assert!(h.send(text));

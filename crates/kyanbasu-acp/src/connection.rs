@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, oneshot},
+    sync::{mpsc, oneshot},
     time::timeout,
 };
 
@@ -61,9 +61,8 @@ impl Connection {
         };
         let cwd = adapter::agent_dir().map_err(|e| e.to_string())?;
         let agent = spec.launch(cwd.clone()).await?;
-        // ACP logs notification handler errors, so explicitly stop the driver on a mode change.
-        let mode_change = Arc::new(Notify::new());
-        let changed = mode_change.clone();
+        // ACP logs notification errors. Explicitly end the driver, even between turns.
+        let (fatal, mut failures) = mpsc::channel(1);
         let updates = shared.clone();
         let permissions = shared.clone();
         let (tx, rx) = oneshot::channel();
@@ -71,7 +70,7 @@ impl Connection {
             .v1()
             .on_receive_notification(
                 async move |n: SessionNotification, _cx| {
-                    updates.edit(|m| m.update(n, &changed));
+                    updates.edit(|m| m.update(n, &fatal));
                     Ok(())
                 },
                 acp::on_receive_notification!(),
@@ -93,7 +92,7 @@ impl Connection {
             });
         let mut driver = Box::pin(async move {
             tokio::select! {
-                _ = mode_change.notified() => "Unexpected agent mode change. Session closed.".into(),
+                Some(reason) = failures.recv() => reason,
                 result = transport => match result {
                     Ok(()) => "Agent disconnected".into(),
                     Err(e) => rpc(e),

@@ -33,7 +33,7 @@ the user's interactive login shell for an absolute executable path.
 | Agent | CLI | Permissions |
 |---|---|---|
 | Claude (default) | `claude -p` with stream JSON | Manual approval over stdio, built-in tools disabled, strict MCP config, user settings |
-| Codex | `codex app-server` | Read-only sandbox and on-request approval by the user, shell tool, unified exec and web search configured off |
+| Codex | `codex app-server` | CLI 0.178.0, read-only sandbox, user review on request, one thread and direct tools |
 
 For each ACP session the app supplies an MCP server named **`kyanbasu_panel`** running its own
 `Kyanbasu --mcp` on the private socket. Use that server for canvas work, even if another Kyanbasu
@@ -44,7 +44,12 @@ the private identity and prevents Codex startup. No global MCP registration is n
 Switching agents tears down the old session and clears its transcript. Both CLIs keep their configured models. A startup or prompt failure
 returns control and displays an error without switching models. Codex sessions start only if the
 CLI confirms on-request approval, the user as reviewer and a read-only sandbox, and the SDK
-verifies that only the private MCP server is enabled.
+verifies the session configuration, direct model catalog, effective thread features and private MCP inventory.
+The SDK uses a temporary catalog for this process. The transcript shows private MCP tools,
+MCP resource requests and file edits. Delegation, code-mode `exec` and `wait`, shell commands,
+web search, image tools, clocks and asynchronous question/message tools are unavailable.
+An event or request for another thread ends the session with an error. The SDK interrupts
+the foreign thread without answering its requests. The next Send opens a new session.
 
 A shell request can produce a refusal without a permission prompt. Codex may still request a
 file edit through `apply_patch`. The panel only sees requests the CLI forwards.

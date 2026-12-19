@@ -2,7 +2,7 @@ use crate::adapter::SERVER;
 use agent_client_protocol::v1::schema::*;
 use serde::Serialize;
 use std::collections::HashMap;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,19 +138,30 @@ impl Model {
         self.session_start = self.panel.items.len();
     }
 
-    pub fn update(&mut self, n: SessionNotification, mode_change: &Notify) {
+    pub fn update(&mut self, n: SessionNotification, fatal: &mpsc::Sender<String>) {
         if self.session.as_ref().is_some_and(|id| id != &n.session_id) {
             return;
         }
-        match n.update {
+        let failure = match &n.update {
             SessionUpdate::CurrentModeUpdate(_) => {
-                // Refuse further permissions even if they arrive in the same dispatch batch.
-                if self.active() {
-                    self.panel.status = Status::Stopping;
-                    self.cancel_permissions();
-                }
-                mode_change.notify_one();
+                Some("Unexpected agent mode change. Session closed.")
             }
+            SessionUpdate::SessionInfoUpdate(info) if self.panel.agent == Agent::Codex => info
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("acpUniverse"))
+                .and_then(|v| v["postureViolation"].as_str()),
+            _ => None,
+        };
+        if let Some(reason) = failure {
+            if self.active() {
+                self.panel.status = Status::Stopping;
+                self.cancel_permissions();
+            }
+            let _ = fatal.try_send(reason.to_owned());
+            return;
+        }
+        match n.update {
             _ if self.session.is_none() => {}
             _ if !self.active() && self.panel.status != Status::Stopping => {}
             SessionUpdate::AgentMessageChunk(chunk) => {

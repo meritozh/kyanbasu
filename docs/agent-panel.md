@@ -159,9 +159,9 @@ find the path; it could equally call begin_work on the main socket, so no ticket
 
 §7.1 Dependencies. Keep `agent-client-protocol` at 5.9.0 with `process` for the stdio test peer.
 The three Rust path dependencies `acp-core`, `acp-claude` and `acp-codex` require a sibling checkout
-at `../acp-universe` containing commit `c4f682eeb0a44e077bc405e3474b3000140d0fa8` or later.
+at `../acp-universe` containing commit `7de71667d3d2d924fb0b7096090cf04c55cafa51` or later.
 Cargo does not pin a path revision. That minimum includes MCP permission provenance, Codex thread
-validation and MCP isolation, file approval paths and diffs, cancellation, process cleanup and diagnostic redaction.
+validation, direct tools and MCP isolation, file approval paths and diffs, cancellation, process cleanup and diagnostic redaction.
 Both the workspace and native extension lockfiles allow additions only for this migration.
 
 §7.2 Runtime. A process-wide `OnceLock` holds the handle. One worker thread runs a current-thread Tokio
@@ -174,13 +174,18 @@ Permission responders wait in `cx.spawn` so dispatch can continue.
 - Claude (default) uses `ClaudeAgent` over `claude -p --input-format stream-json --output-format stream-json`.
   `PermissionMode::Ask` sets `--permission-mode manual --permission-prompts host --permission-prompt-tool stdio`.
   The panel adds `--tools "" --strict-mcp-config --setting-sources user`.
-- Codex uses `CodexAgent` over a dedicated `codex app-server`. The panel sets `features.shell_tool=false`,
-  `features.unified_exec=false` and `web_search="disabled"`. `PermissionMode::Plan` requests `on-request`
-  approval, user review and a `read-only` sandbox.
-- `CodexConfig::strict_mcp_config` disables apps, plugins and skill MCP dependency installation. For each
-  fresh thread the SDK reads the effective configuration for the session cwd, rejects inherited names
-  that collide with session servers, and sets `enabled=false` on each inherited server in `thread/start`.
-  Codex merges an empty `mcp_servers` table with user settings. These overrides leave user settings intact.
+- Codex uses `CodexAgent` over one dedicated `codex app-server` 0.178.0. `PermissionMode::Plan`
+  requests on-request approval, user review and a read-only sandbox.
+- With `CodexConfig::strict_mcp_config`, the SDK runs `codex debug models` and supplies a temporary
+  `model_catalog_json` at process startup. It retains model IDs and instructions, marks descriptions
+  for readback, selects direct tools, disables multi-agent support and removes experimental and
+  deferred search tools. It leaves the user's model and global configuration unchanged.
+- The SDK disables agents, code mode, shell, web search, image viewing and generation, clock tools,
+  user-input and messaging tools, goals, plan updates and optional tool providers. It disables apps,
+  plugins and skill MCP dependency installation. Codex recursively merges server settings, so the
+  SDK rejects inherited name collisions and disables each inherited server by name in `thread/start`.
+- Direct `apply_patch` and MCP calls (including resource listing, template listing and reading) reach
+  the transcript as `fileChange` or `mcpToolCall` items translated to ACP `tool_call` and `tool_call_update`.
 - Search inherited PATH for `claude` or `codex`, then use the last line of `$SHELL -lic 'command -v <name>'`.
   Accept only an absolute executable file. Cache each successful lookup. Failure displays `<name> CLI not found`.
 - The `kyanbasu_panel` server runs `std::env::current_exe()` with `--mcp`, `KYANBASU_AGENT_SOCKET` and
@@ -191,10 +196,18 @@ session share `~/Library/Application Support/dev.kyanbasu.app/agent` as cwd. Ini
 `serve_private`, then send `session/new` with the MCP entry. The builders fix permissions before launch.
 The SDK rejects a Codex `thread/start` reply unless it confirms `approvalPolicy: "on-request"`,
 `approvalsReviewer: "user"` and `sandbox.type: "readOnly"`.
+The SDK checks the CLI version, merged `config/read` and session flags, the selected model's catalog
+marker and disabled agent version in `model/list`, and effective thread flags in `experimentalFeature/list`.
+The CLI forces the unified execution feature on internally even when configured off. The verified
+`shell_tool=false` gate prevents registration of both command execution and stdin tools.
 Before publishing the session it checks `mcpServerStatus/list` for that thread. Only `kyanbasu_panel` may
 be enabled. Disabled entries must have empty tool lists. A missing panel, extra enabled server, incomplete
 inventory or failed check aborts setup. Strict mode excludes daemon proxies and persisted thread loads.
-After a successful Stop, sending another message reuses the live thread (§7.6).
+The dispatcher binds the thread ID on the start reply. A foreign notification or request bypasses
+all forwarding and permission handling. The SDK interrupts that thread, fails the turn and shuts
+down the dedicated process. An ACP session info update carries the violation even between turns.
+The panel cancels outstanding cards, closes the session and shows the error. A later Send starts fresh.
+After a normal Stop, sending another message reuses the live thread (§7.6).
 The panel sends no mode or configuration requests. A `CurrentModeUpdate` closes the connection with a notice.
 A `ConfigOptionUpdate` such as Claude's thought level or ultracode has no effect on permissions.
 
@@ -302,11 +315,12 @@ its PID after switching agents on a live worker runtime. These tests need no CLI
 ## §11 Risks
 - Claude's `--setting-sources user` can load user hooks. The panel can mediate only requests forwarded
   by the CLI. The SDK checks the Codex MCP inventory at startup and relies on the CLI to honor it during turns.
-- Codex 0.178.0 reported no tool calls for the neutral `pwd` probe with strict MCP enabled.
-  This single probe cannot establish shell absence. Live `apply_patch` reached approval. A reviewer probe listed code-mode `exec`, `spawn_agent` and related
-  collaboration tools, `view_image`, `image_gen` and MCP resources; treat all as potentially available. Plain `exec` calls
-  emit no item event, so the panel cannot show them. `exec` or a spawned child calling `apply_patch` reached approval and was
-  declined. The SDK does not track `spawn_agent` child threads, and Stop interrupts only the parent turn. Stop cancelled a pending file approval. Cancellation during tool execution remains unverified.
+- Codex 0.178.0 has no complete built-in inventory RPC. Startup checks the inputs to tool registration
+  against this audited version. Recheck the actual Responses tool declarations and notifications
+  before supporting another version. The catalog overrides feature defaults. Disabling only the
+  code-mode host can leave invisible `exec` and `wait` advertised. See the
+  [direct tools smoke record](reviews/agent-panel-smoke.md#codex-direct-tools--2026-12-19).
+  User hooks can still run. Cancellation during tool execution remains unverified.
 - SIGKILL bypasses shutdown. In packaged active-turn probes both bridges disappeared within 0.31 s,
   but Claude was still present at 6.042 s and Codex at 1.033 s. Both exited naturally in these runs.
   There is no guaranteed exit deadline. Stale private sockets can remain. A same-UID process can access a live socket.

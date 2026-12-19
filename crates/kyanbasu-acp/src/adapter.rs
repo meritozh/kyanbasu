@@ -73,13 +73,8 @@ fn codex_config(bin: PathBuf, cwd: PathBuf) -> CodexConfig {
     let base = HarnessConfig::new()
         .with_binary(bin)
         .with_cwd(cwd)
-        .with_permission_mode(PermissionMode::Plan)
-        .with_arg("-c")
-        .with_arg("features.shell_tool=false")
-        .with_arg("-c")
-        .with_arg("features.unified_exec=false")
-        .with_arg("-c")
-        .with_arg(r#"web_search="disabled""#);
+        .with_permission_mode(PermissionMode::Plan);
+    // Strict mode owns the complete, verified direct-tool configuration.
     CodexConfig {
         base,
         strict_mcp_config: true,
@@ -208,16 +203,6 @@ mod tests {
             acp_codex::protocol::permission_mode_to_codex(cfg.base.permission_mode),
             ("on-request", "read-only")
         );
-        assert_eq!(
-            cfg.base.extra_args,
-            [
-                "-c",
-                "features.shell_tool=false",
-                "-c",
-                "features.unified_exec=false",
-                "-c",
-                r#"web_search="disabled""#
-            ]
-        );
+        assert!(cfg.base.extra_args.is_empty());
     }
 }
