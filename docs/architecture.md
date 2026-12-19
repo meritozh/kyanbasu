@@ -528,3 +528,6 @@ Fixed in M1a
 
 Coverage gaps: the undo property test omits
 move/reparent, duplicate and gesture cancel, and nothing tests live format change or atlas trim.
+
+### M1a rotated rendering
+M1a renders node boxes through their world affine in point space. Frame `clip_content` now uses an analytic rounded clip chain, so children of a rounded frame are clipped at its corners. Scissor rectangles remain conservative culling bounds. Shadow offsets are evaluated in node-local space and rotate with the node. Node exports use the rotated node's axis-aligned bounding box.

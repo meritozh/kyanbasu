@@ -7,6 +7,8 @@ struct Camera {
 }
 struct Instance {
     rect: vec4f,
+    xform: vec4f,
+    xform_tail: vec4f,
     radii: vec4f,
     kind: u32,
     ellipse: u32,
@@ -16,7 +18,10 @@ struct Instance {
     stroke: f32,
     outer: f32,
     sigma: f32,
+    clip: u32,
+    pad: vec3u,
 }
+struct Clip { inv0: vec4f, inv1: vec4f, size: vec2f, size_pad: vec2f, radii: vec4f, parent: u32, pad: vec3u }
 struct Brush {
     axis: vec4f,
     first: u32,
@@ -30,6 +35,7 @@ struct Stop { offset: f32, color: u32 }
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
 @group(0) @binding(2) var<storage, read> brushes: array<Brush>;
 @group(0) @binding(3) var<storage, read> stops: array<Stop>;
+@group(0) @binding(4) var<storage, read> clips: array<Clip>;
 
 @group(1) @binding(0) var atlas: texture_2d<f32>;
 @group(1) @binding(1) var atlasSampler: sampler;
@@ -44,32 +50,36 @@ struct Vertex {
     @location(0) local: vec2f,
     @location(1) @interpolate(flat) halfSize: vec2f,
     @location(2) @interpolate(flat) index: u32,
+    @location(3) world: vec2f,
 }
 
 @vertex fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> Vertex {
     let i = instances[index];
-    var origin = i.rect.xy * camera.zoom + camera.translation;
-    var size = i.rect.zw * camera.zoom;
+    let localSize = i.rect.zw;
+    let half = 0.5 * localSize;
+    let affine = mat2x2f(i.xform.xy, i.xform.zw);
+    let translation = i.xform_tail.xy;
+    var localCenter = i.rect.xy + half;
+    var size = localSize;
     // At native mask size, align texel centres with pixels. Horizontal
     // subpixel positioning is already baked into the sampled outline.
     if i.kind == GLYPH && abs(size.x - i.radii.z) < 0.001 {
-        origin = round(origin);
-    }
-    if i.kind == OUTLINE {
-        size = round(origin + size) - round(origin);
-        origin = round(origin);
+        localCenter = localCenter;
     }
     if i.kind == HANDLE {
         let radius = round(4.0 * camera.scale);
-        origin = round(origin) - radius;
-        size = vec2f(radius * 2.0);
+        localCenter = localCenter;
+        size = vec2f(radius * 2.0) / camera.zoom;
     }
     let corners = array(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));
-    let margin = select(1.0 + (i.outer + 4.0*i.sigma) * camera.zoom, 0.0, i.kind == GLYPH);
-    let local = corners[vertex] * (0.5 * size + margin);
-    let pixel = origin + 0.5 * size + local;
+    let margin = select(1.0 / camera.zoom + i.outer + 4.0*i.sigma, 0.0, i.kind == GLYPH);
+    let local_points = corners[vertex] * (0.5 * size + margin);
+    let lp = localCenter + local_points;
+    let local = local_points * camera.zoom;
+    let world = affine * lp + translation;
+    let pixel = world * camera.zoom + camera.translation;
     let clip = (pixel / camera.size * 2.0 - 1.0) * vec2f(1,-1);
-    return Vertex(vec4f(clip,0,1), local, 0.5*size, index);
+    return Vertex(vec4f(clip,0,1), local, 0.5*size*camera.zoom, index, world);
 }
 
 fn roundedBox(p: vec2f, h: vec2f, radii: vec4f) -> f32 {
@@ -158,6 +168,20 @@ fn paint(index: u32, p: vec2f, size: vec2f) -> vec4f {
     return premul(prev.color);
 }
 
+fn clipCoverage(world: vec2f, first: u32) -> f32 {
+    var coverage = 1.0;
+    var ci = first;
+    for (var depth = 0u; depth < 8u && ci != 0u; depth++) {
+        let c = clips[ci - 1u];
+        let q = vec2f(dot(c.inv0.xyz, vec3f(world, 1.0)), dot(c.inv1.xyz, vec3f(world, 1.0)));
+        let ch = c.size * 0.5;
+        let cd = roundedBox(q - ch, ch, c.radii);
+        coverage *= saturate(0.5 - cd / max(fwidth(cd), 0.0001));
+        ci = c.parent;
+    }
+    return coverage;
+}
+
 @fragment fn fs(v: Vertex) -> @location(0) vec4f {
     let i = instances[v.index];
     let h = v.halfSize;
@@ -166,7 +190,7 @@ fn paint(index: u32, p: vec2f, size: vec2f) -> vec4f {
         // Glyphs reuse radii for the atlas rectangle and first for RGBA.
         let texel = i.radii.xy + (p+h)/(2.0*h) * i.radii.zw;
         let mask = textureSampleLevel(atlas, atlasSampler, texel/vec2f(textureDimensions(atlas)), 0.0).r;
-        return premul(i.first)*(mask*i.opacity);
+        return premul(i.first)*(mask*i.opacity*clipCoverage(v.world, i.clip));
     }
     let r = i.radii*camera.zoom;
     var d = roundedBox(p,h,r);
@@ -201,5 +225,5 @@ fn paint(index: u32, p: vec2f, size: vec2f) -> vec4f {
         // where the two AA ramps meet for an outside stroke.
         color = stroke*(outer-inner) + fill*(coverage-stroke.a*(coverage-inner));
     }
-    return color*i.opacity;
+    return color*i.opacity*clipCoverage(v.world, i.clip);
 }

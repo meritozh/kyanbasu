@@ -457,3 +457,6 @@ layout failures, `io` for PNG write failures and `internal` for a failed worker 
 ```json
 {"error":{"kind":"export","message":"invalid region or scale"}}
 ```
+
+### M1a rotation and export notes
+Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. `export_png` for a rotated node uses the axis-aligned bounds of its four transformed corners.

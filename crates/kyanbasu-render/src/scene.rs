@@ -1,7 +1,7 @@
 use crate::atlas::Atlas;
 use crate::stream::{self, Batch, Brush, Instance, Stop, Stream};
 use bytemuck::Pod;
-use kyanbasu_core::{Camera, DisplayItem, FontRegistry, Rect, RenderSnapshot, ZoomActivity};
+use kyanbasu_core::{Camera, Clip, DisplayItem, FontRegistry, Rect, RenderSnapshot, ZoomActivity};
 use nsh_gpu::wgpu::*;
 use std::sync::{Arc, Weak};
 
@@ -56,6 +56,29 @@ fn storage<T: Pod>(device: &Device, count: usize) -> Buffer {
         (size_of::<T>() * count.max(1)).next_power_of_two() as u64,
         BufferUsages::STORAGE,
     )
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, bytemuck::Zeroable)]
+struct ClipGpu {
+    inv0: [f32; 4],
+    inv1: [f32; 4],
+    size: [f32; 2],
+    size_pad: [f32; 2],
+    radii: [f32; 4],
+    parent: u32,
+    pad: [u32; 3],
+}
+fn clip_gpu(c: &Clip) -> ClipGpu {
+    ClipGpu {
+        inv0: [c.inv.a as f32, c.inv.c as f32, c.inv.e as f32, 0.],
+        inv1: [c.inv.b as f32, c.inv.d as f32, c.inv.f as f32, 0.],
+        size: [c.size.0 as f32, c.size.1 as f32],
+        size_pad: [0.; 2],
+        radii: c.radii,
+        parent: c.parent.unwrap_or(0),
+        pad: [0; 3],
+    }
 }
 
 fn upload<T: Pod>(device: &Device, queue: &Queue, buf: &mut Buffer, data: &[T]) -> bool {
@@ -131,6 +154,7 @@ pub struct SceneRenderer {
     instances: Buffer,
     brushes: Buffer,
     stops: Buffer,
+    clips: Buffer,
     bindings: Option<BindGroup>,
     batches: Vec<Batch>,
     rev: Option<u64>,
@@ -156,6 +180,7 @@ impl SceneRenderer {
             instances: storage::<Instance>(device, 1),
             brushes: storage::<Brush>(device, 1),
             stops: storage::<Stop>(device, 1),
+            clips: storage::<ClipGpu>(device, 1),
             bindings: None,
             batches: vec![],
             rev: None,
@@ -231,7 +256,9 @@ impl SceneRenderer {
             upload(device, queue, &mut self.instances, &stream.instances);
             let brushes_grew = upload(device, queue, &mut self.brushes, &stream.brushes);
             let stops_grew = upload(device, queue, &mut self.stops, &stream.stops);
-            if brushes_grew || stops_grew {
+            let clip_data: Vec<_> = snapshot.clips.iter().map(clip_gpu).collect();
+            let clips_grew = upload(device, queue, &mut self.clips, &clip_data);
+            if brushes_grew || stops_grew || clips_grew {
                 self.bindings = None;
             }
             self.rev = Some(snapshot.rev);
@@ -250,8 +277,14 @@ impl SceneRenderer {
         }
         self.atlas.bind(device, &self.pipeline, format_changed);
         let bindings = self.bindings.get_or_insert_with(|| {
-            let buffers = [&self.camera, &self.instances, &self.brushes, &self.stops];
-            let entries = std::array::from_fn::<_, 4, _>(|binding| BindGroupEntry {
+            let buffers = [
+                &self.camera,
+                &self.instances,
+                &self.brushes,
+                &self.stops,
+                &self.clips,
+            ];
+            let entries = std::array::from_fn::<_, 5, _>(|binding| BindGroupEntry {
                 binding: binding as u32,
                 resource: buffers[binding].as_entire_binding(),
             });

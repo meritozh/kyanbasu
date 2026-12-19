@@ -15,7 +15,8 @@ pub struct DisplayItem {
     pub transform: Affine,
     pub size: (f64, f64),
     pub aabb: Rect,
-    pub clip: Option<Rect>,
+    pub clip: Option<u32>,
+    pub clip_aabb: Option<Rect>,
     pub opacity: f32,
     pub locked: bool,
     pub text: Option<Arc<TextLayout>>,
@@ -34,10 +35,22 @@ pub enum Handle {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Overlay {
-    pub hover: Option<Rect>,
-    pub selection_bounds: Option<Rect>,
+    pub hover: Option<OrientedBox>,
+    pub selection: Option<OrientedBox>,
     pub handles: Vec<(Handle, Point)>,
     pub creation_preview: Option<Rect>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrientedBox {
+    pub transform: Affine,
+    pub size: (f64, f64),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clip {
+    pub inv: Affine,
+    pub size: (f64, f64),
+    pub radii: [f32; 4],
+    pub parent: Option<u32>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct History {
@@ -143,6 +156,7 @@ pub struct RenderSnapshot {
     pub meta: DocMeta,
     pub history: History,
     pub display_list: Arc<Vec<DisplayItem>>,
+    pub clips: Arc<Vec<Clip>>,
     pub overlay: Overlay,
     geometry: Arc<HashMap<NodeId, Geometry>>,
 }
@@ -155,17 +169,20 @@ struct Geometry {
     text: Option<Arc<TextMetrics>>,
     visible: bool,
     locked: bool,
-    clip: Option<Rect>,
+    clip: Option<u32>,
+    clip_aabb: Option<Rect>,
 }
 #[derive(Default)]
 pub(crate) struct Scene {
     list: Arc<Vec<DisplayItem>>,
     geometry: Arc<HashMap<NodeId, Geometry>>,
+    clips: Arc<Vec<Clip>>,
 }
 #[derive(Clone, Copy)]
 struct Ancestors {
     transform: Affine,
-    clip: Option<Rect>,
+    clip: Option<u32>,
+    clip_aabb: Option<Rect>,
     opacity: f32,
     visible: bool,
     locked: bool,
@@ -174,9 +191,11 @@ impl Scene {
     pub fn build(doc: &Document, text: &mut Option<TextService>, fonts: &FontRegistry) -> Self {
         let mut list = Vec::with_capacity(doc.nodes.len());
         let mut geometry = HashMap::with_capacity(doc.nodes.len());
+        let mut clips = Vec::new();
         let root = Ancestors {
             transform: Affine::IDENTITY,
             clip: None,
+            clip_aabb: None,
             opacity: 1.,
             visible: true,
             locked: false,
@@ -210,14 +229,40 @@ impl Scene {
             let corners = [
                 transform.apply(Point { x: 0., y: 0. }),
                 transform.apply(Point { x: width, y: 0. }),
-                transform.apply(Point { x: width, y: height }),
+                transform.apply(Point {
+                    x: width,
+                    y: height,
+                }),
                 transform.apply(Point { x: 0., y: height }),
             ];
-            let (min_x, max_x) = corners.iter().map(|p| p.x).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
-            let (min_y, max_y) = corners.iter().map(|p| p.y).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)));
-            let aabb = Rect { x: min_x, y: min_y, width: max_x - min_x, height: max_y - min_y };
-            let centre = transform.apply(Point { x: width / 2., y: height / 2. });
-            let rect = Rect { x: centre.x - width / 2., y: centre.y - height / 2., width, height };
+            let (min_x, max_x) = corners
+                .iter()
+                .map(|p| p.x)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                    (lo.min(x), hi.max(x))
+                });
+            let (min_y, max_y) = corners
+                .iter()
+                .map(|p| p.y)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| {
+                    (lo.min(y), hi.max(y))
+                });
+            let aabb = Rect {
+                x: min_x,
+                y: min_y,
+                width: max_x - min_x,
+                height: max_y - min_y,
+            };
+            let centre = transform.apply(Point {
+                x: width / 2.,
+                y: height / 2.,
+            });
+            let rect = Rect {
+                x: centre.x - width / 2.,
+                y: centre.y - height / 2.,
+                width,
+                height,
+            };
             geometry.insert(
                 id.clone(),
                 Geometry {
@@ -229,6 +274,7 @@ impl Scene {
                     visible,
                     locked,
                     clip: a.clip,
+                    clip_aabb: a.clip_aabb,
                 },
             );
             if visible {
@@ -239,6 +285,7 @@ impl Scene {
                     size: (width, height),
                     aabb,
                     clip: a.clip,
+                    clip_aabb: a.clip_aabb,
                     opacity,
                     locked,
                     text: layout,
@@ -249,10 +296,22 @@ impl Scene {
                 clip_content,
             } = &n.kind
             {
-                let clip = if *clip_content {
-                    Some(a.clip.map_or(aabb, |c| c.intersection(aabb)))
+                let (clip, clip_aabb) = if *clip_content {
+                    let inv = transform.inverse().unwrap_or(Affine::IDENTITY);
+                    let parent = a.clip;
+                    let index = clips.len() as u32 + 1;
+                    clips.push(Clip {
+                        inv,
+                        size: (width, height),
+                        radii: n.corner_radius,
+                        parent,
+                    });
+                    (
+                        Some(index),
+                        Some(a.clip_aabb.map_or(aabb, |c| c.intersection(aabb))),
+                    )
                 } else {
-                    a.clip
+                    (a.clip, a.clip_aabb)
                 };
                 let next = Ancestors {
                     transform,
@@ -260,6 +319,7 @@ impl Scene {
                     locked,
                     visible,
                     clip,
+                    clip_aabb,
                 };
                 stack.extend(children.iter().rev().map(|child| (child, next)));
             }
@@ -267,6 +327,7 @@ impl Scene {
         Self {
             list: Arc::new(list),
             geometry: Arc::new(geometry),
+            clips: Arc::new(clips),
         }
     }
     pub fn bounds(&self, ids: Option<&[NodeId]>) -> Option<Rect> {
@@ -279,7 +340,7 @@ impl Scene {
                 .list
                 .iter()
                 .filter_map(|i| {
-                    let r = i.clip.map_or(i.aabb, |c| c.intersection(i.aabb));
+                    let r = i.clip_aabb.map_or(i.aabb, |c| c.intersection(i.aabb));
                     (r.width > 0. && r.height > 0.).then_some(r)
                 })
                 .reduce(Rect::union),
@@ -288,18 +349,83 @@ impl Scene {
     fn overlay(&self, state: &EditorState) -> Overlay {
         let visible = |id: &NodeId| {
             let g = self.geometry.get(id)?;
-            let r = g.clip.map_or(g.rect, |c| c.intersection(g.rect));
+            let r = g.clip_aabb.map_or(g.rect, |c| c.intersection(g.rect));
             (g.visible && r.width > 0. && r.height > 0.).then_some(g)
         };
-        let hover = state.hover.as_ref().and_then(visible).map(|g| g.rect);
-        let selection_bounds = state
-            .selection
-            .iter()
-            .filter_map(visible)
-            .map(|g| g.rect)
-            .reduce(Rect::union);
+        let hover = state.hover.as_ref().and_then(visible).and_then(|g| {
+            clip_contains(
+                &self.clips,
+                g.clip,
+                g.transform.apply(Point {
+                    x: g.size.0 / 2.,
+                    y: g.size.1 / 2.,
+                }),
+            )
+            .then_some(OrientedBox {
+                transform: g.transform,
+                size: g.size,
+            })
+        });
+        let selected: Vec<_> = state.selection.iter().filter_map(visible).collect();
+        let selection = if selected.is_empty() {
+            None
+        } else {
+            let rotation = selected[0].transform.rotation_deg();
+            let oriented = selected
+                .iter()
+                .all(|g| (g.transform.rotation_deg() - rotation).abs() <= 0.01);
+            if oriented {
+                let inv = Affine::rotate_deg(-rotation);
+                let bounds = selected
+                    .iter()
+                    .flat_map(|g| {
+                        [
+                            Point { x: 0., y: 0. },
+                            Point { x: g.size.0, y: 0. },
+                            Point {
+                                x: g.size.0,
+                                y: g.size.1,
+                            },
+                            Point { x: 0., y: g.size.1 },
+                        ]
+                        .into_iter()
+                        .map(move |p| inv.apply(g.transform.apply(p)))
+                    })
+                    .fold(None, |acc: Option<Rect>, p| {
+                        Some(acc.map_or(
+                            Rect {
+                                x: p.x,
+                                y: p.y,
+                                width: 0.,
+                                height: 0.,
+                            },
+                            |r| {
+                                r.union(Rect {
+                                    x: p.x,
+                                    y: p.y,
+                                    width: 0.,
+                                    height: 0.,
+                                })
+                            },
+                        ))
+                    });
+                bounds.map(|r| OrientedBox {
+                    transform: Affine::rotate_deg(rotation).mul(Affine::translate(r.x, r.y)),
+                    size: (r.width, r.height),
+                })
+            } else {
+                selected
+                    .iter()
+                    .map(|g| g.aabb)
+                    .reduce(Rect::union)
+                    .map(|r| OrientedBox {
+                        transform: Affine::translate(r.x, r.y),
+                        size: (r.width, r.height),
+                    })
+            }
+        };
         let mut handles = vec![];
-        if let Some(r) = selection_bounds
+        if let Some(r) = selection.as_ref()
             && state
                 .selection
                 .iter()
@@ -317,12 +443,22 @@ impl Scene {
                 (Left, 0., 0.5),
             ] {
                 let p = Point {
-                    x: r.x + r.width * x,
-                    y: r.y + r.height * y,
+                    x: r.transform
+                        .apply(Point {
+                            x: r.size.0 * x,
+                            y: r.size.1 * y,
+                        })
+                        .x,
+                    y: r.transform
+                        .apply(Point {
+                            x: r.size.0 * x,
+                            y: r.size.1 * y,
+                        })
+                        .y,
                 };
                 if state.selection.len() > 1
                     || self.geometry[&state.selection[0]]
-                        .clip
+                        .clip_aabb
                         .is_none_or(|c| c.contains(p))
                 {
                     handles.push((h, p));
@@ -331,7 +467,7 @@ impl Scene {
         }
         Overlay {
             hover,
-            selection_bounds,
+            selection,
             handles,
             creation_preview: None,
         }
@@ -360,6 +496,7 @@ impl Scene {
             meta,
             history,
             display_list: self.list.clone(),
+            clips: self.clips.clone(),
             geometry: self.geometry.clone(),
         }
     }
@@ -369,6 +506,7 @@ impl RenderSnapshot {
         Scene {
             list: self.display_list.clone(),
             geometry: self.geometry.clone(),
+            clips: self.clips.clone(),
         }
     }
     pub fn node(&self, id: &str) -> Option<NodeInfo> {
@@ -381,7 +519,10 @@ impl RenderSnapshot {
             corners: [
                 g.transform.apply(Point { x: 0., y: 0. }),
                 g.transform.apply(Point { x: g.size.0, y: 0. }),
-                g.transform.apply(Point { x: g.size.0, y: g.size.1 }),
+                g.transform.apply(Point {
+                    x: g.size.0,
+                    y: g.size.1,
+                }),
                 g.transform.apply(Point { x: 0., y: g.size.1 }),
             ],
             text_metrics: g.text.clone(),
@@ -463,12 +604,18 @@ impl RenderSnapshot {
             Space::World => point,
             Space::View => self.camera.view_to_world(point),
         };
-        hit(&self.display_list, &self.overlay, &self.state, p)
+        hit(
+            &self.display_list,
+            &self.clips,
+            &self.overlay,
+            &self.state,
+            p,
+        )
     }
 }
 impl Scene {
     pub(crate) fn hit(&self, state: &EditorState, p: Point) -> Option<Hit> {
-        hit(&self.list, &self.overlay(state), state, p)
+        hit(&self.list, &self.clips, &self.overlay(state), state, p)
     }
     pub(crate) fn locked(&self, id: &str) -> bool {
         self.geometry[id].locked
@@ -486,13 +633,19 @@ impl Scene {
             .find(|item| {
                 matches!(item.node.kind, NodeKind::Frame { .. })
                     && !item.locked
-                    && item.clip.is_none_or(|c| c.contains(p))
+                    && clip_contains(&self.clips, item.clip, p)
                     && item.contains(p)
             })
             .map(|item| item.node.id.clone())
     }
 }
-fn hit(list: &[DisplayItem], overlay: &Overlay, state: &EditorState, p: Point) -> Option<Hit> {
+fn hit(
+    list: &[DisplayItem],
+    clips: &[Clip],
+    overlay: &Overlay,
+    state: &EditorState,
+    p: Point,
+) -> Option<Hit> {
     if let Some(id) = state.selection.first() {
         let distance = |q: Point| (p.x - q.x).hypot(p.y - q.y);
         if let Some((h, _)) = overlay
@@ -509,15 +662,46 @@ fn hit(list: &[DisplayItem], overlay: &Overlay, state: &EditorState, p: Point) -
     }
     list.iter()
         .rev()
-        .find(|item| !item.locked && item.clip.is_none_or(|c| c.contains(p)) && item.contains(p))
+        .find(|item| !item.locked && clip_contains(clips, item.clip, p) && item.contains(p))
         .map(|item| Hit {
             id: item.node.id.clone(),
             handle: None,
         })
 }
+
+fn clip_contains(clips: &[Clip], mut index: Option<u32>, p: Point) -> bool {
+    let mut depth = 0;
+    while let Some(i) = index {
+        let Some(clip) = i.checked_sub(1).and_then(|n| clips.get(n as usize)) else {
+            return false;
+        };
+        let q = clip.inv.apply(p);
+        let h = (clip.size.0 / 2., clip.size.1 / 2.);
+        let dx = q.x.min(clip.size.0 - q.x);
+        let dy = q.y.min(clip.size.1 - q.y);
+        let corner = match (q.x < h.0, q.y < h.1) {
+            (true, true) => 0,
+            (false, true) => 1,
+            (false, false) => 2,
+            (true, false) => 3,
+        };
+        let r = f64::from(clip.radii[corner]).min(h.0.min(h.1));
+        if dx < 0. || dy < 0. || (dx < r && dy < r && (r - dx).hypot(r - dy) > r) {
+            return false;
+        }
+        depth += 1;
+        if depth >= 64 {
+            return false;
+        }
+        index = clip.parent;
+    }
+    true
+}
 impl DisplayItem {
     fn contains(&self, p: Point) -> bool {
-        let Some(local) = self.transform.inverse().map(|t| t.apply(p)) else { return false };
+        let Some(local) = self.transform.inverse().map(|t| t.apply(p)) else {
+            return false;
+        };
         let (width, height) = self.size;
         let x = local.x;
         let y = local.y;

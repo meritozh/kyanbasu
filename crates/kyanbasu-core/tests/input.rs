@@ -72,7 +72,10 @@ fn draw_move_threshold_cancel_and_history() {
     };
     assert_eq!(s.node(&id).unwrap().bounds, r);
     send(&s, Hover { x: 50., y: 50. });
-    assert_eq!(s.snapshot().overlay.hover, Some(r));
+    assert_eq!(
+        s.snapshot().overlay.hover.map(|b| b.size),
+        Some((r.width, r.height))
+    );
     assert_eq!(s.editor_state().cursor, CursorKind::Move);
     down(&s, 50., 50., false);
     drag(&s, 51., 51.);

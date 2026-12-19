@@ -15,6 +15,8 @@ const GLYPH: u32 = 4;
 #[derive(Default, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(super) struct Instance {
     rect: [f32; 4],
+    xform: [f32; 6],
+    _xform_pad: [f32; 2],
     radii: [f32; 4],
     kind: u32,
     ellipse: u32,
@@ -24,6 +26,8 @@ pub(super) struct Instance {
     stroke: f32,
     outer: f32,
     sigma: f32,
+    clip: u32,
+    _pad: [u32; 3],
 }
 
 #[repr(C)]
@@ -82,7 +86,7 @@ impl Brush {
 
 impl Stream {
     fn paint(&mut self, paint: &Paint) {
-        self.brushes.push(match paint {
+        let brush = match paint {
             Paint::Solid { color } => Brush::solid(color),
             Paint::LinearGradient { from, to, stops } => {
                 let first = self.stops.len() as u32;
@@ -98,7 +102,8 @@ impl Stream {
                     pad: 0,
                 }
             }
-        });
+        };
+        self.brushes.push(brush);
     }
 
     fn push(&mut self, instance: Instance, clip: Option<Rect>) {
@@ -134,19 +139,25 @@ impl Stream {
                         stream.push(
                             Instance {
                                 kind: GLYPH,
-                                rect: quad.rect,
+                                rect: [
+                                    quad.rect[0] - origin[0],
+                                    quad.rect[1] - origin[1],
+                                    quad.rect[2],
+                                    quad.rect[3],
+                                ],
+                                xform: item.transform.coefficients().map(|v| v as f32),
                                 radii: quad.texels,
                                 first: u32::from_le_bytes(run.color),
                                 opacity: run.opacity,
                                 ..Default::default()
                             },
-                            item.clip,
+                            item.clip_aabb,
                         );
                     });
                 }
                 continue;
             }
-            let bounds = rect(item.rect);
+            let bounds = [0., 0., item.size.0 as f32, item.size.1 as f32];
             let limit = bounds[2].min(bounds[3]) * 0.5;
             let mut shape = Instance {
                 kind: SHAPE,
@@ -164,8 +175,8 @@ impl Stream {
                 let mut shadow = shape;
                 shadow.kind = SHADOW;
                 shadow.rect = [
-                    bounds[0] + s.x - s.spread,
-                    bounds[1] + s.y - s.spread,
+                    s.x - s.spread,
+                    s.y - s.spread,
                     bounds[2] + 2. * s.spread,
                     bounds[3] + 2. * s.spread,
                 ];
@@ -175,10 +186,14 @@ impl Stream {
                 shadow.sigma = s.blur * 0.5;
                 shadow.first = stream.brushes.len() as u32;
                 stream.brushes.push(Brush::solid(&s.color));
-                stream.push(shadow, item.clip);
+                shadow.xform = item.transform.coefficients().map(|v| v as f32);
+                shadow.clip = item.clip.unwrap_or(0);
+                stream.push(shadow, item.clip_aabb);
             }
             shape.first = stream.brushes.len() as u32;
             shape.count = node.fills.len() as u32;
+            shape.xform = item.transform.coefficients().map(|v| v as f32);
+            shape.clip = item.clip.unwrap_or(0);
             for fill in &node.fills {
                 stream.paint(fill);
             }
@@ -192,7 +207,7 @@ impl Stream {
                 stream.paint(&s.paint);
             }
             if shape.count > 0 || shape.stroke > 0. {
-                stream.push(shape, item.clip);
+                stream.push(shape, item.clip_aabb);
             }
         }
         stream
@@ -206,9 +221,21 @@ mod tests {
     #[test]
     fn shape_batches_ignore_glyph_page_changes() {
         let mut stream = Stream::default();
-        stream.push(Instance { kind: SHAPE, ..Default::default() }, None);
+        stream.push(
+            Instance {
+                kind: SHAPE,
+                ..Default::default()
+            },
+            None,
+        );
         stream.page = 7;
-        stream.push(Instance { kind: SHAPE, ..Default::default() }, None);
+        stream.push(
+            Instance {
+                kind: SHAPE,
+                ..Default::default()
+            },
+            None,
+        );
         assert_eq!(stream.batches.len(), 1);
         assert_eq!(stream.batches[0].page, 0);
         assert_eq!(stream.batches[0].range, 0..2);
@@ -217,13 +244,19 @@ mod tests {
 
 pub(super) fn overlays(o: &Overlay) -> Vec<Instance> {
     let mut result = Vec::new();
-    for r in [o.hover, o.selection_bounds, o.creation_preview]
-        .into_iter()
-        .flatten()
-    {
+    for b in [o.hover, o.selection].into_iter().flatten() {
+        result.push(Instance {
+            kind: OUTLINE,
+            rect: [0., 0., b.size.0 as f32, b.size.1 as f32],
+            xform: b.transform.coefficients().map(|v| v as f32),
+            ..Default::default()
+        });
+    }
+    if let Some(r) = o.creation_preview {
         result.push(Instance {
             kind: OUTLINE,
             rect: rect(r),
+            xform: [1., 0., 0., 1., 0., 0.],
             ..Default::default()
         });
     }
