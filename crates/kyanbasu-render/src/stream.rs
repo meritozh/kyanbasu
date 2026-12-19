@@ -102,16 +102,19 @@ impl Stream {
     }
 
     fn push(&mut self, instance: Instance, clip: Option<Rect>) {
+        // Shapes never sample the glyph atlas. Keep them on page zero so a
+        // preceding glyph cannot split or rebind an otherwise shape-only run.
+        let page = (instance.kind == GLYPH).then_some(self.page).unwrap_or(0);
         let start = self.instances.len() as u32;
         self.instances.push(instance);
         if let Some(batch) = self.batches.last_mut()
             && batch.clip == clip
-            && batch.page == self.page
+            && batch.page == page
         {
             batch.range.end += 1;
         } else {
             self.batches.push(Batch {
-                page: self.page,
+                page,
                 clip,
                 range: start..start + 1,
             });
@@ -193,6 +196,22 @@ impl Stream {
             }
         }
         stream
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shape_batches_ignore_glyph_page_changes() {
+        let mut stream = Stream::default();
+        stream.push(Instance { kind: SHAPE, ..Default::default() }, None);
+        stream.page = 7;
+        stream.push(Instance { kind: SHAPE, ..Default::default() }, None);
+        assert_eq!(stream.batches.len(), 1);
+        assert_eq!(stream.batches[0].page, 0);
+        assert_eq!(stream.batches[0].range, 0..2);
     }
 }
 

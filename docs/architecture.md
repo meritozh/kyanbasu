@@ -473,8 +473,10 @@ swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.0` in `ext/kyanbasu-native
 `nsh-testing 0.10.0` does not match 0.10.1's `TestStep`). Font: `assets/fonts/Inter-Regular.ttf` (OFL; licence file alongside).
 
 **Behaviour to know.**
-- The demo frame "Dusk" is dispatched as `Origin::Ui` at startup, so a launch starts dirty and the demo is undoable.
+- The demo frame "Dusk" is built through `Session::with_initial_commands` at startup, so a launch is clean and the
+  initial demo is not undoable.
 - `expected_rev` is checked for every batch, including editor-only ones.
+- Shape stream batches stay on atlas page zero and do not inherit a preceding glyph page.
 - `create_node` without `parent` makes a root node of any kind. The rectangle tool on the canvas only creates a node
   inside a frame under the pointer; a drag on empty canvas creates nothing. Whether that is intended is not recorded.
 
@@ -507,6 +509,14 @@ swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.0` in `ext/kyanbasu-native
 
 Fixed in M1a
 
+- **N5** The demo is dispatched through the normal `Session` path, then the initial document is marked saved and the
+  undo and redo stacks are cleared. A launch is clean and Cmd+Z does not delete the demo.
+- **N6** The `dispatch_labeled` documentation now states that `expected_rev` is checked for every batch, including
+  editor-only changes.
+- **N9** Shape batches use page zero independently of glyph atlas pages, so glyph page changes cannot split or rebind
+  shape-only runs.
+- **Coverage gap** The undo property tests now cover move/reparent, duplicate and gesture cancel. Live format-change
+  and atlas-trim coverage remain open.
 - **N3** Agent selection changes cannot interrupt a user opacity scrub. The control gate rejects an
   agent dispatch without control, and the opacity gesture remains owned by the user.
 - **N4** Pinch and Cmd/Ctrl-wheel zoom publish transient zoom activity. The renderer reuses the

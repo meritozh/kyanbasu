@@ -5,7 +5,7 @@ mod canvas;
 pub use bridge::Kyanbasu;
 use canvas::Canvas;
 use kyanbasu_core::{
-    Command, DropShadow, GradientStop, NodeInit, NodeKind, Origin, Paint, Session,
+    Command, DropShadow, GradientStop, NodeInit, NodeKind, Paint, Session,
 };
 use nsh_core::prelude::*;
 use std::sync::{Arc, OnceLock};
@@ -37,11 +37,7 @@ static SESSION: OnceLock<Arc<Session>> = OnceLock::new();
 
 fn session() -> &'static Arc<Session> {
     SESSION.get_or_init(|| {
-        let session = Arc::new(Session::new());
-        session
-            .dispatch(Origin::Ui, demo(), None)
-            .expect("valid demo frame");
-        session
+        Arc::new(Session::with_initial_commands(demo()).expect("valid demo frame"))
     })
 }
 
@@ -114,4 +110,6 @@ fn demo_is_shared_across_mounts() {
     assert!(Arc::ptr_eq(session(), session()));
     assert_eq!(session().snapshot().display_list.len(), 4);
     assert_eq!(session().doc_meta().name, "Untitled");
+    assert!(!session().doc_meta().dirty);
+    assert!(!session().history().can_undo);
 }

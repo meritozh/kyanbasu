@@ -203,6 +203,64 @@ proptest! {
             prop_assert_eq!(&now.document.name, &expected.document.name);
         }
     }
+
+    #[test]
+    fn undo_redo_structural(steps in prop::collection::vec((0u8..3, -5000i32..5000), 1..32)) {
+        let s = Session::new();
+        batch(
+            &s,
+            json!([
+                {"type":"create_node","id":"left","node":{"kind":"frame"}},
+                {"type":"create_node","id":"right","node":{"kind":"frame"}},
+                {"type":"create_node","id":"moving","parent":"left","node":{"kind":"rectangle","x":12}}
+            ]),
+        );
+        let mut versions = vec![s.snapshot()];
+        for (op, x) in steps {
+            let before = s.snapshot();
+            match op {
+                0 => {
+                    let parent = if s.node("moving").unwrap().node.parent.as_deref() == Some("left") {
+                        Some("right")
+                    } else {
+                        Some("left")
+                    };
+                    apply(&s, Command::MoveNodes {
+                        ids: vec!["moving".into()],
+                        parent: parent.map(str::to_owned),
+                        index: None,
+                        preserve_world: true,
+                    });
+                }
+                1 => {
+                    apply(&s, Command::DuplicateNodes { ids: vec!["moving".into()] });
+                }
+                _ => {
+                    s.dispatch(
+                        Origin::Ui,
+                        vec![begin(), edit("moving", x as f64 / 7.), Command::CancelGesture],
+                        None,
+                    ).unwrap();
+                }
+            }
+            let after = s.snapshot();
+            if !Arc::ptr_eq(&before.document, &after.document) {
+                versions.push(after);
+            }
+        }
+        for expected in versions.iter().rev().skip(1) {
+            apply(&s, Command::Undo);
+            let now = s.snapshot();
+            prop_assert_eq!(&now.document.nodes, &expected.document.nodes);
+            prop_assert_eq!(&now.document.roots, &expected.document.roots);
+        }
+        for expected in versions.iter().skip(1) {
+            apply(&s, Command::Redo);
+            let now = s.snapshot();
+            prop_assert_eq!(&now.document.nodes, &expected.document.nodes);
+            prop_assert_eq!(&now.document.roots, &expected.document.roots);
+        }
+    }
 }
 
 #[test]
@@ -377,6 +435,261 @@ fn file_roundtrip_and_staging() {
     assert_eq!(s.doc_meta().generation, 1);
     apply(&s, Command::Save { path: None });
     assert_eq!(bytes, fs::read(path).unwrap());
+}
+
+#[test]
+fn m0_v1_fixture_opens_node_by_node() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/m0-v1.kyan");
+    let s = Session::new();
+    s.dispatch(
+        Origin::Ui,
+        vec![Command::Open { path: path.clone() }],
+        None,
+    )
+    .unwrap();
+    let snapshot = s.snapshot();
+    assert_eq!(snapshot.document.version, 1);
+    assert_eq!(
+        snapshot.document.roots,
+        [
+            "clip-frame",
+            "gradient-box",
+            "stroked-ellipse",
+            "latin-text",
+            "cjk-text",
+            "locked-node",
+            "hidden-node",
+            "nested-frame",
+        ]
+    );
+
+    let assert_node = |id: &str, parent: Option<&str>, expected: NodeInit| {
+        let node = &snapshot.document.nodes[id];
+        assert_eq!(node.id, id);
+        assert_eq!(node.parent.as_deref(), parent);
+        assert_eq!(node.rev, 1);
+        assert_eq!(node.props, expected);
+    };
+    assert_node(
+        "clip-frame",
+        None,
+        NodeInit {
+            kind: NodeKind::Frame {
+                children: vec!["overflow-child".into()],
+                clip_content: true,
+            },
+            name: "Clip frame".into(),
+            x: 12.,
+            y: 18.,
+            width: 240.,
+            height: 160.,
+            corner_radius: [18., 12., 8., 4.],
+            fills: vec![Paint::Solid {
+                color: "#18243fff".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    assert_node(
+        "overflow-child",
+        Some("clip-frame"),
+        NodeInit {
+            kind: NodeKind::Rectangle,
+            name: "Overflow child".into(),
+            x: 210.,
+            y: 130.,
+            width: 80.,
+            height: 70.,
+            fills: vec![Paint::Solid {
+                color: "#ff6b6bff".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    assert_node(
+        "gradient-box",
+        None,
+        NodeInit {
+            kind: NodeKind::Rectangle,
+            name: "Gradient box".into(),
+            x: 280.,
+            y: 24.,
+            width: 180.,
+            height: 110.,
+            corner_radius: [14.; 4],
+            fills: vec![Paint::LinearGradient {
+                from: [0., 0.],
+                to: [1., 1.],
+                stops: vec![
+                    GradientStop {
+                        offset: 0.,
+                        color: "#2f80edff".into(),
+                    },
+                    GradientStop {
+                        offset: 1.,
+                        color: "#9b51e0ff".into(),
+                    },
+                ],
+            }],
+            shadow: Some(DropShadow {
+                color: "#10182866".into(),
+                x: 0.,
+                y: 8.,
+                blur: 18.,
+                spread: 2.,
+                visible: true,
+            }),
+            ..Default::default()
+        },
+    );
+    assert_node(
+        "stroked-ellipse",
+        None,
+        NodeInit {
+            kind: NodeKind::Ellipse,
+            name: "Stroked ellipse".into(),
+            x: 488.,
+            y: 30.,
+            width: 96.,
+            height: 74.,
+            fills: vec![Paint::Solid {
+                color: "#ffffff00".into(),
+            }],
+            stroke: Some(Stroke {
+                paint: Paint::Solid {
+                    color: "#f2c94cff".into(),
+                },
+                width: 3.5,
+                align: StrokeAlign::Center,
+            }),
+            ..Default::default()
+        },
+    );
+    assert_node(
+        "latin-text",
+        None,
+        NodeInit {
+            kind: NodeKind::Text {
+                content: "Hello Kyanbasu".into(),
+                font_family: "Inter".into(),
+                font_size: 20.,
+                font_weight: 500,
+                line_height: None,
+                letter_spacing: 0.,
+                align: TextAlign::Left,
+                sizing: TextSizing::AutoWidth,
+            },
+            name: "Latin text".into(),
+            x: 24.,
+            y: 220.,
+            width: 180.,
+            height: 30.,
+            fills: vec![Paint::Solid {
+                color: "#172033ff".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    assert_node(
+        "cjk-text",
+        None,
+        NodeInit {
+            kind: NodeKind::Text {
+                content: "こんにちは世界".into(),
+                font_family: "PingFang SC".into(),
+                font_size: 18.,
+                font_weight: 400,
+                line_height: Some(24.),
+                letter_spacing: 0.5,
+                align: TextAlign::Center,
+                sizing: TextSizing::Fixed,
+            },
+            name: "CJK text".into(),
+            x: 240.,
+            y: 210.,
+            width: 190.,
+            height: 64.,
+            fills: vec![Paint::Solid {
+                color: "#253b53ff".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    assert_node(
+        "locked-node",
+        None,
+        NodeInit {
+            kind: NodeKind::Rectangle,
+            name: "Locked node".into(),
+            x: 462.,
+            y: 160.,
+            width: 70.,
+            height: 48.,
+            locked: true,
+            fills: vec![Paint::Solid {
+                color: "#95a3b8ff".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    assert_node(
+        "hidden-node",
+        None,
+        NodeInit {
+            kind: NodeKind::Rectangle,
+            name: "Hidden node".into(),
+            x: 548.,
+            y: 160.,
+            width: 70.,
+            height: 48.,
+            visible: false,
+            fills: vec![Paint::Solid {
+                color: "#c084fcff".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    assert_node(
+        "nested-frame",
+        None,
+        NodeInit {
+            kind: NodeKind::Frame {
+                children: vec!["nested-child".into()],
+                clip_content: false,
+            },
+            name: "Nested frame".into(),
+            x: 24.,
+            y: 320.,
+            width: 220.,
+            height: 120.,
+            corner_radius: [6.; 4],
+            fills: vec![Paint::Solid {
+                color: "#e6edf5ff".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    assert_node(
+        "nested-child",
+        Some("nested-frame"),
+        NodeInit {
+            kind: NodeKind::Rectangle,
+            name: "Nested child".into(),
+            x: 20.,
+            y: 18.,
+            width: 80.,
+            height: 50.,
+            fills: vec![Paint::Solid {
+                color: "#4f8cffcc".into(),
+            }],
+            ..Default::default()
+        },
+    );
+    let fixture: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(fixture["document"]["retired"], json!(["retired"]));
+    assert_eq!(snapshot.document.roots.len(), 8);
+    assert_eq!(snapshot.document.nodes.len(), 10);
 }
 
 #[test]

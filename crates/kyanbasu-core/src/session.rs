@@ -302,6 +302,31 @@ impl Session {
             fonts: Arc::default(),
         }
     }
+
+    /// Build a session from the normal command path, then mark that initial
+    /// document as the saved baseline with an empty undo stack.
+    pub fn with_initial_commands(commands: Vec<Command>) -> ResultOf<Self> {
+        let session = Self::new();
+        session.dispatch(Origin::Ui, commands, None)?;
+        let mut editor = session.editor.lock();
+        editor.undo.clear();
+        editor.redo.clear();
+        editor.current.saved = editor.current.version.token;
+        editor.current.meta.dirty = false;
+        let previous = session.published.load();
+        let history = History::default();
+        let snapshot = session.scene(&editor.current.version.doc).snapshot(
+            previous.rev,
+            previous.seq,
+            editor.current.version.doc.clone(),
+            editor.current.state.clone(),
+            editor.current.meta.clone(),
+            history,
+        );
+        session.published.store(Arc::new(snapshot));
+        drop(editor);
+        Ok(session)
+    }
     pub fn snapshot(&self) -> Arc<RenderSnapshot> {
         self.published.load_full()
     }
@@ -342,7 +367,8 @@ impl Session {
             Scene::build(doc, &mut self.text.lock(), &self.fonts)
         }
     }
-    /// Applies an atomic batch. The optional revision checks document edits only.
+    /// Applies an atomic batch. The optional revision checks the published
+    /// revision for every batch, including editor-only changes.
     /// Only observable changes advance seq, including view-only changes.
     pub fn dispatch(
         &self,
