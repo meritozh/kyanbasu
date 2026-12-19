@@ -18,7 +18,7 @@ open, PNG export. See [docs/architecture.md](docs/architecture.md) for scope and
 - `nsh` 0.10.x (the repo pins `>=0.10, <0.11`; tested with 0.10.0).
 - Rust 1.96 or newer (parley 0.14 requires it; tested with 1.100.1).
 - A sibling [acp-universe](https://github.com/meritozh/acp-universe) checkout at `../acp-universe`
-  containing `203abb998dcf2628ccfe97acb917517822adca7e` or later for the Rust path dependencies.
+  containing `975e1f2c99891c502a9d01f95588cf6cfd58ac53` or later for the Rust path dependencies.
 - `apple-ship` for running, signing and packaging.
 - An Apple signing identity for `deploy` and `ship`. Check with `apple-ship account`.
 
@@ -52,7 +52,7 @@ The render tests need a GPU adapter; without one they print `SKIP: no GPU adapte
 
 Install and sign in to the CLI you want to use, `claude` (Claude Code) or `codex`.
 Kyanbasu starts it on first Send through the Rust acp-universe SDK. The panel needs no Node.js
-adapter or global MCP registration.
+adapter or global MCP registration. The panel exposes only its private MCP server to the agent.
 
 1. Open **Agent** in the toolbar if the panel is hidden. Choose **Claude** (default) or **Codex**.
 2. Send a request such as “Draw a blue circle below Dusk.” During the turn you can scroll, zoom, select

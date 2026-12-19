@@ -33,14 +33,18 @@ the user's interactive login shell for an absolute executable path.
 | Agent | CLI | Permissions |
 |---|---|---|
 | Claude (default) | `claude -p` with stream JSON | Manual approval over stdio, built-in tools disabled, strict MCP config, user settings |
-| Codex | `codex app-server` | Read-only sandbox and on-request approval by the user, shell tool and web search configured off |
+| Codex | `codex app-server` | Read-only sandbox and on-request approval by the user, shell tool, unified exec and web search configured off |
 
 For each ACP session the app supplies an MCP server named **`kyanbasu_panel`** running its own
 `Kyanbasu --mcp` on the private socket. Use that server for canvas work, even if another Kyanbasu
-server is configured. No global MCP registration is needed. Switching agents tears down the old
-session and clears its transcript. Both CLIs keep their configured models. A startup or prompt failure
+server is configured. Both agents restrict MCP to this private server. Codex disables inherited
+servers, apps and plugins for the session. A global server named `kyanbasu_panel` conflicts with
+the private identity and prevents Codex startup. No global MCP registration is needed.
+
+Switching agents tears down the old session and clears its transcript. Both CLIs keep their configured models. A startup or prompt failure
 returns control and displays an error without switching models. Codex sessions fail to start if
-the returned approval policy or sandbox type differs from the requested settings.
+the returned approval policy or sandbox type differs from the requested settings or the SDK
+cannot verify that only the private MCP server is enabled.
 
 A shell request can produce a refusal without a permission prompt. Codex may still request a
 file edit through `apply_patch`. The panel only sees requests the CLI forwards.

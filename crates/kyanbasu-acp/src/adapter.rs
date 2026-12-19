@@ -70,15 +70,21 @@ fn claude_config(bin: PathBuf, cwd: PathBuf) -> ClaudeConfig {
 }
 
 fn codex_config(bin: PathBuf, cwd: PathBuf) -> CodexConfig {
-    HarnessConfig::new()
+    let base = HarnessConfig::new()
         .with_binary(bin)
         .with_cwd(cwd)
         .with_permission_mode(PermissionMode::Plan)
         .with_arg("-c")
         .with_arg("features.shell_tool=false")
         .with_arg("-c")
-        .with_arg(r#"web_search="disabled""#)
-        .into()
+        .with_arg("features.unified_exec=false")
+        .with_arg("-c")
+        .with_arg(r#"web_search="disabled""#);
+    CodexConfig {
+        base,
+        strict_mcp_config: true,
+        ..Default::default()
+    }
 }
 
 async fn resolve(agent: Agent) -> Result<PathBuf, String> {
@@ -195,6 +201,7 @@ mod tests {
     #[test]
     fn codex_uses_read_only_app_server_with_user_approval() {
         let cfg = codex_config("/bin/codex".into(), "/agent".into());
+        assert!(cfg.strict_mcp_config);
         assert!(!cfg.use_daemon && cfg.enable_features.is_empty());
         assert!(cfg.base.model.is_none() && cfg.base.effort.is_none());
         assert_eq!(
@@ -206,6 +213,8 @@ mod tests {
             [
                 "-c",
                 "features.shell_tool=false",
+                "-c",
+                "features.unified_exec=false",
                 "-c",
                 r#"web_search="disabled""#
             ]

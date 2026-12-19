@@ -381,6 +381,10 @@ remove the connection's Stop marker. The CLI retries once after `begin_work` on 
 exporter. All its bridges use one `acp-N` identity. Only the panel controls turn boundaries. Dropping
 the listener aborts connections and calls `forget`. Panel tools reject file and document lifecycle
 actions with `user_only`. The bridge uses `KYANBASU_NO_LAUNCH=1` to avoid relaunching the app.
+The Rust acp-universe SDK launches Claude with strict MCP configuration and Codex with a dedicated
+app-server. For Codex it disables inherited servers, apps and plugins and checks the thread's MCP
+inventory before the first prompt. Only `kyanbasu_panel` can be enabled. This keeps foreign MCP
+tools that bypass CLI approval out of the session. External MCP connections are unaffected.
 Stop revokes control synchronously, then sends ACP cancellation. Any terminal prompt reply within
 10 seconds preserves the conversation, including a normal turn end racing Stop. A timeout or protocol
 failure tears down the listener and agent connection before another turn can start.

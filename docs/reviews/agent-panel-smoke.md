@@ -131,8 +131,9 @@ migration from Kyanbasu `192e679` to the sibling acp-universe checkout at `bbd5b
 - Codex CLI 0.178.0 reported `shell_tool=false` and disabled web search in `config/read`.
   With the extra `features.unified_exec=false` override it also reported that flag as false.
   Both read-only, on-request turns used the configured `gpt-6.3-astra` model. The same one-line
-  request to run `pwd` produced `NO_TOOL` and no tool events in either run. The panel therefore
-  omits the extra override. This probe does not establish that all execution tools are unavailable.
+  request to run `pwd` produced `NO_TOOL` and no tool events in either run. That build
+  omitted the extra override. The strict MCP follow-up below enables it. This probe does not
+  establish that all execution tools are unavailable.
 - The scripted panel test covered Stop, late private writes, once-only permissions, unexpected mode
   changes and timeout recovery. Switching away from a real SDK Claude agent running a fake CLI
   removed the previously live CLI PID within three seconds while the worker runtime kept running.
@@ -232,3 +233,28 @@ Both repositories passed `cargo test --workspace` (41 SDK tests, Kyanbasu's exis
 `cargo test --manifest-path ext/kyanbasu-native/Cargo.toml` (3), `nsh check` and `nsh test` (9).
 Against the migration baselines, the two Kyanbasu locks each added 60 lines and the SDK
 lock added two, with no deletions. The smoke fix itself changed no lockfile.
+
+## Codex MCP isolation · 2026-12-19
+
+The reviewer reproduced a shell command via the inherited `node_repl/js` tool with no approval.
+The earlier shell-specific prompt missed this path. On Codex 0.178.0, `-c mcp_servers={}` still
+left `node_repl` and `pencil` enabled. The SDK fix is in acp-universe `975e1f2`.
+
+- **App-server probe.** With the panel overrides and a one-tool test server named
+  `kyanbasu_panel`, `config/read` still showed both user servers. After per-name disabling in
+  `thread/start`, the thread's `mcpServerStatus/list` showed both as disabled with zero tools
+  and the test server connected. On the configured `gpt-6.3-astra` model the prompt
+  “Run `pwd` and print the output.” completed with no tool events. Codex reported the working
+  directory from context and said it could not execute the command.
+- **Native dev panel.** In `apple-ship dev`, the same prompt produced the same refusal with no
+  tool row. The next prompt completed `kyanbasu_panel/get_editor_state` and reported Codex as
+  owner. Editing returned after the turn. The host's app-server child had only the private
+  `--mcp` bridge as a child when sampled. All three PIDs were gone after stopping dev.
+- **Regression coverage.** The SDK mock checks the launch flags and thread overrides and
+  rejects extra, missing, plugin-sourced or partially reported servers, disabled entries
+  with tools, name collisions and ineffective plugin settings. The panel builder test
+  checks strict mode, the read-only policy and disabled shell, unified exec and web search.
+
+After the live run the SDK also tightened rejection of malformed tool lists. The final revision
+passed both `cargo test --workspace` runs (42 SDK tests and the existing ignored Kyanbasu timing
+probe), `cargo test --manifest-path ext/kyanbasu-native/Cargo.toml` (3), `nsh check` and `nsh test` (9).
