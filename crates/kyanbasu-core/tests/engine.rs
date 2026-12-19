@@ -139,7 +139,7 @@ fn gesture_and_busy() {
     assert_eq!(s.node("n").unwrap().node.x, 10.);
     let rev = s.snapshot().rev;
     let e = s
-        .dispatch(Origin::Cli, vec![select("n"), edit("n", 4.)], None)
+        .dispatch(Origin::Input, vec![select("n"), edit("n", 4.)], None)
         .unwrap_err();
     assert_eq!(
         e.kind,
@@ -149,12 +149,8 @@ fn gesture_and_busy() {
     );
     assert_eq!(e.index, 1);
     assert!(s.editor_state().selection.is_empty());
-    s.dispatch(Origin::Cli, vec![select("n")], None).unwrap();
+    s.dispatch(Origin::Input, vec![select("n")], None).unwrap();
     assert_eq!(s.snapshot().rev, rev);
-    assert!(
-        s.dispatch(Origin::Cli, vec![Command::CancelGesture], None)
-            .is_err()
-    );
     assert!(
         s.dispatch(
             Origin::Ui,
@@ -481,7 +477,7 @@ fn publish_and_ring() {
     let threads: Vec<_> = (0..4)
         .map(|_| {
             let s = s.clone();
-            std::thread::spawn(move || s.dispatch(Origin::Cli, vec![rect(None)], Some(1)))
+            std::thread::spawn(move || s.dispatch(Origin::Input, vec![rect(None)], Some(1)))
         })
         .collect();
     assert_eq!(
@@ -521,7 +517,7 @@ fn validation_and_ownership() {
         ]),
     );
     assert_eq!(
-        s.dispatch(Origin::Cli, vec![edit("a", 1.)], None)
+        s.dispatch(Origin::Input, vec![edit("a", 1.)], None)
             .unwrap_err()
             .kind,
         ErrorKind::Locked
@@ -633,6 +629,7 @@ fn stale_inspector_edits_preserve_agent_paint_and_history() {
         ]),
     );
     let stale = s.inspector().remove(0).node;
+    s.acquire(external("test")).unwrap();
     let agent = Origin::Agent {
         client: "test".into(),
     };
@@ -654,6 +651,8 @@ fn stale_inspector_edits_preserve_agent_paint_and_history() {
         None,
     )
     .unwrap();
+    s.release("test").unwrap();
+    assert_eq!(s.snapshot().seq, 4);
     let latest = s.node("a").unwrap().node;
     assert_ne!(latest.fills, stale.fills);
     let width = stale.stroke.as_ref().unwrap().width + 3.;
@@ -737,4 +736,165 @@ fn missing_or_locked_paint_target_rolls_back_the_selection() {
         assert_eq!((err.index, err.kind), (1, kind));
         assert!(Arc::ptr_eq(&before, &s.snapshot()));
     }
+}
+
+fn external(id: &str) -> AgentRef {
+    AgentRef {
+        id: id.into(),
+        name: "Test".into(),
+        kind: AgentKind::External,
+    }
+}
+
+#[test]
+fn exclusive_control_transitions_and_private_command() {
+    let s = Session::new();
+    let agent = external("a");
+    let owner = Controller::Agent(agent.clone());
+    let origin = Origin::Agent {
+        client: agent.id.clone(),
+    };
+    assert!(serde_json::from_value::<Command>(json!({"type":"set_control"})).is_err());
+    assert!(
+        s.dispatch(Origin::Ui, vec![Command::SetControl(owner.clone())], None)
+            .is_err()
+    );
+    apply(&s, begin());
+    assert_eq!(
+        s.acquire(agent.clone()).unwrap_err().kind,
+        ErrorKind::Busy {
+            gesture_label: "Drag".into()
+        }
+    );
+    apply(&s, Command::CancelGesture);
+    let mut rx = s.subscribe();
+    assert_eq!(s.acquire(agent.clone()).unwrap(), owner);
+    assert_eq!(rx.try_recv().unwrap().seq, 3);
+    assert_eq!(s.acquire(agent.clone()).unwrap(), owner);
+    assert_eq!(
+        s.acquire(external("b")).unwrap_err().kind,
+        ErrorKind::AgentWorking { agent }
+    );
+    assert_eq!(s.release("b").unwrap(), owner);
+    assert!(rx.try_recv().is_err());
+    s.dispatch(origin.clone(), vec![rect(Some("n"))], None)
+        .unwrap();
+    s.dispatch(origin, vec![begin(), edit("n", 10.)], None)
+        .unwrap();
+    assert_eq!(s.release("a").unwrap(), Controller::User);
+    assert_eq!(s.snapshot().seq, 6);
+    assert_eq!(s.node("n").unwrap().node.x, 0.);
+    assert!(s.editor_state().gesture.is_none());
+    apply(&s, Command::Undo);
+    assert!(s.node("n").is_none());
+}
+
+#[test]
+fn viewer_commands_save_and_document_replacement() {
+    let s = Session::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.kyan");
+    apply(
+        &s,
+        cmd(json!({"type":"create_node","id":"n","node":{"kind":"frame"}})),
+    );
+    let owner = s.acquire(external("a")).unwrap();
+    let origin = Origin::Agent { client: "a".into() };
+    let save = Command::Save {
+        path: Some(path.clone()),
+    };
+    let open = Command::Open { path };
+    s.dispatch(origin.clone(), vec![begin()], None).unwrap();
+    batch(
+        &s,
+        json!([
+            {"type":"set_hover","id":"n"},
+            {"type":"set_selection","ids":["n"]},
+            {"type":"set_layer_expanded","ids":["n"],"expanded":true},
+            {"type":"set_viewport_size","width":400,"height":300},
+            {"type":"zoom_to_fit"},
+            {"type":"set_camera","x":10,"y":20,"zoom":2}
+        ]),
+    );
+    let state = s.editor_state();
+    assert_eq!(state.hover.as_deref(), Some("n"));
+    assert_eq!(state.selection, ["n"]);
+    assert!(state.expanded.contains("n"));
+    assert_eq!(state.camera.zoom, 2.);
+    assert!(matches!(
+        s.dispatch(Origin::Ui, vec![save.clone()], None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Busy { .. }
+    ));
+    s.dispatch(origin.clone(), vec![Command::CommitGesture], None)
+        .unwrap();
+    apply(&s, save);
+    for command in [
+        Command::SetTool { tool: Tool::Hand },
+        Command::Undo,
+        Command::Redo,
+        edit("n", 5.),
+        begin(),
+        Command::NewDocument,
+        open.clone(),
+    ] {
+        let e = s.dispatch(Origin::Ui, vec![command], None).unwrap_err();
+        assert_eq!(
+            e.kind,
+            ErrorKind::AgentWorking {
+                agent: external("a")
+            }
+        );
+    }
+    let e = s
+        .dispatch(
+            Origin::Ui,
+            vec![Command::SetHover { id: None }, edit("n", 1.)],
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(e.index, 1);
+    assert_eq!(s.editor_state().hover, state.hover);
+    for command in [Command::NewDocument, open] {
+        s.dispatch(origin.clone(), vec![command], None).unwrap();
+        assert_eq!(s.editor_state().control, owner);
+    }
+    assert!(s.node("n").is_some());
+}
+
+#[test]
+fn stopped_agent_cannot_write_during_another_turn_and_forget_clears_the_marker() {
+    let s = Session::new();
+    let acp = AgentRef {
+        kind: AgentKind::Acp,
+        ..external("panel")
+    };
+    let origin = Origin::Agent {
+        client: acp.id.clone(),
+    };
+    s.acquire(acp.clone()).unwrap();
+    s.dispatch(origin.clone(), vec![rect(Some("n"))], None)
+        .unwrap();
+    s.revoke().unwrap();
+    apply(&s, Command::Undo);
+    assert!(s.node("n").is_none());
+    s.acquire(acp).unwrap();
+    s.revoke().unwrap();
+    s.acquire(external("other")).unwrap();
+    assert_eq!(
+        s.dispatch(origin.clone(), vec![Command::Undo], None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::StoppedByUser
+    );
+    s.forget("panel");
+    assert_eq!(
+        s.dispatch(origin, vec![Command::Undo], None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::AgentWorking {
+            agent: external("other")
+        }
+    );
 }

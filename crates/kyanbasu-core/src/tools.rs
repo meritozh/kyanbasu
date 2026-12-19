@@ -58,19 +58,6 @@ struct Target {
 }
 
 impl InputState {
-    // Lowered commands are checked separately. Protect drag state that
-    // lowering can change directly, including previews and pan gestures.
-    pub(crate) fn allows_foreign_input(&self, origin: &Origin, event: &InputEvent) -> bool {
-        self.drag.is_none()
-            || matches!(
-                event,
-                InputEvent::Hover { .. } | InputEvent::Wheel { .. } | InputEvent::Pinch { .. }
-            )
-            || (*origin == Origin::Input
-                && (matches!(event, InputEvent::PointerCancel)
-                    || matches!(event, InputEvent::Key { key, down: true, .. } if key.eq_ignore_ascii_case("escape"))))
-    }
-
     pub(crate) fn preview(&self) -> Option<Rect> {
         match &self.drag.as_ref()?.action {
             Action::Draw { preview, .. } => *preview,

@@ -1,5 +1,5 @@
 use base64::prelude::*;
-use kyanbasu_core::{Command, Origin, Session};
+use kyanbasu_core::{Command, Controller, Origin, Session};
 use rmcp::{
     Peer, RoleClient, ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -121,7 +121,7 @@ fn card() -> Value {
 async fn exercise(path: &Path, session: &Session) {
     let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
     let tools = service.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 15);
     let schemas = tools
         .iter()
         .map(|tool| {
@@ -137,11 +137,20 @@ async fn exercise(path: &Path, session: &Session) {
         schemas: &schemas,
     };
     let dispatch = tools.iter().find(|t| t.name == "dispatch").unwrap();
-    assert!(
-        serde_json::to_string(&dispatch.input_schema)
-            .unwrap()
-            .contains("create_node")
+    let schema = serde_json::to_string(&dispatch.input_schema).unwrap();
+    assert!(schema.contains("create_node"));
+    assert!(!schema.contains("set_control"));
+    assert_eq!(
+        error(&client, "dispatch", card()).await["kind"],
+        "not_in_control"
     );
+    let name = rmcp::ClientHandler::get_info(&()).client_info.name;
+    let owner = ok(&client, "begin_work", json!({})).await;
+    assert_eq!(
+        owner,
+        json!({"type":"agent","id":"mcp-1","name":name,"kind":"external"})
+    );
+    assert_eq!(ok(&client, "begin_work", json!({})).await, owner);
 
     let edit = ok(&client, "dispatch", card()).await;
     assert_eq!(
@@ -182,6 +191,10 @@ async fn exercise(path: &Path, session: &Session) {
     let stale = error(&client, "dispatch", card()).await;
     assert_eq!(stale["kind"], "stale_revision");
 
+    assert_eq!(
+        ok(&client, "end_work", json!({})).await,
+        json!({"type":"user"})
+    );
     session
         .dispatch(
             Origin::Ui,
@@ -191,12 +204,7 @@ async fn exercise(path: &Path, session: &Session) {
             None,
         )
         .unwrap();
-    let busy = error(
-        &client,
-        "dispatch",
-        json!({"commands":[{"type":"delete_nodes","ids":["dot"]}]}),
-    )
-    .await;
+    let busy = error(&client, "begin_work", json!({})).await;
     assert_eq!(busy["kind"]["busy"]["gesture_label"], "Inspector");
     let blocked = error(
         &client,
@@ -206,10 +214,11 @@ async fn exercise(path: &Path, session: &Session) {
         ]}),
     )
     .await;
-    assert_eq!(blocked["kind"]["busy"]["gesture_label"], "Inspector");
+    assert_eq!(blocked["kind"], "not_in_control");
     session
         .dispatch(Origin::Ui, vec![Command::CancelGesture], None)
         .unwrap();
+    assert_eq!(ok(&client, "begin_work", json!({})).await, owner);
     ok(&client, "undo", json!({})).await;
     assert_eq!(
         ok(&client, "get_document", json!({})).await["children"],
@@ -233,8 +242,11 @@ async fn exercise(path: &Path, session: &Session) {
     let changes = ok(&client, "get_changes", json!({"since_seq":0})).await;
     let entries = changes["changes"].as_array().unwrap();
     assert_eq!(entries[0]["origin"]["type"], "agent");
-    assert_eq!(entries[0]["label"], "Create card");
-    assert_eq!(entries[1]["origin"]["type"], "ui");
+    assert_eq!(entries[0]["label"], format!("{name} took control"));
+    assert_eq!(entries[1]["label"], "Create card");
+    assert_eq!(entries[2]["label"], "Control returned");
+    assert_eq!(entries[3]["origin"]["type"], "ui");
+    assert_eq!(entries[5]["label"], entries[0]["label"]);
     assert_eq!(entries.last().unwrap()["seq"], moved["seq"]);
     for (i, entry) in entries.iter().enumerate() {
         assert_eq!(entry["seq"], i + 1);
@@ -313,6 +325,7 @@ async fn exercise(path: &Path, session: &Session) {
     ok(&client, "open", json!({"path":file})).await;
     let state = ok(&client, "get_editor_state", json!({})).await;
     assert_eq!(state["meta"]["path"], json!(file));
+    assert_eq!(state["control"], owner);
     assert_eq!(state["history"]["can_undo"], false);
 
     let (stdin, input) = duplex(256);
@@ -328,25 +341,58 @@ async fn exercise(path: &Path, session: &Session) {
         ok(&other, "get_node", json!({"id":"dot"})).await["bounds"]["x"],
         82.
     );
+    let blocked = error(&other, "begin_work", json!({})).await;
+    assert_eq!(blocked["kind"]["agent_working"]["agent"]["id"], owner["id"]);
+    let region = json!({"type":"node","id":"card"});
+    ok(&other, "export_png", json!({"region":region,"scale":1})).await;
+    let denied = path.with_extension("denied.png");
+    let blocked = error(
+        &other,
+        "export_png",
+        json!({"region":region,"scale":1,"path":denied}),
+    )
+    .await;
+    assert_eq!(blocked["kind"]["agent_working"]["agent"]["id"], owner["id"]);
+    assert!(!denied.exists());
+    ok(&client, "end_work", json!({})).await;
+    let remote = ok(&other, "begin_work", json!({})).await;
+    assert_ne!(remote["id"], owner["id"]);
     ok(
         &other,
         "dispatch",
         json!({"commands":[{"type":"begin_gesture","label":"Remote"}]}),
     )
     .await;
-    let busy = error(&client, "undo", json!({})).await;
-    assert_eq!(busy["kind"]["busy"]["gesture_label"], "Remote");
-    session
-        .dispatch(Origin::Ui, vec![Command::CancelGesture], None)
-        .unwrap();
+    let blocked = error(&client, "undo", json!({})).await;
+    assert_eq!(
+        blocked["kind"]["agent_working"]["agent"]["id"],
+        remote["id"]
+    );
+    assert_eq!(session.revoke().unwrap().id, remote["id"]);
+    assert!(session.editor_state().gesture.is_none());
     let cancelled = error(
         &other,
         "dispatch",
         json!({"commands":[{"type":"commit_gesture"}]}),
     )
     .await;
-    assert_eq!(cancelled["kind"], "no_active_gesture");
+    assert_eq!(cancelled["kind"], "stopped_by_user");
+    assert!(
+        cancelled["message"]
+            .as_str()
+            .unwrap()
+            .contains("wait for the user's instruction")
+    );
     assert_eq!(cancelled["index"], 0);
+    assert_eq!(ok(&other, "begin_work", json!({})).await, remote);
+
+    session.revoke().unwrap();
+    assert_eq!(
+        error(&other, "begin_work", json!({})).await["kind"],
+        "stopped_by_user"
+    );
+    assert_eq!(session.editor_state().control, Controller::User);
+    assert_eq!(ok(&other, "begin_work", json!({})).await, remote);
 
     ok(
         &other,
@@ -360,6 +406,7 @@ async fn exercise(path: &Path, session: &Session) {
     while session.editor_state().gesture.is_some() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert_eq!(session.editor_state().control, Controller::User);
 }
 
 fn probe(bytes: Vec<u8>) {

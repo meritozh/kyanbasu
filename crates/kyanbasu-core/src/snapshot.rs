@@ -60,6 +60,7 @@ pub struct GestureInfo {
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct EditorState {
+    pub control: Controller,
     pub selection: Vec<NodeId>,
     pub hover: Option<NodeId>,
     pub expanded: BTreeSet<NodeId>,

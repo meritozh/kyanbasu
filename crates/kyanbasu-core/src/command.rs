@@ -9,7 +9,29 @@ pub enum Origin {
     Ui,
     Input,
     Agent { client: String },
-    Cli,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[schemars(extend("type" = "object"))]
+pub enum Controller {
+    #[default]
+    User,
+    Agent(AgentRef),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentRef {
+    pub id: String,
+    pub name: String,
+    pub kind: AgentKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    Acp,
+    External,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -108,6 +130,10 @@ pub enum InputEvent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[schemars(skip)]
+    SetControl(Controller),
     CreateNode {
         id: Option<NodeId>,
         parent: Option<NodeId>,
@@ -195,11 +221,16 @@ impl Command {
         )
     }
     pub(crate) fn editor_only(&self) -> bool {
+        self.changes_view() || matches!(self, Self::SetTool { .. })
+    }
+    pub(crate) fn view_only(&self) -> bool {
+        self.changes_view() || matches!(self, Self::Save { .. })
+    }
+    fn changes_view(&self) -> bool {
         matches!(
             self,
             Self::SetSelection { .. }
                 | Self::SetHover { .. }
-                | Self::SetTool { .. }
                 | Self::SetCamera { .. }
                 | Self::ZoomToFit { .. }
                 | Self::SetViewportSize { .. }
@@ -225,6 +256,10 @@ pub enum ErrorKind {
     Validation { path: String },
     StaleRevision,
     Busy { gesture_label: String },
+    AgentWorking { agent: AgentRef },
+    NotInControl,
+    StoppedByUser,
+    UserOnly,
     NoActiveGesture,
     Io,
     NotImplemented,

@@ -209,27 +209,43 @@ fn hand_space_wheel_and_anchored_zoom() {
     assert!(!s.history().can_undo);
 }
 
+fn acquire(s: &Session) {
+    s.acquire(AgentRef {
+        id: "mcp-1".into(),
+        name: "test".into(),
+        kind: AgentKind::External,
+    })
+    .unwrap();
+}
+
 #[test]
-fn foreign_gesture_allows_editor_input_but_rejects_lowered_edits() {
+fn user_input_during_agent_control_only_moves_the_camera() {
     let s = Session::new();
     let id = draw(&s, "r", 0., 0., 100., 100.);
+    acquire(&s);
     s.dispatch(
-        Origin::Agent {
-            client: "test".into(),
-        },
+        agent(),
         vec![Command::BeginGesture {
             label: "Edit".into(),
         }],
         None,
     )
     .unwrap();
-    drag(&s, 50., 50.); // Native mouse move without a drag is hover.
-    assert_eq!(s.editor_state().hover, Some(id.clone()));
+    let before = s.editor_state();
     key(&s, "r", true, false);
-    assert_eq!(s.editor_state().tool, Tool::Rectangle);
-    key(&s, " ", true, false);
-    assert_eq!(s.editor_state().cursor, CursorKind::Grab);
-    key(&s, " ", false, false);
+    key(&s, " ", true, true);
+    key(&s, "delete", true, false);
+    assert_eq!(s.editor_state(), before);
+    assert!(s.node(&id).is_some());
+    s.dispatch(
+        Origin::Ui,
+        vec![Command::SetHover {
+            id: Some(id.clone()),
+        }],
+        None,
+    )
+    .unwrap();
+    assert_eq!(s.editor_state().hover, Some(id));
     send(
         &s,
         Wheel {
@@ -242,56 +258,30 @@ fn foreign_gesture_allows_editor_input_but_rejects_lowered_edits() {
         },
     );
     assert_eq!(s.snapshot().camera.x, -5.);
-
-    let before = s.editor_state();
-    let err = s
-        .dispatch(
-            Origin::Input,
-            vec![
-                Command::Input {
-                    event: Hover { x: 200., y: 200. },
-                },
-                Command::Input {
-                    event: Key {
-                        key: "delete".into(),
-                        down: true,
-                        modifiers: Modifiers::default(),
-                    },
-                },
-            ],
-            None,
-        )
-        .unwrap_err();
-    assert_eq!(err.index, 1);
-    assert!(matches!(err.kind, ErrorKind::Busy { .. }));
-    assert_eq!(s.editor_state(), before);
-    assert!(s.node(&id).is_some());
+    send(
+        &s,
+        Pinch {
+            x: 0.,
+            y: 0.,
+            delta: 0.5,
+            phase: Phase::Update,
+        },
+    );
+    assert!(s.snapshot().camera.zoom > 1.);
+    assert_eq!(s.editor_state().input, before.input);
 }
 
 #[test]
-fn foreign_input_cannot_drive_a_drag_preview() {
+fn agent_without_control_cannot_drive_a_drag_preview() {
     let s = Session::new();
     key(&s, "r", true, false);
     down(&s, 10., 10., false);
     drag(&s, 50., 50.);
     let preview = s.snapshot().overlay.creation_preview;
-    let send_foreign = |event| s.dispatch(Origin::Cli, vec![Command::Input { event }], None);
-    send_foreign(Hover { x: 0., y: 0. }).unwrap();
-    send_foreign(Pinch {
-        x: 0.,
-        y: 0.,
-        delta: 0.5,
-        phase: Phase::Update,
-    })
-    .unwrap();
-    assert!(s.snapshot().camera.zoom > 1.);
-    let err = send_foreign(PointerMove {
-        x: 300.,
-        y: 300.,
-        modifiers: Modifiers::default(),
-    })
-    .unwrap_err();
-    assert!(matches!(err.kind, ErrorKind::Busy { .. }));
+    for cmd in [motion(300.), Command::SetHover { id: None }, Command::Undo] {
+        let err = s.dispatch(agent(), vec![cmd], None).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NotInControl);
+    }
     assert_eq!(s.snapshot().overlay.creation_preview, preview);
     send(&s, PointerCancel);
 }
@@ -299,9 +289,9 @@ fn foreign_input_cannot_drive_a_drag_preview() {
 #[test]
 fn batched_agent_input_uses_the_draft_and_rolls_back_atomically() {
     let s = Session::new();
-    let agent = Origin::Agent {
-        client: "test".into(),
-    };
+    acquire(&s);
+    let before = s.editor_state();
+    let agent = agent();
     let input = |event| Command::Input { event };
     let mut batch = vec![
         Command::CreateNode {
@@ -328,12 +318,13 @@ fn batched_agent_input_uses_the_draft_and_rolls_back_atomically() {
     ];
     let e = s.dispatch(agent.clone(), batch.clone(), None).unwrap_err();
     assert_eq!((e.index, e.kind), (4, ErrorKind::NotFound));
-    assert_eq!(s.snapshot().seq, 0);
-    assert_eq!(s.editor_state(), EditorState::default());
+    assert_eq!(s.snapshot().seq, 1);
+    assert_eq!(s.editor_state(), before);
     batch.remove(3);
     s.dispatch(agent.clone(), batch, None).unwrap();
     assert_eq!(s.node("a").unwrap().bounds.x, 20.);
     assert_eq!(s.history().undo_origin, Some(agent));
+    s.release("mcp-1").unwrap();
     undo(&s);
     assert_eq!(s.node("a").unwrap().bounds.x, 0.);
 }
@@ -357,7 +348,7 @@ fn zoomed_drag_is_in_view_points_and_blocks_unrelated_edits() {
     assert_eq!(s.node(&id).unwrap().bounds.x, 10.5);
     let err = s
         .dispatch(
-            Origin::Cli,
+            Origin::Ui,
             vec![Command::DeleteNodes {
                 ids: vec![id.clone()],
             }],
@@ -405,67 +396,77 @@ fn escape() -> Command {
 }
 
 #[test]
-fn user_can_preempt_agent_drag_and_late_input_is_harmless() {
-    for (origin, command) in [
-        (Origin::Input, escape()),
-        (
-            Origin::Input,
+fn stop_cancels_agent_drag_and_rejects_late_input() {
+    let s = Session::new();
+    let id = draw(&s, "r", 0., 0., 100., 100.);
+    acquire(&s);
+    s.dispatch(agent(), vec![press(50.), motion(200.)], None)
+        .unwrap();
+    assert_eq!(s.node(&id).unwrap().bounds.x, 150.);
+    let before = s.snapshot();
+    s.dispatch(
+        Origin::Input,
+        vec![
+            escape(),
             Command::Input {
                 event: PointerCancel,
             },
-        ),
-        (Origin::Ui, Command::CancelGesture),
-        (Origin::Input, Command::CancelGesture),
-        (Origin::Input, press(300.)),
-        (Origin::Input, press(50.)),
-    ] {
-        let s = Session::new();
-        let id = draw(&s, "r", 0., 0., 100., 100.);
-        s.dispatch(agent(), vec![press(50.), motion(200.)], None)
-            .unwrap();
-        assert_eq!(s.node(&id).unwrap().bounds.x, 150.);
-        let replacement = command == press(50.);
-        s.dispatch(origin, vec![command], None).unwrap();
-        assert_eq!(s.node(&id).unwrap().bounds.x, 0.);
-        assert_eq!(
-            s.editor_state().gesture.map(|g| g.origin),
-            replacement.then_some(Origin::Input)
-        );
-
-        s.dispatch(
-            agent(),
-            vec![
-                motion(70.),
-                Command::Input {
-                    event: PointerUp { x: 90., y: 50. },
-                },
-            ],
-            None,
-        )
-        .unwrap();
-        let err = s
-            .dispatch(agent(), vec![Command::CommitGesture], None)
-            .unwrap_err();
-        assert_eq!(err.kind, ErrorKind::NoActiveGesture);
-        assert_eq!(serde_json::to_value(err.kind).unwrap(), "no_active_gesture");
-        assert_eq!(s.node(&id).unwrap().bounds.x, 0.);
-        if replacement {
-            up(&s, 70., 50.);
-            assert_eq!(s.node(&id).unwrap().bounds.x, 20.);
-            undo(&s);
-        }
-        undo(&s);
-        assert!(s.node(&id).is_none());
+            press(50.),
+            motion(60.),
+        ],
+        None,
+    )
+    .unwrap();
+    up(&s, 70., 50.);
+    assert_eq!(s.editor_state().input, before.state.input);
+    assert_eq!(s.node(&id).unwrap().bounds.x, 150.);
+    for origin in [Origin::Input, Origin::Ui] {
+        assert!(matches!(
+            s.dispatch(origin, vec![Command::CancelGesture], None)
+                .unwrap_err()
+                .kind,
+            ErrorKind::AgentWorking { .. }
+        ));
     }
+    let seq = s.snapshot().seq;
+    assert_eq!(s.revoke().unwrap().id, "mcp-1");
+    assert_eq!(s.editor_state().control, Controller::User);
+    assert!(s.editor_state().gesture.is_none());
+    assert_eq!(s.node(&id).unwrap().bounds.x, 0.);
+    let changes = s.changes_since(seq);
+    assert_eq!(changes.seq, seq + 1);
+    assert_eq!(changes.changes[0].origin, Origin::Ui);
+    assert_eq!(changes.changes[0].label, "Stopped by user");
+    down(&s, 50., 50., false);
+    for cmd in [
+        motion(70.),
+        Command::Input {
+            event: PointerUp { x: 90., y: 50. },
+        },
+        Command::CommitGesture,
+    ] {
+        let err = s
+            .dispatch(agent(), vec![cmd], Some(before.rev))
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::StoppedByUser);
+    }
+    up(&s, 70., 50.);
+    assert_eq!(s.node(&id).unwrap().bounds.x, 20.);
+    undo(&s);
+    undo(&s);
+    assert!(s.node(&id).is_none());
 }
 
 #[test]
-fn escape_rolls_back_explicit_agent_and_inspector_gestures() {
+fn stop_rolls_back_agent_gestures_and_escape_rolls_back_inspector_gestures() {
     for owner in [agent(), Origin::Ui] {
         let s = Session::new();
+        if owner == agent() {
+            acquire(&s);
+        }
         let before = s.doc_meta();
         s.dispatch(
-            owner,
+            owner.clone(),
             vec![
                 Command::BeginGesture {
                     label: "Scrub".into(),
@@ -477,19 +478,18 @@ fn escape_rolls_back_explicit_agent_and_inspector_gestures() {
             None,
         )
         .unwrap();
-        assert!(matches!(
-            s.dispatch(
-                Origin::Agent {
-                    client: "other".into()
-                },
-                vec![escape()],
-                None
-            )
-            .unwrap_err()
-            .kind,
-            ErrorKind::Busy { .. }
-        ));
-        s.dispatch(Origin::Input, vec![escape()], None).unwrap();
+        if owner == agent() {
+            let other = Origin::Agent {
+                client: "other".into(),
+            };
+            assert!(matches!(
+                s.dispatch(other, vec![escape()], None).unwrap_err().kind,
+                ErrorKind::AgentWorking { .. }
+            ));
+            s.revoke().unwrap();
+        } else {
+            s.dispatch(Origin::Input, vec![escape()], None).unwrap();
+        }
         assert!(s.editor_state().gesture.is_none());
         assert_eq!(s.doc_meta(), before);
         assert!(!s.history().can_undo);
@@ -501,6 +501,9 @@ fn lost_pointer_up_restarts_on_the_restored_scene() {
     for origin in [Origin::Input, agent()] {
         let s = Session::new();
         let id = draw(&s, "r", 0., 0., 100., 100.);
+        if origin == agent() {
+            acquire(&s);
+        }
         s.dispatch(origin.clone(), vec![press(50.), motion(200.)], None)
             .unwrap();
         s.dispatch(
@@ -516,44 +519,20 @@ fn lost_pointer_up_restarts_on_the_restored_scene() {
         .unwrap();
         assert_eq!(s.node(&id).unwrap().bounds.x, 10.);
         assert!(s.editor_state().gesture.is_none());
+        s.release("mcp-1").unwrap();
         undo(&s);
         assert_eq!(s.node(&id).unwrap().bounds.x, 0.);
     }
 }
 
 #[test]
-fn idle_agent_gesture_expires_on_foreign_dispatch() {
-    let s = Session::new();
-    let id = draw(&s, "r", 0., 0., 100., 100.);
-    s.dispatch(agent(), vec![press(50.), motion(200.)], None)
-        .unwrap();
-    let rename = Command::SetDocumentName {
-        name: "Recovered".into(),
-    };
-    assert!(matches!(
-        s.dispatch(Origin::Ui, vec![rename.clone()], None)
-            .unwrap_err()
-            .kind,
-        ErrorKind::Busy { .. }
-    ));
-    std::thread::sleep(std::time::Duration::from_secs(10));
-    assert!(s.editor_state().gesture.is_some());
-    s.dispatch(Origin::Ui, vec![rename], None).unwrap();
-    assert!(s.editor_state().gesture.is_none());
-    assert_eq!(s.node(&id).unwrap().bounds.x, 0.);
-    assert_eq!(s.doc_meta().name, "Recovered");
-    undo(&s);
-    assert_eq!(s.node(&id).unwrap().bounds.x, 0.);
-}
-
-#[test]
-fn preempting_a_pan_restores_the_camera() {
+fn revoking_an_agent_pan_restores_the_camera() {
     let s = Session::new();
     key(&s, "h", true, false);
+    acquire(&s);
     s.dispatch(agent(), vec![press(50.), motion(200.)], None)
         .unwrap();
     assert_eq!(s.snapshot().camera.x, 150.);
-    s.dispatch(Origin::Ui, vec![Command::CancelGesture], None)
-        .unwrap();
+    s.revoke().unwrap();
     assert_eq!(s.snapshot().camera, Camera::default());
 }

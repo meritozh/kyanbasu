@@ -22,11 +22,11 @@ auto-layout, images, layer blur, drop shadows on text, the multi-pass mask+blur 
 resource notifications, Streamable HTTP transport, multi-window, collaboration/CRDT, App Sandbox.
 
 **Invariants (non-negotiable).**
-1. `kyanbasu-core::Session::dispatch` is the **only** mutation path for document and editor state. TSX, canvas input,
-   keyboard shortcuts, menus, MCP and CLI all call it. TSX holds no document or editor state of its own beyond
-   transient text in an input field before commit.
-2. Every value shown anywhere in the UI (tool, selection, hover, camera, viewport size, layer expansion, undo
-   availability, doc path/dirty, active gesture) is readable through a query and changeable through a `Command`.
+1. TSX, canvas input, keyboard shortcuts, menus, MCP and CLI submit edits via `kyanbasu-core::Session::dispatch`.
+   Only Session methods can transfer control. Both paths use the same locked transaction and snapshot publication.
+   TSX holds no document or editor state of its own beyond transient text in an input field before commit.
+2. Queries expose editor state, including the current controller. Control changes use a private command
+   excluded from JSON and MCP schemas.
 3. The renderer only reads immutable snapshots. It never mutates and never holds a lock across `render`.
 4. Never bump or downgrade nsh, wgpu, Rust toolchain or apple-ship. `nsh.json` pins `"nsh": ">=0.10, <0.11"`;
    Rust deps use `nsh-core = "0.10.0"` / `nsh-gpu = "0.10.0"` (caret). If a crate does not resolve to the single
@@ -60,20 +60,22 @@ a direct mutex keeps it synchronous with no reply plumbing, which Astra's actor 
 total order an actor would. Critical sections are short: apply the commands, build the snapshot, publish. Reads by
 agents and the renderer use the published snapshot and do not take the lock.
 
-**Mid-gesture writes.** While a gesture is active, foreign document edits fail with
-`Busy { gesture_label }`. Editor-only commands and reads remain available. The dispatcher checks
-both input events and the commands they produce.
+**Exclusive control.** The [agent panel decision record](agent-panel.md) defines the transitions.
+`EditorState.control` starts at User and survives Open and New. The dispatch gate runs under the writer
+lock before revision checks. Reads, including inline PNG exports, remain available to everyone.
 
-- `Ui` and `Input` can cancel any gesture. Escape key-down and pointer cancellation from `Input`
-  also cancel explicit gestures such as an inspector scrub. Cancellation restores document versions
-  and the starting camera for a pan. It discards the drag and creates no undo entry.
-- A native pointer press preempts an agent gesture. A new press from the owner of an unfinished drag
-  recovers a lost pointer-up. Dispatch cancels first, then hit-tests the press against the restored scene.
-  Late agent moves and releases cannot affect a replacement drag. A commit from an agent without
-  its own gesture returns `NoActiveGesture`.
-- Each successful owner dispatch renews an agent gesture's 10-second idle lease, including a no-op.
-  The next foreign dispatch after expiry cancels the gesture under the writer lock before checking
-  the incoming revision. Expiry persists even if the incoming batch fails. Reads do not renew the lease.
+- An agent needs control for every dispatch, including camera changes and simulated input, and for
+  PNG exports to a path. Without control it gets `not_in_control` or `agent_working` with the current agent.
+- While an agent controls the editor, user commands may change the camera, viewport, hover, selection
+  and layer expansion. Save works between gestures. Edits, tool changes, history, Open, New and explicit
+  gesture cancellation return `agent_working`. In the interim canvas input path only wheel and pinch
+  affect the camera. Other user input events leave the agent's input state untouched.
+- An open user gesture blocks acquisition with `busy`. Within user control, UI and canvas edits cannot
+  join each other's gestures. Escape can cancel an inspector scrub. A repeat press by the drag owner
+  cancels the unfinished drag and hit-tests against the restored scene.
+- Release, disconnect and Stop cancel the agent's unfinished gesture and return control in one publication.
+  Cancellation restores the document and any pan's starting camera. Already committed edits stay undoable.
+  Stop records the revoked id privately. Its writes return `stopped_by_user` until control is reacquired.
 
 ### 2.2 Text on wgpu 30
 - Opus: own R8 glyph atlas (swash + etagere) inside the same instance stream.
@@ -272,9 +274,9 @@ from `schemars`.
 
 **Dispatch.**
 - Signature: `Session::dispatch(origin: Origin, cmds: Vec<Command>, expected_rev: Option<u64>) -> Result<DispatchOk, DispatchError>`,
-  where `Origin = Ui | Input | Agent{client} | Cli`.
+  where `Origin = Ui | Input | Agent{client}`.
 - `DispatchOk{rev, seq, created_ids, changed_ids}`.
-- `DispatchError{index, kind: NotFound|Locked|InvalidParent|DuplicateId|Validation{path}|StaleRevision|Busy{gesture_label}|NoActiveGesture|Io|NotImplemented, message}`, serialized in snake_case (`"stale_revision"`, `{"busy":{"gesture_label":"…"}}`).
+- `DispatchError{index, kind: NotFound|Locked|InvalidParent|DuplicateId|Validation{path}|StaleRevision|Busy{gesture_label}|AgentWorking{agent}|NotInControl|StoppedByUser|UserOnly|NoActiveGesture|Io|NotImplemented, message}`, serialized in snake_case (`"stale_revision"`, `{"busy":{"gesture_label":"…"}}`).
 - A batch with unchanged document, editor state, metadata and history returns the current `rev` and `seq`
   without publishing a snapshot, logging, notifying subscribers or waking renderers.
 - Each publication advances `seq`, including editor-only changes. The 4096-entry ring records
@@ -350,16 +352,17 @@ extension `.kyan`.
 
 ### 3.5 Agent (`kyanbasu-agent`)
 
-**MCP tools** (13; inputs and outputs typed by schemars; full parameters and examples in [agent-api.md](agent-api.md)):
+**MCP tools** (15 tools with schemars input and output schemas)
 
 | Tool | Purpose |
 |---|---|
+| `begin_work`, `end_work` | acquire and release control for this connection |
 | `get_document{depth?}` | the document tree |
 | `query_nodes{ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit?}` | node search |
 | `get_node{id}` | one node in full |
 | `dispatch{commands, expected_rev?, label?}` | apply a batch and return `DispatchOk` or a typed error |
 | `undo`, `redo` | history |
-| `get_editor_state` | editor state |
+| `get_editor_state` | editor state including control |
 | `get_changes{since_seq}` | the change log (ring of 4096; `resync_required` on overflow) |
 | `hit_test{x, y, space}` | the same hit test the mouse uses |
 | `simulate_input{events}` | drives the same tool machine as the mouse |
@@ -368,9 +371,14 @@ extension `.kyan`.
 
 Every handler calls `Session` APIs. None of them has its own mutation logic.
 
-**CLI.** `Kyanbasu --cli call <tool> '<json>'` and `--cli snapshot <out.png>`, over the same socket. Each CLI call is one connection and one origin (`mcp-<n>`); a gesture left open when it closes is cancelled.
+**External connections.** Each socket, including a one-shot CLI invocation, gets a distinct
+`Agent{client: "mcp-N"}` origin. `begin_work` takes the name from MCP client info. Call it before
+writing and call `end_work` when done. `Connection::drop` calls `forget` to release ownership and
+remove the connection's Stop marker.
 
-**Gesture ownership.** `Connection::drop` cancels a gesture owned by that connection's origin, so a crashed agent cannot leave the editor Busy once its socket closes.
+After `stopped_by_user`, wait for the user's instruction before calling `begin_work` again. If
+`begin_work` is the first attempt after Stop, it delivers that error once. If a write already
+delivered the error, the next acquisition can proceed immediately when the user is idle.
 
 **Tool results.** Only successes carry `structuredContent`, validated against the advertised `outputSchema`.
 On failure, `isError: true` accompanies one text block containing the [JSON error envelope](agent-api.md#errors).
@@ -379,11 +387,11 @@ gesture label. The CLI prints the envelope to stderr and exits with status 1.
 
 ## 4. Testing summary
 1. **Core unit and property tests (no GPU, no nsh):**
-   - serde round-trip of every Command
+   - serde round-trip of every public Command
    - batch atomicity (failing command k ⇒ the document is byte-identical)
    - the undo/redo law (proptest over random sequences)
    - gesture coalescing and cancel
-   - Busy rejection, user preemption, lease expiry, lost pointer-up recovery and no-op publication checks
+   - exclusive control, Busy rejection, Stop rollback, lost pointer-up recovery and no-op publication checks
    - id rules
    - hit-test (z-order, clip, locked, hidden, handles)
    - tool machine driven by synthetic `InputEvent`s (create rect, move, resize with Shift)
@@ -402,7 +410,7 @@ gesture label. The CLI prints the envelope to stderr and exits with status 1.
    - press every Select or menu the shell adds
 4. **Agent E2E (`cargo test -p kyanbasu-agent`).** An in-process Session plus the server on a temp `KYANBASU_AGENT_SOCKET`,
    connected with an rmcp client over `UnixStream`:
-   1. `tools/list`
+   1. `tools/list`, `begin_work`, `end_work`, Stop notification and disconnect recovery
    2. `dispatch` a card (frame, gradient rounded rect with shadow, ellipse, text with Japanese characters)
    3. `query_nodes` / `get_node` bounds
    4. a failing batch leaves `rev` unchanged
@@ -442,16 +450,8 @@ that pass, and the `--mcp` bridge was exercised only through the duplex test in 
 
 **Verified after the B1/B2/N1/N2/N10 fixes (2026-12-19).** `cargo test --workspace` passes (core engine 14, input 13,
 render 9, agent unit 1 and e2e 1); native `cargo test` 3/3; `nsh check`; `nsh test` 8/8. A live `apple-ship dev`
-session, driven through `--mcp` plus real keyboard and mouse input, confirmed: a user Escape or canvas click ends an agent
-drag or `begin_gesture` and the agent's next `pointer_up` or `commit_gesture` returns a non-Busy result
-(`DispatchOk` or `no_active_gesture`); inspector edits succeed after the cancel; a lost pointer-up no longer blocks the next
-click; 300 repeated hovers leave `seq` and the change log unchanged, and alternating hovers advance `seq` without
-`resync_required`; an agent fill survives a later inspector stroke edit. While an agent gesture is still open,
-inspector edits are rejected with a "gesture in progress" alert until the user cancels or the lease expires.
-Not exercised live: about 10 s of physical mouse motion for N10 (simulated hovers were used), and `apple-ship deploy`
-and `ship`. The reviewer found no blocking issues. Known limits kept as designed: lease expiry fires on any foreign
-dispatch including hover, and a foreign agent's `pointer_move` or `pointer_up` during another origin's drag is
-ignored rather than returning Busy.
+session confirmed lost pointer-up recovery, hover log behaviour and preservation of an agent fill
+across a later inspector stroke edit. The exclusive control changes came after this live verification.
 
 **Pins as built.** `nsh.json` `>=0.10, <0.11`; `nsh-core`/`nsh-gpu` 0.10.0; one `wgpu 30.0.2` in `Cargo.lock`; rmcp
 `=3.16.0` (features `server`, `client`, `transport-io`, `transport-async-rw`, `macros`, `schemars`); parley 0.14.0;
@@ -468,14 +468,14 @@ swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.0` in `ext/kyanbasu-native
 
 **Fixed in `4d3da28`**
 
-- **B2** User cancellation and the agent idle lease recover stalled gestures.
+- **B2** The current recovery rules are in §2.1.
 - **N1** A fresh press cancels the same origin's unfinished drag before hit-testing.
 - **N10** No-op batches skip publication. Hover changes reach local readers without evicting agent log entries.
 
 **Fixed in `819effa`**
 
 - **B1** Tool errors carry typed JSON in a single text block and omit `structuredContent`. The agent e2e
-  validates successes against all 13 advertised schemas and checks the error envelope. Two TypeScript
+  validates successes against the advertised schemas and checks the error envelope. Two TypeScript
   SDK 1.30.0 clients using the deployed `Kyanbasu --mcp` bridge recovered the Busy gesture label and
   validation field path. The CLI returned exit status 1 with JSON on stderr for validation and export failures.
 

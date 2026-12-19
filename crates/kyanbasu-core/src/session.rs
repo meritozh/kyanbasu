@@ -9,12 +9,10 @@ use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
-    time::{Duration, Instant},
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 const LOG_SIZE: usize = 4096;
-const AGENT_GESTURE_LEASE: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Change {
     pub seq: u64,
@@ -65,10 +63,51 @@ struct Editor {
     redo: Vec<Entry>,
     log: VecDeque<Change>,
     evicted_through: u64,
-    agent_activity: Instant,
+    stopped: HashMap<String, bool>, // revoked id -> notified
     subscribers: Vec<UnboundedSender<Changed>>,
 }
+
+fn agent_working(agent: &AgentRef) -> DispatchError {
+    DispatchError::new(
+        ErrorKind::AgentWorking {
+            agent: agent.clone(),
+        },
+        format!("{} is working", agent.name),
+    )
+}
+
+fn stopped_by_user() -> DispatchError {
+    DispatchError::new(
+        ErrorKind::StoppedByUser,
+        "The user stopped you. Stop working and wait for the user's instruction; call begin_work only after they tell you to continue.",
+    )
+}
+
+fn busy(g: &GestureInfo) -> DispatchError {
+    DispatchError::new(
+        ErrorKind::Busy {
+            gesture_label: g.label.clone(),
+        },
+        "gesture in progress",
+    )
+}
+
 impl Editor {
+    fn check_agent(&mut self, id: &str) -> ResultOf<()> {
+        if let Some(notified) = self.stopped.get_mut(id) {
+            *notified = true;
+            return Err(stopped_by_user());
+        }
+        match &self.current.state.control {
+            Controller::User => Err(DispatchError::new(
+                ErrorKind::NotInControl,
+                "call begin_work first",
+            )),
+            Controller::Agent(a) if a.id == id => Ok(()),
+            Controller::Agent(a) => Err(agent_working(a)),
+        }
+    }
+
     fn commit_history(
         &mut self,
         reset: bool,
@@ -244,7 +283,7 @@ impl Session {
                 redo: vec![],
                 log: VecDeque::new(),
                 evicted_through: 0,
-                agent_activity: Instant::now(),
+                stopped: HashMap::new(),
                 subscribers: vec![],
             }),
             published: ArcSwap::from_pointee(snapshot),
@@ -310,30 +349,127 @@ impl Session {
         expected_rev: Option<u64>,
         label: Option<String>,
     ) -> ResultOf<DispatchOk> {
-        // Keep writers serialized through publication. Readers retain an immutable
-        // snapshot even during open/save. Wakers may re-enter dispatch.
+        self.with_editor(|editor| {
+            if let Origin::Agent { client } = &origin {
+                editor.check_agent(client)?;
+            }
+            for (i, cmd) in cmds.iter().enumerate() {
+                // Rust callers also go through this gate, even though the wire
+                // format cannot express SetControl.
+                if matches!(cmd, Command::SetControl(_)) {
+                    return Err(DispatchError::invalid("commands", "private command").at(i));
+                }
+                if !matches!(origin, Origin::Agent { .. })
+                    && let Controller::Agent(a) = &editor.current.state.control
+                    && !cmd.view_only()
+                    && !matches!(cmd, Command::Input { .. })
+                {
+                    return Err(agent_working(a).at(i));
+                }
+            }
+            self.apply_locked(editor, origin, cmds, expected_rev, label)
+        })
+    }
+
+    pub fn acquire(&self, agent: AgentRef) -> ResultOf<Controller> {
+        self.with_editor(|editor| {
+            let state = &editor.current.state;
+            if let Controller::Agent(owner) = &state.control {
+                return if owner.id == agent.id {
+                    Ok(state.control.clone())
+                } else {
+                    Err(agent_working(owner))
+                };
+            }
+            if let Some(g) = &state.gesture {
+                return Err(busy(g));
+            }
+            if agent.kind == AgentKind::External
+                && let Some(notified @ false) = editor.stopped.get_mut(&agent.id)
+            {
+                *notified = true;
+                return Err(stopped_by_user());
+            }
+            editor.stopped.remove(&agent.id);
+            let origin = Origin::Agent {
+                client: agent.id.clone(),
+            };
+            let label = format!("{} took control", agent.name);
+            let control = Controller::Agent(agent);
+            self.apply_locked(
+                editor,
+                origin,
+                vec![Command::SetControl(control.clone())],
+                None,
+                Some(label),
+            )?;
+            Ok(control)
+        })
+    }
+
+    pub fn release(&self, id: &str) -> ResultOf<Controller> {
+        self.with_editor(|editor| {
+            self.return_control(editor, Some(id));
+            Ok(editor.current.state.control.clone())
+        })
+    }
+
+    pub fn revoke(&self) -> Option<AgentRef> {
+        self.with_editor(|editor| self.return_control(editor, None))
+    }
+
+    pub fn forget(&self, id: &str) {
+        self.with_editor(|editor| {
+            self.return_control(editor, Some(id));
+            editor.stopped.remove(id);
+        });
+    }
+
+    // Only Stop (no releasing id) may take control from another origin.
+    fn return_control(&self, editor: &mut Editor, releasing: Option<&str>) -> Option<AgentRef> {
+        let Controller::Agent(agent) = &editor.current.state.control else {
+            return None;
+        };
+        let agent = agent.clone();
+        let (origin, label) = match releasing {
+            Some(id) if id != agent.id => return None,
+            Some(_) => (
+                Origin::Agent {
+                    client: agent.id.clone(),
+                },
+                "Control returned",
+            ),
+            None => {
+                editor.stopped.insert(agent.id.clone(), false);
+                (Origin::Ui, "Stopped by user")
+            }
+        };
+        let mut cmds = vec![];
+        if editor.current.state.gesture.is_some() {
+            cmds.push(Command::CancelGesture);
+        }
+        cmds.push(Command::SetControl(Controller::User));
+        self.apply_locked(editor, origin, cmds, None, Some(label.into()))
+            .expect("cancelling an owned gesture restores a validated document");
+        Some(agent)
+    }
+
+    pub fn check_agent(&self, id: &str) -> ResultOf<()> {
+        self.editor.lock().check_agent(id)
+    }
+
+    /// Rendering runs outside the writer lock. Recheck ownership at the file write.
+    pub fn write_export(&self, id: &str, path: &std::path::Path, bytes: &[u8]) -> ResultOf<()> {
+        let mut editor = self.editor.lock();
+        editor.check_agent(id)?;
+        std::fs::write(path, bytes).map_err(|e| DispatchError::new(ErrorKind::Io, e.to_string()))
+    }
+
+    fn with_editor<T>(&self, update: impl FnOnce(&mut Editor) -> T) -> T {
+        // Serialize writes through publication. Wakers may re-enter dispatch.
         let mut editor = self.editor.lock();
         let seq = self.published.load().seq;
-        // Expiry is independent of the incoming batch, even if that batch fails
-        // validation. An explicit user cancel already performs the rollback.
-        if let Some(g) = &editor.current.state.gesture
-            && matches!(g.origin, Origin::Agent { .. })
-            && g.origin != origin
-            && editor.agent_activity.elapsed() >= AGENT_GESTURE_LEASE
-            && !(matches!(origin, Origin::Ui | Origin::Input)
-                && matches!(cmds.as_slice(), [Command::CancelGesture])
-                && expected_rev.is_none_or(|r| r == self.published.load().rev))
-        {
-            let owner = g.origin.clone();
-            self.apply_locked(
-                &mut editor,
-                owner,
-                vec![Command::CancelGesture],
-                None,
-                Some("Gesture expired".into()),
-            )?;
-        }
-        let result = self.apply_locked(&mut editor, origin, cmds, expected_rev, label);
+        let result = update(&mut editor);
         let published = self.published.load().seq != seq;
         drop(editor);
         if published {
@@ -408,44 +544,41 @@ impl Session {
         // batch), then apply through the same validation and history path.
         let mut pending: VecDeque<_> = cmds.into_iter().enumerate().collect();
         while let Some((i, mut cmd)) = pending.pop_front() {
+            if !matches!(origin, Origin::Agent { .. })
+                && matches!(draft.state.control, Controller::Agent(_))
+                && let Command::Input { event } = &cmd
+                && !matches!(event, InputEvent::Wheel { .. } | InputEvent::Pinch { .. })
+            {
+                continue;
+            }
             if let Some(g) = &draft.state.gesture {
                 let owner = g.origin == origin;
-                let foreign_agent = !owner && matches!(origin, Origin::Agent { .. });
                 match &cmd {
-                    // Retry the press against the restored document and camera.
+                    // Retry a lost pointer-up against the restored scene.
                     Command::Input {
                         event: InputEvent::PointerDown { .. },
-                    } if (owner && draft.state.input.dragging())
-                        || (origin == Origin::Input
-                            && matches!(g.origin, Origin::Agent { .. })) =>
-                    {
+                    } if owner && draft.state.input.dragging() => {
                         pending.push_front((i, cmd));
                         cmd = Command::CancelGesture;
                     }
-                    // Late agent events must never drive a replacement drag.
+                    // The public gate excludes cancellation by a viewer.
+                    Command::CancelGesture => {}
                     Command::Input {
-                        event: InputEvent::PointerMove { .. } | InputEvent::PointerUp { .. },
-                    } if foreign_agent && draft.state.input.dragging() => continue,
-                    Command::CommitGesture if foreign_agent => return Err(no_active_gesture(i)),
-                    Command::CancelGesture if matches!(origin, Origin::Ui | Origin::Input) => {}
-                    Command::Input { event }
-                        if draft.state.input.allows_foreign_input(&origin, event) => {}
+                        event:
+                            InputEvent::Hover { .. }
+                            | InputEvent::Wheel { .. }
+                            | InputEvent::Pinch { .. },
+                    } => {}
+                    Command::Input { .. } if !draft.state.input.dragging() => {}
                     _ if cmd.editor_only() => {}
                     _ if owner
                         && !cmd.standalone()
                         && !matches!(cmd, Command::BeginGesture { .. }) => {}
-                    _ => {
-                        return Err(DispatchError::new(
-                            ErrorKind::Busy {
-                                gesture_label: g.label.clone(),
-                            },
-                            "gesture in progress",
-                        )
-                        .at(i));
-                    }
+                    _ => return Err(busy(g).at(i)),
                 }
             }
             match cmd {
+                Command::SetControl(control) => draft.state.control = control,
                 Command::Input { event } => {
                     draft.prune();
                     let doc = &draft.version.doc;
@@ -510,8 +643,10 @@ impl Session {
                         (Document::default(), None)
                     };
                     let viewport = draft.state.viewport;
+                    let control = draft.state.control;
                     draft = Draft::new(doc, draft.meta.generation + 1);
                     draft.state.viewport = viewport;
+                    draft.state.control = control;
                     draft.meta.path = path;
                     reset = true;
                     rebuild = true;
@@ -571,15 +706,6 @@ impl Session {
         let rev = previous.rev + u64::from(rebuild);
         let seq = previous.seq + 1;
         draft.state.cursor = draft.state.cursor_kind();
-        if matches!(origin, Origin::Agent { .. })
-            && draft
-                .state
-                .gesture
-                .as_ref()
-                .is_some_and(|g| g.origin == origin)
-        {
-            editor.agent_activity = Instant::now();
-        }
         if !rebuild
             && entries.is_empty()
             && draft.state == previous.state
