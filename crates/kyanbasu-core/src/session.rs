@@ -255,7 +255,7 @@ impl Draft {
             Command::SetLayerExpanded { ids, expanded } => {
                 for id in ids {
                     require(
-                        matches!(doc.get(&id)?.kind, NodeKind::Frame { .. }),
+                        !doc.get(&id)?.kind.children().is_empty() || matches!(doc.get(&id)?.kind, NodeKind::Frame { .. } | NodeKind::Group { .. }),
                         "frame",
                     )?;
                     if expanded {

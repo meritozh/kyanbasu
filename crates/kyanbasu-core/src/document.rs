@@ -165,8 +165,44 @@ impl Document {
             if let Some(width) = width { n.props.width = width; }
             if let Some(height) = height { n.props.height = height; }
         }
-        !updates.is_empty()
+        let mut changed = !updates.is_empty();
+        // Fit groups bottom-up. Children are shifted in group-local space and
+        // the group's centre is moved in its parent space, preserving world corners.
+        let mut groups: Vec<_> = self.nodes.iter().filter_map(|(id, n)| matches!(n.kind, NodeKind::Group { .. }).then_some(id.clone())).collect();
+        groups.sort_by_key(|id| self.depth(id));
+        groups.reverse();
+        for id in groups {
+            let children = self.nodes[&id].kind.children().to_vec();
+            if children.is_empty() {
+                let parent = self.nodes[&id].parent.clone();
+                self.siblings(parent.as_deref(), self.nodes[&id].rev).retain(|x| x != &id);
+                self.nodes.remove(&id);
+                self.retired.insert(id);
+                changed = true;
+                continue;
+            }
+            let mut bounds: Option<Rect> = None;
+            for child in &children {
+                let n = &self.nodes[child];
+                let t = Affine::translate(n.x + n.width/2., n.y + n.height/2.)
+                    .mul(Affine::rotate_deg(n.rotation)).mul(Affine::translate(-n.width/2., -n.height/2.));
+                let ps = [Point{x:0.,y:0.}, Point{x:n.width,y:0.}, Point{x:n.width,y:n.height}, Point{x:0.,y:n.height}].map(|p| t.apply(p));
+                let r = Rect { x: ps.iter().map(|p|p.x).fold(f64::INFINITY,f64::min), y: ps.iter().map(|p|p.y).fold(f64::INFINITY,f64::min), width: ps.iter().map(|p|p.x).fold(f64::NEG_INFINITY,f64::max)-ps.iter().map(|p|p.x).fold(f64::INFINITY,f64::min), height: ps.iter().map(|p|p.y).fold(f64::NEG_INFINITY,f64::max)-ps.iter().map(|p|p.y).fold(f64::INFINITY,f64::min) };
+                bounds = Some(bounds.map_or(r, |b| b.union(r)));
+            }
+            let u = bounds.unwrap();
+            let g = self.nodes[&id].clone();
+            if u.x.abs() > 1e-9 || u.y.abs() > 1e-9 || (g.width-u.width).abs() > 1e-9 || (g.height-u.height).abs() > 1e-9 {
+                for child in &children { let n = self.edit(child, g.rev); n.props.x -= u.x; n.props.y -= u.y; }
+                let centre = Affine::translate(g.x + g.width/2., g.y + g.height/2.).mul(Affine::rotate_deg(g.rotation)).apply(Point{x:u.x+u.width/2., y:u.y+u.height/2.});
+                let n = self.edit(&id, g.rev); n.props.x = centre.x - u.width/2.; n.props.y = centre.y - u.height/2.; n.props.width = u.width.max(0.01); n.props.height = u.height.max(0.01);
+                changed = true;
+            }
+        }
+        changed
     }
+
+    fn depth(&self, id: &str) -> usize { let mut d=0; let mut p=self.nodes[id].parent.as_deref(); while let Some(x)=p { d+=1; p=self.nodes[x].parent.as_deref(); } d }
 
     fn world_transform(&self, id: &str) -> ResultOf<Affine> {
         let mut chain = vec![];
@@ -189,6 +225,11 @@ impl Document {
 
     fn world_aabb(&self, id: &str) -> ResultOf<Rect> {
         let n = self.get(id)?;
+        if matches!(n.kind, NodeKind::Group { .. }) {
+            let mut out = None;
+            for child in n.kind.children() { let r = self.world_aabb(child)?; out = Some(out.map_or(r, |a: Rect| a.union(r))); }
+            return Ok(out.unwrap_or(Rect { x:n.x, y:n.y, width:n.width, height:n.height }));
+        }
         let t = self.world_transform(id)?;
         let corners = [
             t.apply(Point { x: 0., y: 0. }), t.apply(Point { x: n.width, y: 0. }),
@@ -218,7 +259,7 @@ impl Document {
         n.parent = parent;
         n.rev = rev;
         created.push(n.id.clone());
-        if let NodeKind::Frame { children, .. } = &mut n.props.kind {
+        if let Some(children) = n.props.kind.children_mut() {
             for child in children {
                 *child = self.duplicate(child, Some(n.id.clone()), rev, created)?;
             }
@@ -243,6 +284,7 @@ impl Document {
                 let (_, depth) = self.target(parent.as_deref())?;
                 require(depth < MAX_DEPTH, "depth")?;
                 require(node.kind.children().is_empty(), "children")?;
+                require(!matches!(node.kind, NodeKind::Group { .. }), "children")?;
                 node.normalize_rotation()?;
                 node.validate()?;
                 let id = self.allocate(id)?;
@@ -361,6 +403,78 @@ impl Document {
                     node.props.rotation = normalize_rotation(world.rotation_deg() + by - parent_rot)?;
                     node.validate()?;
                 }
+            }
+            Command::GroupNodes { ids, id, name } => {
+                let members = self.top_level(&ids)?;
+                let parent = self.nodes[&members[0]].parent.clone();
+                require(members.iter().all(|x| self.nodes[x].parent == parent), "ids")?;
+                for x in &members { self.ancestry(Some(x))?; }
+                let list = self.siblings(parent.as_deref(), rev).clone();
+                let front = members.iter().max_by_key(|x| list.iter().position(|y| y == *x).unwrap()).unwrap().clone();
+                let index = list.iter().position(|x| x == &front).unwrap();
+                let gid = self.allocate(id)?;
+                let mut local_bounds: Option<Rect> = None;
+                for child in &members {
+                    let n = &self.nodes[child];
+                    let t = Affine::translate(n.x+n.width/2., n.y+n.height/2.).mul(Affine::rotate_deg(n.rotation)).mul(Affine::translate(-n.width/2.,-n.height/2.));
+                    let ps=[Point{x:0.,y:0.},Point{x:n.width,y:0.},Point{x:n.width,y:n.height},Point{x:0.,y:n.height}].map(|p|t.apply(p));
+                    let r=Rect{x:ps.iter().map(|p|p.x).fold(f64::INFINITY,f64::min),y:ps.iter().map(|p|p.y).fold(f64::INFINITY,f64::min),width:ps.iter().map(|p|p.x).fold(f64::NEG_INFINITY,f64::max)-ps.iter().map(|p|p.x).fold(f64::INFINITY,f64::min),height:ps.iter().map(|p|p.y).fold(f64::NEG_INFINITY,f64::max)-ps.iter().map(|p|p.y).fold(f64::INFINITY,f64::min)};
+                    local_bounds=Some(local_bounds.map_or(r,|a|a.union(r)));
+                }
+                let bounds=local_bounds.unwrap();
+                let g = Node { id: gid.clone(), parent: parent.clone(), rev, props: NodeInit { kind: NodeKind::Group { children: vec![] }, name: name.unwrap_or_else(|| "Group".into()), x: 0., y: 0., width: 0.01, height: 0.01, rotation: 0., corner_radius: [0.;4], opacity: 1., visible: true, locked: false, fills: vec![], stroke: None, shadow: None } };
+                let mut g = g;
+                g.props.x=bounds.x; g.props.y=bounds.y; g.props.width=bounds.width.max(0.01); g.props.height=bounds.height.max(0.01);
+                self.nodes.insert(gid.clone(), Arc::new(g)); created.push(gid.clone());
+                self.siblings(parent.as_deref(), rev).retain(|x| !members.contains(x));
+                let group = self.nodes.get_mut(&gid).unwrap();
+                Arc::make_mut(group).props.kind.children_mut().unwrap().extend(members.iter().cloned());
+                for child in &members { let n=Arc::make_mut(self.nodes.get_mut(child).unwrap()); n.props.x-=bounds.x; n.props.y-=bounds.y; n.parent = Some(gid.clone()); }
+                let list = self.siblings(parent.as_deref(), rev);
+                list.insert(index.min(list.len()), gid);
+            }
+            Command::UngroupNodes { ids } => {
+                let groups = self.top_level(&ids)?;
+                for gid in groups {
+                    require(matches!(self.nodes[&gid].kind, NodeKind::Group { .. }), "ids")?;
+                    self.ancestry(Some(&gid))?;
+                    let g = self.nodes[&gid].clone();
+                    let parent = g.parent.clone();
+                    let index = self.siblings(parent.as_deref(), rev).iter().position(|x| x == &gid).unwrap();
+                    let children = g.kind.children().to_vec();
+                    let gt = Affine::translate(g.x + g.width/2., g.y + g.height/2.).mul(Affine::rotate_deg(g.rotation)).mul(Affine::translate(-g.width/2., -g.height/2.));
+                    for child in &children {
+                        let c = self.nodes[child].clone();
+                        let ct = Affine::translate(c.x+c.width/2.,c.y+c.height/2.).mul(Affine::rotate_deg(c.rotation)).mul(Affine::translate(-c.width/2.,-c.height/2.));
+                        let wt = gt.mul(ct); let centre=wt.apply(Point{x:c.width/2.,y:c.height/2.});
+                        let n = self.edit(child, rev); n.parent=parent.clone(); n.props.x=centre.x-c.width/2.; n.props.y=centre.y-c.height/2.; n.props.rotation=normalize_rotation(wt.rotation_deg())?; n.props.opacity=(n.opacity*g.opacity).clamp(0.,1.); n.props.visible &= g.visible;
+                    }
+                    self.siblings(parent.as_deref(), rev).retain(|x| x != &gid);
+                    let list=self.siblings(parent.as_deref(), rev); list.splice(index..index, children.iter().cloned());
+                    self.nodes.remove(&gid); self.retired.insert(gid);
+                }
+            }
+            Command::AlignNodes { ids, align, to } => {
+                let ids=self.top_level(&ids)?; let target=to.unwrap_or(if ids.len()==1 { AlignTarget::Parent } else { AlignTarget::Selection });
+                let mut rects=ids.iter().map(|id| self.world_aabb(id)).collect::<Result<Vec<_>,_>>()?;
+                let reference=match target { AlignTarget::Selection => rects.iter().copied().reduce(Rect::union).unwrap(), AlignTarget::Parent => { let p=self.nodes[&ids[0]].parent.clone().ok_or_else(|| DispatchError::invalid("to", "root has no parent"))?; self.world_aabb(&p)? } };
+                for (id,r) in ids.iter().zip(rects.drain(..)) {
+                    let delta=match align { Align::Left=>reference.x-r.x, Align::Center=>reference.x+reference.width/2.-r.x-r.width/2., Align::Right=>reference.x+reference.width-r.x-r.width, Align::Top=>reference.y-r.y, Align::Middle=>reference.y+reference.height/2.-r.y-r.height/2., Align::Bottom=>reference.y+reference.height-r.y-r.height };
+                    let (dx,dy)=if matches!(align,Align::Left|Align::Center|Align::Right) {(delta,0.)} else {(0.,delta)};
+                    let parent=self.nodes[id].parent.clone().map_or(Ok(Affine::IDENTITY), |p| self.world_transform(&p))?;
+                    let v=parent.inverse().ok_or_else(parent_error)?.linear_apply(Vec2{x:dx,y:dy}); let n=self.edit(id,rev); n.props.x+=v.x; n.props.y+=v.y;
+                }
+            }
+            Command::DistributeNodes { ids, axis, spacing } => {
+                let ids=self.top_level(&ids)?; require(ids.len()>=3 || (ids.len()>=2 && spacing.is_some()), "ids")?;
+                if let Some(s)=spacing { require(s.is_finite() && s>=0., "spacing")?; }
+                let mut items=ids.iter().map(|id| Ok((id.clone(),self.world_aabb(id)?))).collect::<Result<Vec<_>,DispatchError>>()?;
+                items.sort_by(|a,b| { let ca=if matches!(axis,DistributionAxis::Horizontal){a.1.x+a.1.width/2.}else{a.1.y+a.1.height/2.}; let cb=if matches!(axis,DistributionAxis::Horizontal){b.1.x+b.1.width/2.}else{b.1.y+b.1.height/2.}; ca.partial_cmp(&cb).unwrap() });
+                let mut positions=vec![];
+                if let Some(s)=spacing { let mut p=if matches!(axis,DistributionAxis::Horizontal){items[0].1.x+items[0].1.width+s}else{items[0].1.y+items[0].1.height+s}; for (_,r) in items.iter().skip(1) { positions.push(p); p += if matches!(axis,DistributionAxis::Horizontal){r.width+s}else{r.height+s}; } }
+                else { let first=&items[0].1; let last=&items[items.len()-1].1; let available=if matches!(axis,DistributionAxis::Horizontal){last.x-(first.x+first.width)}else{last.y-(first.y+first.height)}; let gaps=items.len()-1; let gap=available/(gaps as f64); let mut p=if matches!(axis,DistributionAxis::Horizontal){first.x+first.width+gap}else{first.y+first.height+gap}; for (_,r) in items.iter().skip(1).take(gaps-1){positions.push(p); p+=if matches!(axis,DistributionAxis::Horizontal){r.width+gap}else{r.height+gap};} }
+                let count = if spacing.is_some() { items.len()-1 } else { items.len()-2 };
+                for ((id,r),p) in items.iter().skip(1).take(count).zip(positions) { let current=if matches!(axis,DistributionAxis::Horizontal){r.x}else{r.y}; let d=p-current; let parent=self.nodes[id].parent.clone().map_or(Ok(Affine::IDENTITY), |x|self.world_transform(&x))?; let v=parent.inverse().ok_or_else(parent_error)?.linear_apply(if matches!(axis,DistributionAxis::Horizontal){Vec2{x:d,y:0.}}else{Vec2{x:0.,y:d}}); let n=self.edit(id,rev); n.props.x+=v.x;n.props.y+=v.y; }
             }
             Command::SetDocumentName { name } => self.name = name,
             _ => unreachable!("not a document command"),

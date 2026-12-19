@@ -65,7 +65,8 @@ impl Document {
                 let node = &self.nodes[id];
                 let mut value = serde_json::to_value(node).expect("validated node");
                 value.as_object_mut().unwrap().remove("parent");
-                if let NodeKind::Frame { children, .. } = &node.kind {
+                if !node.kind.children().is_empty() {
+                    let children = node.kind.children();
                     value["children"] = Value::Array(self.nested(children, depth - 1));
                 }
                 value
@@ -148,7 +149,7 @@ impl Document {
         node.props.normalize_rotation()?;
         node.parent = parent;
         if let Some(nested) = nested {
-            let NodeKind::Frame { children, .. } = &mut node.props.kind else {
+            let Some(children) = node.props.kind.children_mut() else {
                 return Err(DispatchError::invalid(
                     "children",
                     "only frames own children",

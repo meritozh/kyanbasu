@@ -15,7 +15,7 @@ function Row(props: { row: Layer }) {
       classList={{ "bg-accent": selected() }}
       style={{ paddingLeft: Math.min(60, row().depth * 14) }}
     >
-      <If when={row().kind === "frame"} else={<View class="w-6" />}>
+      <If when={row().kind === "frame" || row().kind === "group"} else={<View class="w-6" />}>
         <Action
           variant="compact"
           icon={row().expanded ? "collapse" : "expand"}

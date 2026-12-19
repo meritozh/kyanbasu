@@ -278,7 +278,7 @@ impl Scene {
                     clip_aabb: a.clip_aabb,
                 },
             );
-            if visible {
+            if visible && !matches!(n.kind, NodeKind::Group { .. }) {
                 list.push(DisplayItem {
                     node: n.clone(),
                     transform,
@@ -291,12 +291,10 @@ impl Scene {
                     text: layout,
                 });
             }
-            if let NodeKind::Frame {
-                children,
-                clip_content,
-            } = &n.kind
-            {
-                let (clip, clip_aabb) = if *clip_content {
+            if !n.kind.children().is_empty() {
+                let clip_content = matches!(&n.kind, NodeKind::Frame { clip_content: true, .. });
+                let children = n.kind.children();
+                let (clip, clip_aabb) = if clip_content {
                     let inv = transform.inverse().unwrap_or(Affine::IDENTITY);
                     let parent = a.clip;
                     let index = clips.len() as u32 + 1;
@@ -322,6 +320,13 @@ impl Scene {
                     clip_aabb,
                 };
                 stack.extend(children.iter().rev().map(|child| (child, next)));
+            }
+        }
+        let group_ids: Vec<_> = doc.nodes.iter().filter_map(|(id,n)| matches!(n.kind,NodeKind::Group{..}).then_some(id)).collect();
+        for id in group_ids {
+            let children = doc.nodes[id].kind.children();
+            if let Some(r) = children.iter().filter_map(|c| geometry.get(c).map(|g| g.aabb)).reduce(Rect::union) {
+                if let Some(g) = geometry.get_mut(id) { g.aabb = r; }
             }
         }
         Self {

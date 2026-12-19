@@ -54,6 +54,18 @@ pub enum SelectionMode {
     Toggle,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    Left, Center, Right, Top, Middle, Bottom,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlignTarget { Selection, Parent }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DistributionAxis { Horizontal, Vertical }
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Modifiers {
@@ -162,6 +174,10 @@ pub enum Command {
         by: f64,
         pivot: Option<Point>,
     },
+    GroupNodes { ids: Vec<NodeId>, id: Option<NodeId>, name: Option<String> },
+    UngroupNodes { ids: Vec<NodeId> },
+    AlignNodes { ids: Vec<NodeId>, align: Align, to: Option<AlignTarget> },
+    DistributeNodes { ids: Vec<NodeId>, axis: DistributionAxis, spacing: Option<f64> },
     DuplicateNodes {
         ids: Vec<NodeId>,
     },

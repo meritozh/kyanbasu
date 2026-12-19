@@ -472,4 +472,23 @@ layout failures, `io` for PNG write failures and `internal` for a failed worker 
 
 Dragging a `rotate` handle opens one `Rotate` gesture and creates one undo entry. Rotation is clockwise degrees in y-down space around the oriented box centre. Shift snaps a single node's absolute angle, or a multi-selection delta, to 15 degrees. A rotated single-node resize projects the pointer into local axes and keeps the opposite handle fixed. Multi-node resize keeps uniform and 90-degree-relative members exact. Other relative angles use the approximation `w' = w·hypot(sx·cosφ, sy·sinφ)` and `h' = h·hypot(sx·sinφ, sy·cosφ)` with rotation unchanged, so no skew is introduced.
 Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. `export_png` for a rotated node uses the axis-aligned bounds of its four transformed corners.
+
+### Groups and arrange
+
+`group_nodes` takes explicit `ids` and optionally `id` and `name`. It creates a group at the frontmost member's slot,
+reparents members while preserving their world corners, and fits the group to the oriented child boxes at transaction
+completion. Empty groups are retired in that same transaction. `ungroup_nodes` restores children at the group's slot,
+composing the group's transform, opacity and visibility into each child.
+
+`align_nodes` accepts `left`, `center`, `right`, `top`, `middle` or `bottom`. It aligns world AABBs to the selection,
+or to the parent for a one-node selection. `distribute_nodes` accepts `horizontal` or `vertical`, equalising AABB gaps
+or using an explicit non-negative `spacing`. All four commands are undoable document commands and reject locked nodes.
+For example, a deterministic agent batch is
+
+```json
+[{"type":"group_nodes","ids":["card-a","card-b"],"id":"cards"},
+ {"type":"align_nodes","ids":["cards"],"align":"center","to":"parent"}]
+```
+
+The same JSON is accepted by the CLI as `Kyanbasu --cli call dispatch '<json>'`.
 Translation-only text keeps the four horizontal atlas subpixel bins and snaps its pixel origin. Rotated text uses bin zero with linear mask sampling. Selection outlines and handles also snap in pixel space when their transform is translation-only, while rotated outlines retain their oriented geometry.

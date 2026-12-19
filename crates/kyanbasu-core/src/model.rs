@@ -97,6 +97,7 @@ pub enum TextSizing {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Frame,
+    Group,
     #[default]
     Rectangle,
     Ellipse,
@@ -122,6 +123,11 @@ pub enum NodeKind {
         children: Vec<NodeId>,
         #[serde(default = "yes")]
         clip_content: bool,
+    },
+    #[schemars(skip)]
+    Group {
+        #[serde(default)]
+        children: Vec<NodeId>,
     },
     #[default]
     #[serde(deserialize_with = "no_fields")]
@@ -159,26 +165,23 @@ impl NodeKind {
     pub fn tag(&self) -> Kind {
         match self {
             Self::Frame { .. } => Kind::Frame,
+            Self::Group { .. } => Kind::Group,
             Self::Rectangle => Kind::Rectangle,
             Self::Ellipse => Kind::Ellipse,
             Self::Text { .. } => Kind::Text,
         }
     }
     pub fn children(&self) -> &[NodeId] {
-        if let Self::Frame { children, .. } = self {
-            children
-        } else {
-            &[]
-        }
+        match self { Self::Frame { children, .. } | Self::Group { children } => children, _ => &[] }
     }
     pub fn children_mut(&mut self) -> Option<&mut Vec<NodeId>> {
         match self {
-            Self::Frame { children, .. } => Some(children),
+            Self::Frame { children, .. } | Self::Group { children } => Some(children),
             _ => None,
         }
     }
     pub fn accepts_child(&self, _child: &NodeKind) -> bool {
-        matches!(self, Self::Frame { .. })
+        matches!(self, Self::Frame { .. } | Self::Group { .. })
     }
 }
 
@@ -419,6 +422,9 @@ impl NodeInit {
             )?;
         }
         require(self.rotation.is_finite(), "rotation")?;
+        if matches!(self.kind, NodeKind::Group { .. }) {
+            require(self.fills.is_empty() && self.stroke.is_none() && self.shadow.is_none() && self.corner_radius == [0.; 4], "group")?;
+        }
         require(unit(self.opacity), "opacity")?;
         require(
             self.corner_radius.iter().all(|r| r.is_finite() && *r >= 0.)

@@ -43,6 +43,39 @@ fn select(id: &str) -> Command {
 }
 
 #[test]
+fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
+    let s = Session::new();
+    for (id, x) in [("a", 10.), ("b", 60.), ("c", 110.)] {
+        apply(&s, Command::CreateNode { id: Some(id.into()), parent: None, index: None, node: NodeInit { x, y: 20., width: 20., height: 10., rotation: 15., ..Default::default() } });
+    }
+    let a = s.node("a").unwrap().corners;
+    apply(&s, Command::GroupNodes { ids: vec!["a".into(), "b".into()], id: Some("g".into()), name: None });
+    assert_eq!(s.node("g").unwrap().node.kind.tag(), Kind::Group);
+    assert!(a.iter().zip(s.node("a").unwrap().corners).all(|(x,y)| (x.x-y.x).abs()<1e-9 && (x.y-y.y).abs()<1e-9));
+    apply(&s, Command::AlignNodes { ids: vec!["g".into(), "c".into()], align: Align::Top, to: None });
+    apply(&s, Command::UngroupNodes { ids: vec!["g".into()] });
+    assert!(s.node("g").is_none());
+    assert!(a.iter().zip(s.node("a").unwrap().corners).all(|(x,y)| (x.x-y.x).abs()<1e-9 && (x.y-y.y).abs()<1e-9));
+    apply(&s, Command::Undo);
+    assert!(s.node("g").is_some());
+    apply(&s, Command::Redo);
+    assert!(s.node("g").is_none());
+}
+
+#[test]
+fn group_commands_keep_the_default_exclusive_control_gate() {
+    let s = Session::new();
+    apply(&s, rect(Some("a")));
+    let c = Command::GroupNodes { ids: vec!["a".into()], id: None, name: None };
+    let owner = AgentRef { id: "agent".into(), name: "Agent".into(), kind: AgentKind::External };
+    s.acquire(owner.clone()).unwrap();
+    assert!(matches!(s.dispatch(Origin::Ui, vec![c.clone()], None).unwrap_err().kind, ErrorKind::AgentWorking { .. }));
+    assert!(matches!(s.dispatch(Origin::Agent { client: "other".into() }, vec![c.clone()], None).unwrap_err().kind, ErrorKind::AgentWorking { .. }));
+    s.revoke();
+    assert!(matches!(s.dispatch(Origin::Agent { client: owner.id }, vec![c], None).unwrap_err().kind, ErrorKind::StoppedByUser));
+}
+
+#[test]
 fn wire_commands() {
     let cases = json!([
     {"type":"create_node","id":"a","node":{"kind":"frame"}},

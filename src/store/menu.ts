@@ -1,7 +1,7 @@
 import { effect } from "nsh";
 import { Menu, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
-import { canEdit, dispatch, docMeta, history, selection } from "./editor";
+import { arrange, canEdit, dispatch, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 async function file(action: "new" | "open" | "save" | "saveAs") {
@@ -65,6 +65,11 @@ export function installMenu() {
       {
         label: "Arrange",
         submenu: [
+          { label: "Group", shortcut: "cmd+g", disabled: !canEdit() || selection().length < 1, onSelect: () => dispatch({ type: "group_nodes", ids: selection() }) },
+          { label: "Ungroup", shortcut: "cmd+shift+g", disabled: !canEdit() || !selection().length, onSelect: () => dispatch({ type: "ungroup_nodes", ids: selection() }) },
+          { type: "separator" },
+          ...(["left", "center", "right", "top", "middle", "bottom"] as const).map((align) => ({ label: "Align " + align, disabled: !canEdit() || !selection().length, onSelect: () => arrange("align_nodes", { align }) })),
+          ...(["horizontal", "vertical"] as const).map((axis) => ({ label: "Distribute " + axis, disabled: !canEdit() || selection().length < 3, onSelect: () => arrange("distribute_nodes", { axis }) })),
           {
             label: "Rotate 90° CW",
             disabled: !canEdit() || selection().length === 0,

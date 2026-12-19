@@ -9,6 +9,7 @@ import {
   nodes,
   type Node,
   type Paint,
+  arrange,
 } from "../store/editor";
 
 type Value = string | number | boolean | undefined;
@@ -311,6 +312,7 @@ function Properties() {
   return (
     <Scroll class="flex-1" testID="properties">
       <Layout />
+      <Arrange />
       <If when={nodes().every((n) => n.kind === "text")}>
         <Typography />
       </If>
@@ -321,6 +323,17 @@ function Properties() {
       </If>
     </Scroll>
   );
+}
+
+function Arrange() {
+  const ids = () => nodes().map((n) => n.id);
+  const action = (type: string, extra: Record<string, unknown> = {}) => arrange(type, extra);
+  return <Section title="Arrange">
+    <View class="flex-row gap-1"><Action label="Group" disabled={!canEdit() || !ids().length} onPress={() => action("group_nodes")} /><Action label="Ungroup" disabled={!canEdit() || !nodes().some((n) => n.kind === "group")} onPress={() => action("ungroup_nodes")} /></View>
+    <View class="flex-row gap-1">{(["left", "center", "right"] as const).map((align) => <Action label={align} disabled={!canEdit() || !ids().length} onPress={() => action("align_nodes", { align })} />)}</View>
+    <View class="flex-row gap-1">{(["top", "middle", "bottom"] as const).map((align) => <Action label={align} disabled={!canEdit() || !ids().length} onPress={() => action("align_nodes", { align })} />)}</View>
+    <View class="flex-row gap-1"><Action label="Distribute horizontal" disabled={!canEdit() || ids().length < 3} onPress={() => action("distribute_nodes", { axis: "horizontal" })} /><Action label="Distribute vertical" disabled={!canEdit() || ids().length < 3} onPress={() => action("distribute_nodes", { axis: "vertical" })} /></View>
+  </Section>;
 }
 
 export function Inspector() {

@@ -79,3 +79,9 @@ export function editPaint(edit: PaintEdit) {
 export function endScrub(cancel = false) {
   if (Kyanbasu.scrubbing()) dispatch({ type: cancel ? "cancel_gesture" : "commit_gesture" });
 }
+
+export function arrange(type: string, extra: Record<string, unknown> = {}) {
+  const ids = nodes().map((n) => n.id);
+  if (!canEdit() || !ids.length) return;
+  dispatch({ type, ids, ...extra });
+}
