@@ -303,8 +303,10 @@ its PID after switching agents on a live worker runtime. These tests need no CLI
 - Claude's `--setting-sources user` can load user hooks. The panel can mediate only requests forwarded
   by the CLI. The SDK checks the Codex MCP inventory at startup and relies on the CLI to honor it during turns.
 - Codex 0.178.0 reported no tool calls for the neutral `pwd` probe with strict MCP enabled.
-  This single probe cannot establish shell absence. Live `apply_patch` reached approval. Treat `view_image` as potentially
-  available. Stop cancelled a pending file approval. Cancellation during tool execution remains unverified.
+  This single probe cannot establish shell absence. Live `apply_patch` reached approval. A reviewer probe listed code-mode `exec`, `spawn_agent` and related
+  collaboration tools, `view_image`, `image_gen` and MCP resources; treat all as potentially available. Plain `exec` calls
+  emit no item event, so the panel cannot show them. `exec` or a spawned child calling `apply_patch` reached approval and was
+  declined. The SDK does not track `spawn_agent` child threads, and Stop interrupts only the parent turn. Stop cancelled a pending file approval. Cancellation during tool execution remains unverified.
 - SIGKILL bypasses shutdown. In packaged active-turn probes both bridges disappeared within 0.31 s,
   but Claude was still present at 6.042 s and Codex at 1.033 s. Both exited naturally in these runs.
   There is no guaranteed exit deadline. Stale private sockets can remain. A same-UID process can access a live socket.
