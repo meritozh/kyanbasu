@@ -25,6 +25,7 @@ use tokio::{
     task::{JoinHandle, JoinSet},
     time::timeout,
 };
+pub use tools::has_tool;
 
 fn socket_path() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("KYANBASU_AGENT_SOCKET") {

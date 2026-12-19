@@ -383,7 +383,7 @@ the listener aborts connections and calls `forget`. Panel tools reject file and 
 actions with `user_only`. The bridge uses `KYANBASU_NO_LAUNCH=1` to avoid relaunching the app.
 Stop revokes control synchronously, then sends ACP cancellation. Any terminal prompt reply within
 10 seconds preserves the conversation, including a normal turn end racing Stop. A timeout or protocol
-failure tears down the listener and adapter before another turn can start.
+failure tears down the listener and agent connection before another turn can start.
 
 After `stopped_by_user`, wait for the user's instruction before calling `begin_work` again. If
 `begin_work` is the first attempt after Stop, it delivers that error once. If a write already

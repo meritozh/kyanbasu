@@ -27,26 +27,28 @@ Executable paths:
 ### In-app Agent panel
 
 Kyanbasu is the ACP client. Select Claude (default) or Codex in **Agent** and send a message.
-The app looks for `npx` on PATH, then in the user's interactive login shell. It uses existing logins
-and launches the selected adapter on demand.
+The Rust acp-universe SDK starts the signed-in CLI on demand. Kyanbasu searches PATH and then
+the user's interactive login shell for an absolute executable path.
 
-| Agent | npm package | Required mode |
+| Agent | CLI | Permissions |
 |---|---|---|
-| Claude | `@agentclientprotocol/claude-agent-acp@0.118.1` | `default` |
-| Codex | `@zed-industries/codex-acp@0.16.0` | `read-only` |
+| Claude (default) | `claude -p` with stream JSON | Manual approval over stdio, built-in tools disabled, strict MCP config, user settings |
+| Codex | `codex app-server` | Read-only sandbox and on-request approval by the user, shell tool and web search configured off |
 
 For each ACP session the app supplies an MCP server named **`kyanbasu_panel`** running its own
 `Kyanbasu --mcp` on the private socket. Use that server for canvas work, even if another Kyanbasu
 server is configured. No global MCP registration is needed. Switching agents tears down the old
-session and clears its transcript. Codex uses the adapter's configured model. If the account cannot
-access it, the panel reports the provider error and returns control without switching models.
+session and clears its transcript. Both CLIs keep their configured models. A startup or prompt failure
+returns control and displays an error without switching models. Codex sessions fail to start if
+the returned approval policy or sandbox type differs from the requested settings.
 
-The panel disables Claude's built-in tools and Codex's shell tool. Asking for a shell command
-can therefore produce a refusal without a permission prompt. Codex can still request a file
-edit through `apply_patch`.
+A shell request can produce a refusal without a permission prompt. Codex may still request a
+file edit through `apply_patch`. The panel only sees requests the CLI forwards.
 
-Only a permission request identified by adapter metadata as a `kyanbasu_panel` tool call can receive
-automatic `allow_once`. Other requests, including shell commands, file changes, other servers and
+Automatic `allow_once` requires the active session and `toolCall._meta.acpUniverse.mcpServer.name`
+equal to `kyanbasu_panel`. Claude must report source `dynamic` and an exact `mcp__kyanbasu_panel__`
+name with a registered tool suffix. Codex must report source `codex_mcp_elicitation` and
+`codexApprovalKind` equal to `mcp_tool_call`. Other requests, including shell commands, file changes, other servers and
 unrecognized requests, go to the panel for a one-time decision. If there are no one-time options,
 the only choice is Deny. Stop cancels pending requests.
 

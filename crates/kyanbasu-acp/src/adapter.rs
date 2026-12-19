@@ -1,11 +1,14 @@
 use crate::Agent;
-use agent_client_protocol::{AcpAgent, AcpAgentConfig, v1::schema::*};
+use acp_claude::{ClaudeAgent, ClaudeConfig};
+use acp_codex::{CodexAgent, CodexConfig};
+use acp_core::{HarnessConfig, PermissionMode};
+use agent_client_protocol::{Client, DynConnectTo, v1::schema::*};
 use kyanbasu_agent::PrivateListener;
-use serde_json::json;
 use std::{
     env, fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tokio::{process::Command, sync::OnceCell};
 
@@ -14,64 +17,104 @@ pub const SERVER: &str = "kyanbasu_panel";
 #[derive(Clone)]
 pub struct AgentSpec {
     pub name: Agent,
-    pub program: PathBuf,
-    pub args: Vec<String>,
-    pub env: Vec<(String, String)>,
+    launch: Launch,
+}
+
+#[derive(Clone)]
+enum Launch {
+    Universe,
+    Custom(Arc<dyn Fn() -> DynConnectTo<Client> + Send + Sync>),
 }
 
 impl AgentSpec {
     pub fn new(name: Agent) -> Self {
-        let args: &[&str] = match name {
-            Agent::Claude => &["-y", "@agentclientprotocol/claude-agent-acp@0.118.1"],
-            Agent::Codex => &[
-                "-y",
-                "@zed-industries/codex-acp@0.16.0",
-                "-c",
-                "features.shell_tool=false",
-                "-c",
-                "web_search=\"disabled\"",
-            ],
-        };
         Self {
             name,
-            program: "npx".into(),
-            args: args.iter().map(|s| s.to_string()).collect(),
-            env: Vec::new(),
+            launch: Launch::Universe,
         }
     }
 
-    pub(crate) async fn launch(&self) -> Result<AcpAgent, String> {
-        let mut config = AcpAgentConfig::new(&self.program);
-        if self.program == Path::new("npx") {
-            static NPX: OnceCell<Option<AcpAgentConfig>> = OnceCell::const_new();
-            config = NPX
-                .get_or_init(resolve_npx)
-                .await
-                .clone()
-                .ok_or("npx not found")?;
+    pub fn custom(
+        name: Agent,
+        launch: impl Fn() -> DynConnectTo<Client> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name,
+            launch: Launch::Custom(Arc::new(launch)),
         }
-        Ok(AcpAgent::new(
-            config.args(&self.args).envs(self.env.clone()),
-        ))
+    }
+
+    pub(crate) async fn launch(&self, cwd: PathBuf) -> Result<DynConnectTo<Client>, String> {
+        if let Launch::Custom(make) = &self.launch {
+            return Ok(make());
+        }
+        let bin = resolve(self.name).await?;
+        Ok(match self.name {
+            Agent::Claude => DynConnectTo::new(ClaudeAgent::new(claude_config(bin, cwd))),
+            Agent::Codex => DynConnectTo::new(CodexAgent::new(codex_config(bin, cwd))),
+        })
     }
 }
 
-async fn resolve_npx() -> Option<AcpAgentConfig> {
-    let executable = |path: &PathBuf| {
-        path.is_absolute()
-            && path
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+fn claude_config(bin: PathBuf, cwd: PathBuf) -> ClaudeConfig {
+    HarnessConfig::new()
+        .with_binary(bin)
+        .with_cwd(cwd)
+        .with_permission_mode(PermissionMode::Ask)
+        .with_arg("--tools")
+        .with_arg("")
+        .with_arg("--strict-mcp-config")
+        .with_arg("--setting-sources")
+        .with_arg("user")
+        .into()
+}
+
+fn codex_config(bin: PathBuf, cwd: PathBuf) -> CodexConfig {
+    HarnessConfig::new()
+        .with_binary(bin)
+        .with_cwd(cwd)
+        .with_permission_mode(PermissionMode::Plan)
+        .with_arg("-c")
+        .with_arg("features.shell_tool=false")
+        .with_arg("-c")
+        .with_arg(r#"web_search="disabled""#)
+        .into()
+}
+
+async fn resolve(agent: Agent) -> Result<PathBuf, String> {
+    static CLAUDE: OnceCell<PathBuf> = OnceCell::const_new();
+    static CODEX: OnceCell<PathBuf> = OnceCell::const_new();
+    let (name, cache) = match agent {
+        Agent::Claude => ("claude", &CLAUDE),
+        Agent::Codex => ("codex", &CODEX),
     };
+    cache
+        .get_or_try_init(|| async {
+            find_cli(name)
+                .await
+                .ok_or_else(|| format!("{name} CLI not found"))
+        })
+        .await
+        .cloned()
+}
+
+fn executable(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+async fn find_cli(name: &str) -> Option<PathBuf> {
     let inherited = env::var_os("PATH").unwrap_or_default();
     if let Some(path) = env::split_paths(&inherited)
-        .map(|dir| dir.join("npx"))
-        .find(executable)
+        .map(|dir| dir.join(name))
+        .find(|path| executable(path))
     {
-        return Some(AcpAgentConfig::new(path));
+        return Some(path);
     }
     let output = Command::new(env::var_os("SHELL")?)
-        .args(["-lic", "command -v npx"])
+        .args(["-lic", &format!("command -v {name}")])
         .kill_on_drop(true)
         .output()
         .await
@@ -86,41 +129,86 @@ async fn resolve_npx() -> Option<AcpAgentConfig> {
             .last()?
             .trim(),
     );
-    if !executable(&path) {
-        return None;
-    }
-    let dirs = std::iter::once(path.parent()?.to_owned()).chain(env::split_paths(&inherited));
-    let child_path = env::join_paths(dirs).ok()?;
-    Some(AcpAgentConfig::new(path).env("PATH", child_path.to_str()?))
+    executable(&path).then_some(path)
 }
 
-pub fn new_session(agent: Agent, listener: &PrivateListener) -> io::Result<NewSessionRequest> {
+pub fn agent_dir() -> io::Result<PathBuf> {
     let cwd = env::home_dir()
         .ok_or_else(|| io::Error::other("missing home directory"))?
         .join("Library/Application Support/dev.kyanbasu.app/agent");
     fs::create_dir_all(&cwd)?;
-    let command = env::current_exe()?;
-    let mcp = McpServerStdio::new(SERVER, command)
+    Ok(cwd)
+}
+
+pub fn new_session(cwd: PathBuf, listener: &PrivateListener) -> io::Result<NewSessionRequest> {
+    let mcp = McpServerStdio::new(SERVER, env::current_exe()?)
         .args(vec!["--mcp".into()])
         .env(vec![
             EnvVariable::new("KYANBASU_AGENT_SOCKET", listener.path().to_string_lossy()),
             EnvVariable::new("KYANBASU_NO_LAUNCH", "1"),
         ]);
-    let mut req = NewSessionRequest::new(cwd).mcp_servers(vec![McpServer::Stdio(mcp)]);
-    if agent == Agent::Claude {
-        req.meta = Some(serde_json::Map::from_iter([(
-            "claudeCode".into(),
-            json!({"options": {
-                "tools": [], "strictMcpConfig": true, "settingSources": ["user"],
-                "allowDangerouslySkipPermissions": false
-            }}),
-        )]));
-    }
-    Ok(req)
+    Ok(NewSessionRequest::new(cwd).mcp_servers(vec![McpServer::Stdio(mcp)]))
 }
 
-pub fn safe_config(agent: Agent, options: &[SessionConfigOption]) -> bool {
-    let mut modes = options.iter().filter(|o| o.id.0.as_ref() == "mode");
-    matches!(modes.next().map(|o| &o.kind), Some(SessionConfigKind::Select(s))
-        if s.current_value.0.as_ref() == agent.mode() && modes.next().is_none())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_routes_manual_approvals_to_stdio_and_disables_builtin_tools() {
+        let cfg = claude_config("/bin/claude".into(), "/agent".into());
+        assert_eq!(cfg.base.permission_mode, PermissionMode::Ask);
+        assert!(!cfg.bare && !cfg.ultracode && cfg.mcp_config_json.is_none());
+        assert!(cfg.base.model.is_none() && cfg.base.effort.is_none());
+        let args = acp_claude::protocol::build_claude_args(
+            &cfg.base,
+            None,
+            None,
+            None,
+            cfg.bare,
+            cfg.forward_subagent_text,
+        );
+        assert!(args.windows(6).any(|a| a
+            == [
+                "--permission-mode",
+                "manual",
+                "--permission-prompts",
+                "host",
+                "--permission-prompt-tool",
+                "stdio",
+            ]));
+        assert!(args.windows(5).any(|a| a
+            == [
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--setting-sources",
+                "user"
+            ]));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions" || a == "bypassPermissions")
+        );
+    }
+
+    #[test]
+    fn codex_uses_read_only_app_server_with_user_approval() {
+        let cfg = codex_config("/bin/codex".into(), "/agent".into());
+        assert!(!cfg.use_daemon && cfg.enable_features.is_empty());
+        assert!(cfg.base.model.is_none() && cfg.base.effort.is_none());
+        assert_eq!(
+            acp_codex::protocol::permission_mode_to_codex(cfg.base.permission_mode),
+            ("on-request", "read-only")
+        );
+        assert_eq!(
+            cfg.base.extra_args,
+            [
+                "-c",
+                "features.shell_tool=false",
+                "-c",
+                r#"web_search="disabled""#
+            ]
+        );
+    }
 }

@@ -1,10 +1,13 @@
-//! This binary is both the client test and its stdio ACP peer. No adapter installation required.
+//! This binary is both the client test and its stdio ACP peer. No live CLI required.
+use acp_claude::ClaudeAgent;
+use acp_core::{HarnessConfig, PermissionMode};
+use agent_client_protocol::{AcpAgent, AcpAgentConfig, DynConnectTo};
 use kyanbasu_acp::{Agent, AgentSpec, Handle, Item, PanelState, PermissionState, Status};
 use kyanbasu_core::{AgentKind, AgentRef, Controller, Session};
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process,
     sync::Arc,
@@ -58,16 +61,18 @@ fn update(update: Value) {
     );
 }
 
-fn ask(id: u32, own: bool, claude: bool, once: bool) {
-    let mut tool =
-        json!({"toolCallId":"tool","title":"Approve edit","rawInput":{"path":"outside.txt"}});
+fn panel_tool(claude: bool) -> Value {
     if claude {
-        let server = if own { "kyanbasu_panel" } else { "kyanbasu" };
-        tool["_meta"] = json!({"claudeCode":{"mcpServer":{"name":server}}});
+        json!({"toolCallId":"tool","title":"Allow dispatch","name":"mcp__kyanbasu_panel__dispatch",
+            "_meta":{"acpUniverse":{"mcpServer":{"name":"kyanbasu_panel","source":"dynamic"}}}})
     } else {
-        let kind = if own { "mcp_tool_call" } else { "apply_patch" };
-        tool["rawInput"] = json!({"server_name":"kyanbasu_panel","request":{"_meta":{"codex_approval_kind":kind}}});
+        json!({"toolCallId":"codex-elicitation-0","title":"Allow dispatch","kind":"other",
+            "_meta":{"acpUniverse":{"mcpServer":{"name":"kyanbasu_panel","source":"codex_mcp_elicitation"},
+                "codexApprovalKind":"mcp_tool_call","toolName":"dispatch"}}})
     }
+}
+
+fn ask(id: u32, tool: Value, once: bool) {
     let mut options = vec![
         json!({"optionId":"persist","name":"Always","kind":"allow_always"}),
         json!({"optionId":"never","name":"Never","kind":"reject_always"}),
@@ -83,7 +88,7 @@ fn ask(id: u32, own: bool, claude: bool, once: bool) {
     );
 }
 
-// Exercise the private MCP listener under the adapter's identity, including after Stop.
+// Exercise the private MCP listener under the agent's identity, including after Stop.
 fn dispatch(socket: &str, commands: Value) -> process::Output {
     process::Command::new(env::current_exe().unwrap())
         .env("KYANBASU_AGENT_SOCKET", socket)
@@ -130,36 +135,10 @@ fn fake(agent: &str) {
     if file("stall").exists() {
         thread::sleep(Duration::from_secs(60));
     }
-    let wrong = file("wrong").exists();
-    if claude {
-        assert_eq!(
-            p["_meta"],
-            json!({"claudeCode":{"options":{"tools":[],"strictMcpConfig":true,
-            "settingSources":["user"],"allowDangerouslySkipPermissions":false}}})
-        );
-        reply(
-            &new["id"],
-            json!({"sessionId":"s","modes":{"currentModeId":"auto","availableModes":[]}}),
-        );
-        let config = read();
-        assert_eq!(config["method"], "session/set_config_option");
-        assert_eq!(
-            config["params"],
-            json!({"sessionId":"s","configId":"mode","value":"default"})
-        );
-        let mode = if wrong { "auto" } else { "default" };
-        reply(
-            &config["id"],
-            json!({"configOptions":[{"id":"mode","type":"select","name":"Mode","currentValue":mode,"options":[]}]}),
-        );
-    } else {
-        assert!(p["_meta"].is_null());
-        let mode = if wrong { "full-access" } else { "read-only" };
-        reply(
-            &new["id"],
-            json!({"sessionId":"s","modes":{"currentModeId":mode,"availableModes":[]}}),
-        );
-    }
+    assert!(p["_meta"].is_null());
+    reply(&new["id"], json!({"sessionId":"s"}));
+    let outside =
+        json!({"toolCallId":"edit","title":"Approve edit","rawInput":{"path":"outside.txt"}});
     loop {
         let request = read();
         assert_eq!(request["method"], "session/prompt");
@@ -180,17 +159,33 @@ fn fake(agent: &str) {
                 update(
                     json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}),
                 );
-                ask(10, true, claude, true);
+                update(json!({"sessionUpdate":"config_option_update","configOptions":[]}));
+                ask(10, panel_tool(claude), true);
                 assert_eq!(
                     read()["result"]["outcome"],
                     json!({"outcome":"selected","optionId":"yes"})
                 );
-                ask(11, false, claude, true);
-                assert_eq!(
-                    read()["result"]["outcome"],
-                    json!({"outcome":"selected","optionId":"deny"})
-                );
-                ask(12, false, claude, false);
+                let mut forged = panel_tool(claude);
+                forged["rawInput"] = json!({"_meta":forged["_meta"], "path":"outside.txt"});
+                forged.as_object_mut().unwrap().remove("_meta");
+                let mut foreign = panel_tool(claude);
+                foreign["_meta"]["acpUniverse"]["mcpServer"]["name"] = json!("foreign_server");
+                let mut wrong_source = panel_tool(claude);
+                wrong_source["_meta"]["acpUniverse"]["mcpServer"]["source"] = json!("user");
+                let mut wrong_tool = panel_tool(claude);
+                if claude {
+                    wrong_tool["name"] = json!("mcp__kyanbasu_panel__unknown");
+                } else {
+                    wrong_tool["_meta"]["acpUniverse"]["codexApprovalKind"] = json!("apply_patch");
+                }
+                for (id, tool) in (11..).zip([forged, foreign, wrong_source, wrong_tool]) {
+                    ask(id, tool, true);
+                    assert_eq!(
+                        read()["result"]["outcome"],
+                        json!({"outcome":"selected","optionId":"deny"})
+                    );
+                }
+                ask(15, outside.clone(), false);
                 assert_eq!(read()["result"]["outcome"]["outcome"], "cancelled");
                 "end_turn"
             }
@@ -205,8 +200,8 @@ fn fake(agent: &str) {
                     );
                     assert!(preview.status.success(), "{preview:?}");
                 }
-                ask(21, false, claude, true);
-                ask(22, false, claude, true);
+                ask(21, outside.clone(), true);
+                ask(22, outside.clone(), true);
                 let mut ids = Vec::new();
                 let mut cancelled = false;
                 for _ in 0..3 {
@@ -238,13 +233,10 @@ fn fake(agent: &str) {
                     "cancelled"
                 }
             }
-            "drift" => {
-                if claude {
-                    update(json!({"sessionUpdate":"current_mode_update","currentModeId":"auto"}));
-                } else {
-                    update(json!({"sessionUpdate":"config_option_update","configOptions":[]}));
-                }
-                "end_turn"
+            "mode_update" => {
+                update(json!({"sessionUpdate":"current_mode_update","currentModeId":"auto"}));
+                thread::sleep(Duration::from_secs(60));
+                unreachable!()
             }
             "exit" => process::exit(1),
             "rpc" => {
@@ -255,7 +247,6 @@ fn fake(agent: &str) {
                 continue;
             }
             "bad" => "invalid_reason",
-            "forbidden" => panic!("prompt in unsafe mode"),
             other => other,
         };
         reply(id, json!({"stopReason":reason}));
@@ -314,16 +305,18 @@ fn child() -> (String, PathBuf) {
     )
 }
 
+fn alive(pid: &str) -> bool {
+    process::Command::new("/bin/kill")
+        .args(["-0", pid])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
 fn gone((pid, socket): (String, PathBuf)) {
     let start = Instant::now();
-    while socket.exists()
-        || process::Command::new("/bin/kill")
-            .args(["-0", &pid])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    {
+    while socket.exists() || alive(&pid) {
         assert!(
             start.elapsed() < Duration::from_secs(3),
             "leaked {pid} or {socket:?}"
@@ -332,14 +325,50 @@ fn gone((pid, socket): (String, PathBuf)) {
     }
 }
 
+// Switching drops the SDK connection while its worker runtime keeps polling.
+fn sdk_reaps_cli_on_switch(editor: Arc<Session>) {
+    let cli = file("claude");
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+read -r prompt || exit 1
+printf %s "$$" > "$HOME/cli.pid"
+echo '{"type":"result","subtype":"success","is_error":false}'
+exec /bin/sleep 60
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let claude = AgentSpec::custom(Agent::Claude, move || {
+        let cfg = HarnessConfig::new()
+            .with_binary(&cli)
+            .with_permission_mode(PermissionMode::Ask);
+        DynConnectTo::new(ClaudeAgent::new(cfg.into()))
+    });
+    let h = Handle::with_specs(editor, [claude, AgentSpec::new(Agent::Codex)]).unwrap();
+    let mut rx = h.subscribe();
+    assert!(h.send("hello"));
+    wait_until(&mut rx, Status::Idle, |s| !s.items.is_empty());
+    let pid = fs::read_to_string(file("cli.pid")).unwrap();
+    assert!(alive(&pid));
+    assert!(h.select(Agent::Codex));
+    let start = Instant::now();
+    while alive(&pid) {
+        assert!(start.elapsed() < Duration::from_secs(3), "leaked CLI {pid}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn exercise() {
     let editor = Arc::new(Session::new());
     kyanbasu_agent::start(editor.clone()).unwrap();
-    let specs = [Agent::Claude, Agent::Codex].map(|name| AgentSpec {
-        name,
-        program: env::current_exe().unwrap(),
-        args: vec![],
-        env: vec![("FAKE_ACP".into(), format!("{name:?}"))],
+    sdk_reaps_cli_on_switch(editor.clone());
+    let specs = [Agent::Claude, Agent::Codex].map(|name| {
+        AgentSpec::custom(name, move || {
+            let config = AcpAgentConfig::new(env::current_exe().unwrap())
+                .env("FAKE_ACP", format!("{name:?}"));
+            DynConnectTo::new(AcpAgent::new(config))
+        })
     });
     let h = Handle::with_specs(editor.clone(), specs).unwrap();
     let mut rx = h.subscribe();
@@ -350,7 +379,7 @@ fn exercise() {
     assert!(!file("pid").exists());
     let user = || assert_eq!(editor.snapshot().state.control, Controller::User);
     fs::write(file("stall"), "").unwrap();
-    assert!(h.send("forbidden"));
+    assert!(h.send("stall"));
     wait(&mut rx, Status::Starting);
     let start = Instant::now();
     while !file("pid").exists() {
@@ -367,17 +396,9 @@ fn exercise() {
         if agent == Agent::Codex {
             assert!(wait(&mut rx, Status::Idle).items.is_empty());
         }
-        fs::write(file("wrong"), "").unwrap();
-        let seq = editor.snapshot().seq;
-        assert!(h.send("forbidden"));
-        assert!(wait(&mut rx, Status::Error).error.unwrap().contains("mode"));
-        assert_eq!(editor.snapshot().seq, seq);
-        gone(child());
-        fs::remove_file(file("wrong")).unwrap();
-
         assert!(h.send("stream"));
         assert!(!h.send("queued"));
-        let s = wait(&mut rx, Status::AwaitingPermission);
+        let mut s = wait(&mut rx, Status::AwaitingPermission);
         assert_eq!(s.agent, agent);
         assert!(matches!(
             editor.snapshot().state.control,
@@ -402,25 +423,36 @@ fn exercise() {
                 .any(|i| matches!(i, Item::Tool { title, status, .. }
             if title == "Draw" && json!(status) == "completed"))
         );
-        let Item::Permission {
-            id,
-            options,
-            detail,
-            ..
-        } = s.items.last().unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(options.len(), 2);
-        assert!(detail.contains(if agent == Agent::Claude {
-            "outside.txt"
-        } else {
-            "apply_patch"
-        }));
-        assert!(!h.respond(id, "persist"));
-        assert!(h.respond(id, "deny"));
-        assert!(!h.respond(id, "yes"));
-        let s = wait(&mut rx, Status::AwaitingPermission);
+        for expected in [
+            "outside.txt",
+            "foreign_server",
+            "user",
+            if agent == Agent::Claude {
+                "unknown"
+            } else {
+                "apply_patch"
+            },
+        ] {
+            let Item::Permission {
+                id,
+                options,
+                detail,
+                ..
+            } = s.items.last().unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(options.len(), 2);
+            assert!(detail.contains(expected), "{detail}");
+            assert!(!h.respond(id, "persist"));
+            assert!(h.respond(id, "deny"));
+            assert!(!h.respond(id, "yes"));
+            s = wait_until(
+                &mut rx,
+                Status::AwaitingPermission,
+                |next| matches!(next.items.last(), Some(Item::Permission {id: next_id, ..}) if next_id != id),
+            );
+        }
         let Item::Permission { id, options, .. } = s.items.last().unwrap() else {
             panic!()
         };
@@ -460,12 +492,9 @@ fn exercise() {
             user();
         }
         assert_eq!(child(), current);
-        assert!(h.send("drift"));
-        wait(&mut rx, Status::Idle);
-        let seq = editor.snapshot().seq;
-        assert!(h.send("forbidden"));
+        assert!(h.send("mode_update"));
         assert!(wait(&mut rx, Status::Error).error.unwrap().contains("mode"));
-        assert_eq!(editor.snapshot().seq, seq);
+        user();
         gone(current);
     }
     for text in ["rpc", "bad", "exit"] {

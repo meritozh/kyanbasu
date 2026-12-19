@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+acp-claude = { path = "../../../acp-universe/crates/acp-claude" }
+acp-codex = { path = "../../../acp-universe/crates/acp-codex" }
+acp-core = { path = "../../../acp-universe/crates/acp-core" }
 agent-client-protocol = { version = "=5.9.0", features = ["process"] }
 kyanbasu-agent = { path = "../kyanbasu-agent" }
 kyanbasu-core = { path = "../kyanbasu-core" }

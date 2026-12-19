@@ -17,6 +17,8 @@ open, PNG export. See [docs/architecture.md](docs/architecture.md) for scope and
 - macOS with a Metal GPU.
 - `nsh` 0.10.x (the repo pins `>=0.10, <0.11`; tested with 0.10.0).
 - Rust 1.96 or newer (parley 0.14 requires it; tested with 1.100.1).
+- A sibling [acp-universe](https://github.com/meritozh/acp-universe) checkout at `../acp-universe`
+  containing `bbd5b3adf754d28eb0d8c245131b96fbb4a223d7` or later for the Rust path dependencies.
 - `apple-ship` for running, signing and packaging.
 - An Apple signing identity for `deploy` and `ship`. Check with `apple-ship account`.
 
@@ -48,9 +50,9 @@ The render tests need a GPU adapter; without one they print `SKIP: no GPU adapte
 
 ## Use the Agent panel
 
-For the panel, install Node.js with `npx` and sign in to Claude Code or Codex with the account you want to use.
-Kyanbasu uses your existing login. On first Send, `npx` may need network access to fetch the pinned ACP
-adapter. You don't need to register an MCP server for the panel.
+Install and sign in to the CLI you want to use, `claude` (Claude Code) or `codex`.
+Kyanbasu starts it on first Send through the Rust acp-universe SDK. The panel needs no Node.js
+adapter or global MCP registration.
 
 1. Open **Agent** in the toolbar if the panel is hidden. Choose **Claude** (default) or **Codex**.
 2. Send a request such as “Draw a blue circle below Dusk.” During the turn you can scroll, zoom, select
@@ -62,7 +64,7 @@ adapter. You don't need to register an MCP server for the panel.
 
 Switching agents while idle clears the conversation. Quitting also ends the session.
 The selected model must be available to your account. See the [panel smoke report](docs/reviews/agent-panel-smoke.md)
-for the tested adapters, a Codex model access error and the crash recovery limitation.
+for CLI verification and crash recovery limitations.
 
 ## Connect an external agent
 
@@ -93,7 +95,7 @@ src/store/{editor,menu}.ts  src/ui/               signal wiring, File/Edit menu,
 crates/kyanbasu-core/     document model, Command, Session (the only mutation path), undo, hit-test, tool machine, file I/O, text layout
 crates/kyanbasu-render/   wgpu scene renderer, glyph atlas (swash + etagere), offscreen PNG export
 crates/kyanbasu-agent/    MCP server on a Unix socket, stdio bridge, CLI client
-crates/kyanbasu-acp/      agent panel client, adapter lifecycle, permissions and transcript
+crates/kyanbasu-acp/      agent panel client, SDK connection lifecycle, permissions and transcript
 ext/kyanbasu-native/      nsh native module: Canvas component, `Kyanbasu` TSX module, --mcp / --cli entry
 docs/                     architecture.md, agent-api.md, research/ (design proposals)
 ```

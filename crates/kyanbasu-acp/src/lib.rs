@@ -1,4 +1,4 @@
-//! Process-wide ACP panel. Only the worker owns adapter connections and private listeners.
+//! Process-wide ACP panel. Only the worker owns agent connections and private listeners.
 mod adapter;
 mod connection;
 mod panel;
@@ -110,7 +110,7 @@ impl Handle {
                         _ = state.publish() => unreachable!(),
                         _ = run(&state, specs, rx) => {}
                         // Give pending Cancelled replies a chance to flush, even if the
-                        // adapter ignores session/cancel. Never wait ten seconds on quit.
+                        // agent ignores session/cancel. Never wait ten seconds on quit.
                         _ = async {
                             closing.notified().await;
                             sleep(Duration::from_millis(250)).await;

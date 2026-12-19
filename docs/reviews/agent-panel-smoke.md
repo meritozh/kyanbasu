@@ -117,3 +117,30 @@ has returned to the user.
   were still present more than 30 seconds later. A fresh launch worked. I terminated that test
   group, removed the two stale private test sockets and verified cleanup. Do not rely on EOF
   alone to terminate Codex after a crash.
+
+## Rust SDK migration checks · 2026-12-19
+
+The packaged-window results above describe the previous adapters. This section covers the
+migration from Kyanbasu `192e679` to the sibling acp-universe checkout at `bbd5b3a`.
+
+- Both SDK harnesses completed a live MCP ping in upstream permission probes. The structured
+  server identity reached ACP in `toolCall._meta.acpUniverse`. A signed-in Codex SDK probe
+  returned PONG with EndTurn on the configured model.
+- With PATH restricted to `/usr/bin:/bin:/usr/sbin:/sbin`, the interactive login shell resolved
+  absolute executable paths for both `claude` and `codex`.
+- Codex CLI 0.178.0 reported `shell_tool=false` and disabled web search in `config/read`.
+  With the extra `features.unified_exec=false` override it also reported that flag as false.
+  Both read-only, on-request turns used the configured `gpt-6.3-astra` model. The same one-line
+  request to run `pwd` produced `NO_TOOL` and no tool events in either run. The panel therefore
+  omits the extra override. This probe does not establish that all execution tools are unavailable.
+- The scripted panel test covered Stop, late private writes, once-only permissions, unexpected mode
+  changes and timeout recovery. Switching away from a real SDK Claude agent running a fake CLI
+  removed the previously live CLI PID within three seconds while the worker runtime kept running.
+
+Finder launch, real panel edits, cancellation inside a Codex tool, normal Quit and app SIGKILL
+need separate packaged-app checks for this SDK build. An earlier scratch-host SIGKILL test still
+observed Claude after 5.3 seconds. Its eventual natural exit time is unknown.
+
+Both repositories passed `cargo test --workspace`. Kyanbasu's existing release timing probe
+remained ignored. The native manifest tests passed (3), `nsh check` passed and `nsh test` passed
+all 9 tests, including the agent picker, read-only inspection and Stop with the panel hidden.

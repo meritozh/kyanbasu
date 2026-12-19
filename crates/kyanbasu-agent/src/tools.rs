@@ -234,6 +234,11 @@ impl ServerHandler for Agent {
     }
 }
 
+/// Check the registered MCP routes before approving a panel tool by name.
+pub fn has_tool(name: &str) -> bool {
+    Agent::tool_router().has_route(name)
+}
+
 #[tool_router]
 impl Agent {
     /// Call begin_work before any write. Reads never need control. After stopped_by_user,

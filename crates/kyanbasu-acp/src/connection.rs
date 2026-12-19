@@ -1,4 +1,4 @@
-use crate::{Agent, AgentSpec, Shared, Status, adapter};
+use crate::{AgentSpec, Shared, Status, adapter};
 use agent_client_protocol::{
     self as acp,
     schema::ProtocolVersion,
@@ -14,7 +14,10 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{sync::oneshot, time::timeout};
+use tokio::{
+    sync::{Notify, oneshot},
+    time::timeout,
+};
 
 type Client = ConnectionTo<acp::Agent>;
 
@@ -25,7 +28,7 @@ pub(crate) enum Turn {
 }
 
 pub(crate) struct Connection {
-    // Dropping this future kills the adapter process group, including any npx wrapper.
+    // Dropping the driver ends the SDK connection and starts CLI process-group cleanup.
     pub driver: Pin<Box<dyn Future<Output = String>>>,
     cx: Client,
     id: SessionId,
@@ -35,13 +38,15 @@ pub(crate) struct Connection {
 
 fn rpc(e: acp::Error) -> String {
     let mut message = format!("ACP {}: {}", e.code.value(), e.message);
-    // Codex reports provider failures as "Internal error" with the reason in data.message.
-    if let Some(detail) = e.data.as_ref().and_then(|data| data["message"].as_str())
+    if let Some(detail) = e
+        .data
+        .as_ref()
+        .and_then(|data| data.as_str().or_else(|| data["message"].as_str()))
         && !detail.is_empty()
         && detail != e.message
     {
         message.push('\n');
-        message.push_str(detail);
+        message.extend(detail.chars().take(300));
     }
     message
 }
@@ -54,7 +59,11 @@ impl Connection {
             name: format!("{:?}", spec.name),
             kind: AgentKind::Acp,
         };
-        let agent = spec.launch().await?;
+        let cwd = adapter::agent_dir().map_err(|e| e.to_string())?;
+        let agent = spec.launch(cwd.clone()).await?;
+        // ACP logs notification handler errors, so explicitly stop the driver on a mode change.
+        let mode_change = Arc::new(Notify::new());
+        let changed = mode_change.clone();
         let updates = shared.clone();
         let permissions = shared.clone();
         let (tx, rx) = oneshot::channel();
@@ -62,7 +71,7 @@ impl Connection {
             .v1()
             .on_receive_notification(
                 async move |n: SessionNotification, _cx| {
-                    updates.edit(|m| m.update(n));
+                    updates.edit(|m| m.update(n, &changed));
                     Ok(())
                 },
                 acp::on_receive_notification!(),
@@ -83,9 +92,12 @@ impl Connection {
                 Ok(())
             });
         let mut driver = Box::pin(async move {
-            match transport.await {
-                Ok(()) => "Agent disconnected".into(),
-                Err(e) => rpc(e),
+            tokio::select! {
+                _ = mode_change.notified() => "Unexpected agent mode change. Session closed.".into(),
+                result = transport => match result {
+                    Ok(()) => "Agent disconnected".into(),
+                    Err(e) => rpc(e),
+                },
             }
         });
         let setup = async {
@@ -99,40 +111,10 @@ impl Connection {
                 return Err("Expected ACP v1".to_owned());
             }
             let listener = serve_private(owner.clone()).map_err(|e| e.to_string())?;
-            let req = adapter::new_session(spec.name, &listener).map_err(|e| e.to_string())?;
+            let req = adapter::new_session(cwd, &listener).map_err(|e| e.to_string())?;
             let response = cx.send_request(req).block_task().await.map_err(rpc)?;
             let id = response.session_id;
             shared.edit(|m| m.session = Some(id.clone()));
-            let safe = match spec.name {
-                Agent::Claude => {
-                    let config = cx
-                        .send_request(SetSessionConfigOptionRequest::new(
-                            id.clone(),
-                            "mode",
-                            "default",
-                        ))
-                        .block_task()
-                        .await
-                        .map_err(rpc)?;
-                    adapter::safe_config(spec.name, &config.config_options)
-                }
-                Agent::Codex => {
-                    let mode = response.modes.map(|m| m.current_mode_id);
-                    let config = response.config_options;
-                    (mode.is_some() || config.is_some())
-                        && mode.is_none_or(|v| v.0.as_ref() == spec.name.mode())
-                        && config.is_none_or(|v| adapter::safe_config(spec.name, &v))
-                }
-            };
-            if !safe {
-                return Err(format!(
-                    "Cannot confirm {} mode. Prompt refused.",
-                    spec.name.mode()
-                ));
-            }
-            shared.edit(|m| {
-                m.safe_mode.get_or_insert(true);
-            });
             Ok((cx, id, listener))
         };
         let (cx, id, listener) = tokio::select! {
@@ -162,12 +144,6 @@ impl Connection {
             let mut m = shared.model.lock().unwrap();
             if m.stop.is_none() {
                 return Ok(Turn::Finished);
-            }
-            if m.safe_mode != Some(true) {
-                return Err(format!(
-                    "Cannot confirm {} mode. Prompt refused.",
-                    m.panel.agent.mode()
-                ));
             }
             if let Err(error) = shared.editor.acquire(self.owner.clone()) {
                 return Ok(Turn::Busy(error.message));
@@ -214,5 +190,11 @@ mod tests {
             "codex_error_info": "other"
         }));
         assert_eq!(rpc(error), format!("ACP -32603: Internal error\n{detail}"));
+        let error =
+            acp::Error::new(-32603, "Internal error").data(serde_json::json!("界".repeat(301)));
+        assert_eq!(
+            rpc(error),
+            format!("ACP -32603: Internal error\n{}", "界".repeat(300))
+        );
     }
 }

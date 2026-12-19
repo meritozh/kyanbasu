@@ -1,8 +1,7 @@
 # Kyanbasu agent control and in-app ACP panel: decision record
 
-Status: decided 2026-12-19, baseline c83b65f. Sources: `/tmp/kyanbasu-council/acp/explore-app.md` (code map, line refs)
-and `/tmp/kyanbasu-council/acp/explore-acp.md` (live ACP probes). The first implement node copies this file to
-`docs/agent-panel.md`; later nodes cite it as `docs/agent-panel.md §N`. Section numbers are stable.
+Decided 2026-12-19. The original control design used baseline c83b65f. The ACP SDK migration
+started from 192e679. See [the verification report](reviews/agent-panel-smoke.md) for evidence by version.
 
 ## §1 Goal and non-goals
 
@@ -12,7 +11,7 @@ MCP agents keep working through explicit `begin_work`/`end_work`; one Stop that 
 
 Non-goals (v1): per-controller view state (separate selection/camera for user and agent); hand-drag pan for a
 read-only user; queued messages; model/effort pickers; session resume/history across app launches; thoughts, plans
-and slash commands in the transcript; an app-local npm cache; a ticket handshake on the MCP socket; any edit to
+and slash commands in the transcript; a ticket handshake on the MCP socket; any edit to
 `~/.claude`, `~/.codex` or T3 settings.
 
 ## §2 Control model (kyanbasu-core)
@@ -148,7 +147,7 @@ idle user; Stop only interrupts the in-flight call (each invocation is a fresh i
 ## §6 Identity: a private listener per ACP session
 Before `session/new`, the app binds a fresh socket in the existing private 0700 directory with the hardened `bind()`
 (`lib.rs:50-100`, random name, 0600, peer-UID check) and passes it to the MCP entry via env
-`KYANBASU_AGENT_SOCKET=<path>` (honoured by `socket_path()` `lib.rs:27-33`, env forwarding verified for both adapters).
+`KYANBASU_AGENT_SOCKET=<path>` (honoured by `socket_path()` `lib.rs:27-33`, env forwarding verified for both CLIs).
 Every connection accepted on it is `Origin::Agent{client:"acp-N"}`, kind Acp. API in kyanbasu-agent:
 `serve_private(agent: AgentRef) -> Result<PrivateListener>`, hung off the already-started agent server (its global
 session, shared exporter and tokio runtime from `kyanbasu_agent::start`); `path()`; Drop stops accepting, aborts its
@@ -156,33 +155,38 @@ connections, unlinks the socket and calls `forget(id)`. Dropping it is the fence
 dead session. The main socket stays external-only. No wire change, no secret in TSX or logs. A same-UID process could
 find the path; it could equally call begin_work on the main socket, so no ticket is added.
 
-## §7 ACP client (new crate `crates/kyanbasu-acp`)
+## §7 ACP client (`crates/kyanbasu-acp`)
 
-§7.1 Dependencies: `agent-client-protocol = { version = "=5.9.0", features = ["process"] }` (schema 1.25.0 via
-Cargo.lock), tokio as kyanbasu-agent already uses it, kyanbasu-core, kyanbasu-agent, serde_json. No other new crates.
-Adding it must not change any already-locked version in `Cargo.lock` (node 3) or `ext/kyanbasu-native/Cargo.lock`
-(node 4); diff the lockfile before and after. If it would, stop and report instead of upgrading anything.
+§7.1 Dependencies. Keep `agent-client-protocol` at 5.9.0 with `process` for the stdio test peer.
+The three Rust path dependencies `acp-core`, `acp-claude` and `acp-codex` require a sibling checkout
+at `../acp-universe` containing commit `bbd5b3adf754d28eb0d8c245131b96fbb4a223d7` or later.
+Cargo does not pin a path revision. That minimum includes MCP permission provenance, Codex thread
+validation, cancellation, process cleanup and diagnostic redaction. Both the workspace and native
+extension lockfiles allow additions only for this migration.
 
-§7.2 Runtime: own thread with a current-thread tokio runtime (probe proved `Client.v1().connect_with(AcpAgent)` works
-there with a Send future), process-global `OnceLock` like `kyanbasu-agent::start`. Sync `Handle` API for the engine
-thread: `send(text)`, `stop()`, `respond(request_id, option_id)`, `select(Claude|Codex)`, `shutdown()`,
-`subscribe() -> Receiver<PanelState>`. Never block in a dispatch handler; permission responders move into `cx.spawn`.
+§7.2 Runtime. A process-wide `OnceLock` holds the handle. One worker thread runs a current-thread Tokio
+runtime. `AgentSpec::launch` returns a `DynConnectTo<Client>` for `Client.v1().connect_with`.
+The engine calls `send`, `stop`, `respond`, `select`, `shutdown` and `subscribe` synchronously.
+Permission responders wait in `cx.spawn` so dispatch can continue.
 
-§7.3 Adapter specs (`AgentSpec{name, program, args, env}`, injectable for tests):
-- Claude (default): `npx -y @agentclientprotocol/claude-agent-acp@0.118.1`.
-- Codex: `npx -y @zed-industries/codex-acp@0.16.0 -c features.shell_tool=false -c web_search="disabled"`.
-- `npx`: inherited PATH first; else `$SHELL -lic 'command -v npx'` once (last line, absolute path) and prepend its
-  dir to the child PATH; else error "npx not found" in the panel.
-- MCP command: `std::env::current_exe()` with args `["--mcp"]`; env `KYANBASU_AGENT_SOCKET`, `KYANBASU_NO_LAUNCH=1`.
-  Server name `kyanbasu_panel` (distinct from any user-registered `kyanbasu`). The nsh development host
-  supports the same entry point (§9).
+§7.3 Agents. The in-process SDK starts the selected CLI on demand with its existing login and default model.
 
-§7.4 Session setup (lazy, on the first Send, with status `starting`; control is NOT held while starting; 60 s
-timeout): spawn, `initialize` (V1), create cwd `~/Library/Application Support/dev.kyanbasu.app/agent` (empty, no
-project files), `serve_private`, `session/new` with the MCP entry. Claude: `_meta.claudeCode.options = {tools: [],
-strictMcpConfig: true, settingSources: ["user"], allowDangerouslySkipPermissions: false}`, then
-`set_config_option mode=default`. Codex: ensure mode `read-only`. **Before every prompt** confirm the current mode is
-`default` (Claude) / `read-only` (Codex); otherwise refuse to send and show the error (fail closed).
+- Claude (default) uses `ClaudeAgent` over `claude -p --input-format stream-json --output-format stream-json`.
+  `PermissionMode::Ask` sets `--permission-mode manual --permission-prompts host --permission-prompt-tool stdio`.
+  The panel adds `--tools "" --strict-mcp-config --setting-sources user`.
+- Codex uses `CodexAgent` over a dedicated `codex app-server -c features.shell_tool=false -c web_search='"disabled"'`.
+  `PermissionMode::Plan` requests `on-request` approval, user review and a `read-only` sandbox.
+- Search inherited PATH for `claude` or `codex`, then use the last line of `$SHELL -lic 'command -v <name>'`.
+  Accept only an absolute executable file. Cache each successful lookup. Failure displays `<name> CLI not found`.
+- The `kyanbasu_panel` server runs `std::env::current_exe()` with `--mcp`, `KYANBASU_AGENT_SOCKET` and
+  `KYANBASU_NO_LAUNCH=1`. It is separate from any user-registered `kyanbasu` server.
+
+§7.4 Session setup. The first Send starts a 60 s setup window without acquiring control. The CLI and
+session share `~/Library/Application Support/dev.kyanbasu.app/agent` as cwd. Initialize ACP V1, bind
+`serve_private`, then send `session/new` with the MCP entry. The builders fix permissions before launch.
+The SDK rejects a Codex `thread/start` reply with missing or mismatched approval policy or sandbox type.
+The panel sends no mode or configuration requests. A `CurrentModeUpdate` closes the connection with a notice.
+A `ConfigOptionUpdate` such as Claude's thought level or ultracode has no effect on permissions.
 
 §7.5 Turn: Send is accepted only when idle -> `acquire(AgentRef{id:"acp-N", name, kind: Acp})` (on error show it,
 no prompt) -> `session/prompt` -> stream -> on any reply (every StopReason), RPC error, decode error or child exit:
@@ -192,17 +196,22 @@ no prompt) -> `session/prompt` -> stream -> on any reply (every StopReason), RPC
 agents), then queues Cancel: answer every pending permission `Cancelled`, send `session/cancel`, keep draining the
 prompt. Send stays disabled until the prompt resolves or the connection is torn down. Any valid terminal
 StopReason ends the turn and preserves the session, including a natural `end_turn` racing cancellation.
-This relies on the adapter finishing its tool calls before replying. On timeout (10 s), RPC failure or
+This relies on the agent finishing its tool calls before replying. On timeout (10 s), RPC failure or
 invalid reply, drop the connection and private listener. The next Send starts a fresh session and the
 transcript notes "previous conversation context was lost".
 
-§7.7 Permissions. Auto-select the `allow_once` option only when the request is positively a tool of our server:
-Claude `toolCall._meta.claudeCode.mcpServer.name == "kyanbasu_panel"`; Codex `rawInput.server_name ==
-"kyanbasu_panel"` and `rawInput.request._meta.codex_approval_kind == "mcp_tool_call"` (shapes in
-scratch/claude-user.log:13, fixture-allow.log:8). Everything else (shell, apply_patch, other servers, unknown shapes)
-goes to the panel with only the `allow_once`/`reject_once` options; never select `allow_always`/`reject_always`; if
-no once-option exists, offer Deny -> `Cancelled`. Pending requests keep the agent in control; Stop/teardown answer
-`Cancelled`.
+§7.7 Permissions. Cancel requests outside an active turn or for a different session. Auto-select only
+an `allow_once` option with a unique ID. The SDK must report
+`toolCall._meta.acpUniverse.mcpServer.name == "kyanbasu_panel"` and the following agent-specific evidence.
+
+- Claude requires `mcpServer.source == "dynamic"` and `toolCall.name == "mcp__kyanbasu_panel__<tool>"`
+  with a registered Kyanbasu MCP route.
+- Codex requires `mcpServer.source == "codex_mcp_elicitation"` and
+  `acpUniverse.codexApprovalKind == "mcp_tool_call"`.
+
+Tool input and display titles cannot establish provenance. Show every other request, including shell commands
+and file changes, with unique `allow_once` and `reject_once` options only. If none qualify, Deny returns
+`Cancelled`. Pending requests keep control until a decision or Stop. Stop cancels pending requests.
 
 §7.8 Transcript (Rust-owned; survives TSX hot reload): items `User{text}`, `Agent{text}` (AgentMessageChunk
 appended), `Tool{id,title,status}` (upsert by toolCallId), `Permission{id,title,detail,options,state}`,
@@ -210,16 +219,17 @@ appended), `Tool{id,title,status}` (upsert by toolCallId), `Permission{id,title,
 usage and unknown variants ignored. `PanelState{agent, status: idle|starting|running|awaiting_permission|stopping|
 error, error?, items}` published coalesced at most 20 Hz. No auto-retry, no silent model or provider switch.
 
-§7.9 Process lifecycle: `AcpAgent` puts the child in its own process group and SIGKILLs it on drop; `shutdown()`
-drops sessions and listeners; TSX calls it from `Application.on("quit")`. On a crash the adapters see stdin EOF.
-Switching agent is allowed only when idle; it tears the session down and clears the transcript.
+§7.9 Process lifecycle. The SDK owns each CLI in a separate process group. Dropping the driver starts
+group termination and child reaping. The supervisor sends TERM, then KILL after a 500 ms grace period.
+Switching agents while idle drops the session and clears the transcript. On Quit, TSX calls `shutdown()`
+to drop connections and private listeners. SIGKILL bypasses these steps. CLI stdin closes, but process
+exit then depends on the CLI and its descendants (§11).
 
-§7.10 Tests (no node, no network): a `[[test]] harness = false` target that re-execs itself with an env switch as a
-scripted fake ACP agent over stdio. Cover: initialize/new/mode check (and fail-closed on wrong mode); streamed
-chunks; tool upsert; our-server permission auto-approved with allow_once; foreign permission surfaced and answered;
-Stop during a pending permission -> Cancelled + rollback + stopped_by_user for a late private MCP commit;
-preserve the session on a racing end_turn; release on each StopReason
-and on child exit; drain timeout -> teardown and fresh session; no child left after drop.
+§7.10 Tests. Builder tests check Claude argv and Codex settings. `tests/client.rs` injects a re-executed
+stdio ACP peer through `AgentSpec::custom`. It covers startup, streaming, tool updates, permission provenance,
+once-only choices, mode-change teardown, Stop and late private commits, a racing turn end, all stop reasons,
+errors, the 10 s drain timeout, restart and shutdown. A real `ClaudeAgent` runs a fake CLI and must remove
+its PID after switching agents on a live worker runtime. These tests need no CLI login or network.
 
 ## §8 Agent panel UI (ext/kyanbasu-native + TSX)
 - bridge.rs: signals `control()` = `{owner:"user"|"agent", agentId?, agentName?, kind?:"acp"|"external"}` and
@@ -227,7 +237,7 @@ and on child exit; drain timeout -> teardown and fresh session; no child left af
   `agentSelect("claude"|"codex")`, `agentShutdown()`, `testAcquire(name)` (succeeds only in the
   `nsh-app-kyanbasu-native-test` exe, same check as `lib.rs:21-26`). `stop()` calls `session.revoke()` directly, then
   cancels any ACP turn. The panel handle exists in every exe (including the test exe) and spawns nothing until the
-  first Send; `agentPanel()`/`agentSelect` work without an adapter. Private listeners need the agent server, which is
+  first Send; `agentPanel()`/`agentSelect` work without an installed CLI. Private listeners need the agent server, which is
   absent in the test exe, so Send there reports an error, and tests never send.
 - Layout: a toggleable right column `Agent` (w-80) after the Inspector, toggled from the Toolbar, open by default;
   Window minSize width 880 -> 1120. The Toolbar always shows a control strip when an agent controls ("<name> is
@@ -247,14 +257,13 @@ and on child exit; drain timeout -> teardown and fresh session; no child left af
 ## §9 Verification and fallbacks
 | Check | Evidence | Fallback or limitation |
 |---|---|---|
-| `current_exe()` answers `--mcp` under `apple-ship dev` | Verified with Claude and the Codex adapter | Same command as the deployed app |
-| `npx`/`node` resolvable from a Finder/`open` launch | smoke node (deployed app) | §7.3 login-shell lookup; panel error |
-| Adapters exit on stdin EOF after an app crash | Claude exited, active Codex survived SIGKILL of the app | Normal Quit tears down both adapters |
-| Claude MCP server name match in `_meta` with our name | ACP node (fake) + smoke node (real) | unrecognised -> user is asked (safe default) |
-| Signed-in Codex model calls | One edit reported, subsequent calls rejected upstream (§11) | Report the error without switching models or editing `~/.codex` |
-| Adding agent-client-protocol leaves existing lock pins unchanged | ACP node (root lock), panel node (ext lock) | stop and report; never upgrade |
-| Adapter finishes old tool calls before the terminal reply | Late writes rejected after Stop, before reacquisition | A noncompliant adapter could send an old write after the next turn acquires the same identity |
-Not relied on: adapters restarting a closed MCP bridge (we only close bridges when tearing the whole session down).
+| `current_exe()` answers `--mcp` | SDK probes used the existing app bridge for both agents | Recheck the new build in native smoke |
+| `claude` and `codex` resolvable from Finder | Deployed app smoke with minimal PATH required | §7.3 login-shell lookup, then panel error |
+| CLIs exit after app SIGKILL | Scratch host showed a surviving Claude process (§11) | Measure separately from normal Quit in deployed smoke |
+| `kyanbasu_panel` provenance in `_meta.acpUniverse` | SDK conformance tests, live MCP ping fixtures and panel peer tests | Missing or contradictory evidence goes to the user |
+| Codex model calls | Signed-in SDK probe returned PONG and EndTurn | Keep the configured model and show errors |
+| Existing lock pins | Both Cargo lockfile diffs contain additions only | Keep the native `nsh-dev` pin |
+| Agent finishes tool calls before the terminal reply | Late commits rejected after Stop before reacquisition | An old write after the next turn acquires the same identity remains a risk |
 
 ## §10 Rejected options
 - Keeping a lease or preemption next to explicit control: two ownership sources; Stop/disconnect replace them.
@@ -266,17 +275,22 @@ Not relied on: adapters restarting a closed MCP bridge (we only close bridges wh
   lets us auto-approve only our server instead.
 - Tabbed sidebar (hides inspector or approvals) and bottom dock (costs canvas height; long lines read poorly).
 - Auto-revoking another agent on Send: hidden preemption; Stop is explicit.
-- App-local npm cache: extra env and registry mismatch risk (ENOTCACHED seen); exact versions already pin it.
+- `acp-router` and `UniverseAgent` bring in two additional providers the panel does not offer.
+- `UniverseClient` defaults to automatic approvals and would replace the existing responder and Stop lifecycle.
+- Name-only approval would trust display data. The CLI supplies structured server provenance.
+- Emulating a mode option would reject valid sessions. The builders and Codex reply validation enforce §7.3.
+- Both CLIs run directly. No interpreter PATH changes or separate process supervisor are needed for normal shutdown.
 
 ## §11 Risks
-The four initial signed-in Codex probes failed upstream (`model_not_found`). A later run reported
-one successful edit, then two model rejections before tool execution. The signed-in file permission
-check remains unverified. With isolated local model responses, the real Codex adapter executed canvas
-edits and requested permission for `apply_patch`
-([native verification](reviews/agent-panel-smoke.md)). The first npx start took 9-15 s. Claude
-`settingSources:["user"]` may load user hooks/plugins. Codex keeps the user's globally configured MCP servers, and
-apply_patch/view_image stay available. The panel can only mediate requests the adapter sends. The shared selection/camera hazard
-(§2.4). A CLI write takes control from an idle user (§5.3). A same-UID process can attach to the private socket.
+- Claude's `--setting-sources user` can load user hooks. Codex retains globally configured MCP servers.
+  The panel can mediate only requests forwarded by the CLI.
+- Codex 0.178.0 read back `features.unified_exec=false`, but the same one-line `pwd` probe returned
+  `NO_TOOL` with zero tool calls both with and without that override, so the panel omits it. This does
+  not guarantee shell absence. Treat `apply_patch` and `view_image` as potentially available.
+  Live cancellation inside a Codex tool still needs verification.
+- In a scratch-host SIGKILL probe Claude was still alive at 5.3 s. Descendants in other process groups
+  can also outlive the host. A process running as the same user can access the private socket.
+- Shared selection and camera can affect simulated input (§2.4). A CLI write can take control from an idle user (§5.3).
 
 ## §12 Defaults chosen that deserve user sign-off
 User may Save during agent control. The in-app agent cannot save/open/new/export-to-path (`user_only`). `Origin::Cli`
@@ -290,5 +304,5 @@ test hook.
 2. agent-acp-hooks: full §4 viewer lowering, §5.3, §5.4, §6; agent-api.md control sections.
 3. acp-client: §7.
 4. agent-panel: §8 (+ §9 current_exe check).
-5. live-smoke: real adapters driven through the panel by GUI automation (cua-driver), §9 checks; any check that cannot
+5. live-smoke: real agents driven through the panel by GUI automation (cua-driver), §9 checks; any check that cannot
    run is reported as not run; agent-api.md/README final.

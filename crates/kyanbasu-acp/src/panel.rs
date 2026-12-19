@@ -1,8 +1,8 @@
-use crate::adapter::{SERVER, safe_config};
+use crate::adapter::SERVER;
 use agent_client_protocol::v1::schema::*;
 use serde::Serialize;
 use std::collections::HashMap;
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -13,10 +13,28 @@ pub enum Agent {
 }
 
 impl Agent {
-    pub(crate) fn mode(self) -> &'static str {
+    fn owns_tool(self, tool: &ToolCallUpdate) -> bool {
+        let Some(meta) = tool.meta.as_ref().and_then(|m| m.get("acpUniverse")) else {
+            return false;
+        };
+        let server = &meta["mcpServer"];
+        if server["name"] != SERVER {
+            return false;
+        }
         match self {
-            Self::Claude => "default",
-            Self::Codex => "read-only",
+            Self::Claude => {
+                server["source"] == "dynamic"
+                    && tool
+                        .fields
+                        .name
+                        .as_deref()
+                        .and_then(|name| name.strip_prefix("mcp__kyanbasu_panel__"))
+                        .is_some_and(kyanbasu_agent::has_tool)
+            }
+            Self::Codex => {
+                server["source"] == "codex_mcp_elicitation"
+                    && meta["codexApprovalKind"] == "mcp_tool_call"
+            }
         }
     }
 }
@@ -91,7 +109,6 @@ pub(crate) struct Model {
     pub panel: PanelState,
     pub stop: Option<oneshot::Sender<()>>,
     pub session: Option<SessionId>,
-    pub safe_mode: Option<bool>,
     pub closed: bool,
     next_id: u64,
     pending: HashMap<String, oneshot::Sender<RequestPermissionOutcome>>,
@@ -118,21 +135,23 @@ impl Model {
 
     pub fn disconnect(&mut self) {
         self.session = None;
-        self.safe_mode = None;
         self.session_start = self.panel.items.len();
     }
 
-    pub fn update(&mut self, n: SessionNotification) {
-        if self.session.as_ref() != Some(&n.session_id) {
+    pub fn update(&mut self, n: SessionNotification, mode_change: &Notify) {
+        if self.session.as_ref().is_some_and(|id| id != &n.session_id) {
             return;
         }
         match n.update {
-            SessionUpdate::CurrentModeUpdate(m) => {
-                self.safe_mode = Some(m.current_mode_id.0.as_ref() == self.panel.agent.mode());
+            SessionUpdate::CurrentModeUpdate(_) => {
+                // Refuse further permissions even if they arrive in the same dispatch batch.
+                if self.active() {
+                    self.panel.status = Status::Stopping;
+                    self.cancel_permissions();
+                }
+                mode_change.notify_one();
             }
-            SessionUpdate::ConfigOptionUpdate(c) => {
-                self.safe_mode = Some(safe_config(self.panel.agent, &c.config_options));
-            }
+            _ if self.session.is_none() => {}
             _ if !self.active() && self.panel.status != Status::Stopping => {}
             SessionUpdate::AgentMessageChunk(chunk) => {
                 if let ContentBlock::Text(t) = chunk.content {
@@ -181,17 +200,7 @@ impl Model {
             return rx; // closed channel means Cancelled
         }
         let tool = &req.tool_call;
-        let ours = match self.panel.agent {
-            Agent::Claude => tool
-                .meta
-                .as_ref()
-                .and_then(|m| m.get("claudeCode"))
-                .is_some_and(|c| c["mcpServer"]["name"] == SERVER),
-            Agent::Codex => tool.fields.raw_input.as_ref().is_some_and(|i| {
-                i["server_name"] == SERVER
-                    && i["request"]["_meta"]["codex_approval_kind"] == "mcp_tool_call"
-            }),
-        };
+        let ours = self.panel.agent.owns_tool(tool);
         let mut options = Vec::new();
         for o in &req.options {
             // Ambiguous IDs cannot be safely selected, even when one label says "once".
