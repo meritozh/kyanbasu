@@ -1,8 +1,8 @@
 # Kyanbasu (キャンバス)
 
 Kyanbasu is a macOS design tool in the spirit of Figma. You draw frames, rectangles, ellipses and text on a GPU
-canvas. An AI agent can do the same through MCP, on the same open document. The UI and the agent share one Rust
-command layer, so anything you can do by hand an agent can do, and each sees the other's edits live.
+canvas. Ask Claude or Codex to edit the open document from the Agent panel, or connect an external MCP client.
+The UI and agents share one Rust command layer and undo history. Only one controller can edit at a time.
 
 Status: M0. Axis-aligned shapes, solid and gradient fills, one stroke, corner radius, opacity, one drop shadow,
 text (parley layout, own glyph atlas), selection, move, resize, reorder, pan, zoom, undo/redo, `.kyan` save and
@@ -46,7 +46,28 @@ nsh test                                                    # App.test.tsx, head
 
 The render tests need a GPU adapter; without one they print `SKIP: no GPU adapter`.
 
-## Connect an agent
+## Use the Agent panel
+
+For the panel, install Node.js with `npx` and sign in to Claude Code or Codex with the account you want to use.
+Kyanbasu uses your existing login. On first Send, `npx` may need network access to fetch the pinned ACP
+adapter. You don't need to register an MCP server for the panel.
+
+1. Open **Agent** in the toolbar if the panel is hidden. Choose **Claude** (default) or **Codex**.
+2. Send a request such as “Draw a blue circle below Dusk.” During the turn you can scroll, zoom, select
+   nodes and inspect properties. Editing resumes when the turn ends.
+3. Review permission requests in the panel. Only calls identified as Kyanbasu's own panel tools qualify
+   for automatic approval. Save, open and export files yourself.
+4. Press **Stop** in the toolbar or panel to take back control immediately. Unfinished gestures roll back.
+   You can undo completed edits. Once cancellation finishes, send another message such as “继续” to resume.
+
+Switching agents while idle clears the conversation. Quitting also ends the session.
+The selected model must be available to your account. See the [panel smoke report](docs/reviews/agent-panel-smoke.md)
+for the tested adapters, a Codex model access error and the crash recovery limitation.
+
+## Connect an external agent
+
+On one MCP connection, call `begin_work` before writing and `end_work` when finished. If the user presses
+**Stop**, wait for their instruction before calling `begin_work` again.
 
 ```sh
 claude mcp add kyanbasu -- /Applications/Kyanbasu.app/Contents/MacOS/Kyanbasu --mcp
@@ -67,11 +88,12 @@ app="$PWD/target/apple-ship/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu"
 ```
 nsh.json  nsh.lock  apple-ship.toml  packaging/   nsh app manifest, lock, signing config
 App.tsx  App.test.tsx  DESIGN.md                  shell root, headless tests, shell design notes
-src/panels/{Toolbar,Layers,Inspector}.tsx         UI panels
+src/panels/{Toolbar,Layers,Inspector,Agent}.tsx   UI panels
 src/store/{editor,menu}.ts  src/ui/               signal wiring, File/Edit menu, controls and icons
 crates/kyanbasu-core/     document model, Command, Session (the only mutation path), undo, hit-test, tool machine, file I/O, text layout
 crates/kyanbasu-render/   wgpu scene renderer, glyph atlas (swash + etagere), offscreen PNG export
 crates/kyanbasu-agent/    MCP server on a Unix socket, stdio bridge, CLI client
+crates/kyanbasu-acp/      agent panel client, adapter lifecycle, permissions and transcript
 ext/kyanbasu-native/      nsh native module: Canvas component, `Kyanbasu` TSX module, --mcp / --cli entry
 docs/                     architecture.md, agent-api.md, research/ (design proposals)
 ```

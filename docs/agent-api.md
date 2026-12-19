@@ -24,6 +24,27 @@ Executable paths:
 | `apple-ship deploy --platform macos` | `<repo>/target/apple-ship/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu` |
 | Installed app | `/Applications/Kyanbasu.app/Contents/MacOS/Kyanbasu` (path assumed from the standard install location; not checked on this machine) |
 
+### In-app Agent panel
+
+Kyanbasu is the ACP client. Select Claude (default) or Codex in **Agent** and send a message.
+The app looks for `npx` on PATH, then in the user's interactive login shell. It uses existing logins
+and launches the selected adapter on demand.
+
+| Agent | npm package | Required mode |
+|---|---|---|
+| Claude | `@agentclientprotocol/claude-agent-acp@0.118.1` | `default` |
+| Codex | `@zed-industries/codex-acp@0.16.0` | `read-only` |
+
+For each ACP session the app supplies an MCP server named **`kyanbasu_panel`** running its own
+`Kyanbasu --mcp` on the private socket. Use that server for canvas work, even if another Kyanbasu
+server is configured. No global MCP registration is needed. Switching agents tears down the old
+session and clears its transcript.
+
+Only a permission request identified by adapter metadata as a `kyanbasu_panel` tool call can receive
+automatic `allow_once`. Other requests, including shell commands, file changes, other servers and
+unrecognized requests, go to the panel for a one-time decision. If there are no one-time options,
+the only choice is Deny. Stop cancels pending requests.
+
 ### Claude Code
 
 ```sh
@@ -97,11 +118,15 @@ remain undoable. After `stopped_by_user`, stop working and wait for the user's i
 agent may call `begin_work` again only after the user asks it to continue. Writes keep failing until
 control is granted again. If the first attempt after Stop is `begin_work`, it reports the stop once too.
 
-**In-app ACP sessions** share one identity across their private socket connections. Sending a message
-grants control for the prompt turn. Any turn end releases it. Stop also requests cancellation, and the user
-resumes by sending another message. File and document lifecycle actions belong to the user. The panel
-agent cannot use `save`, `open`, `export_png` with a path, or a batch containing `save`, `open` or
-`new_document`. Inline images remain available.
+**In-app ACP sessions** share one identity across their private socket connections. Startup leaves the
+user in control. Each prompt takes control just before it starts and releases it on any turn end or
+failure. Stop revokes control immediately and sends ACP `session/cancel`. Send stays disabled until
+the reply arrives or the session is torn down (10 s cancellation timeout). Send another message to
+resume. If the panel reports lost context, the next message starts a fresh session.
+
+On `kyanbasu_panel`, `save`, `open`, `export_png` with a path and any `dispatch` batch containing
+`save`, `open` or `new_document` fail with `error.kind = "user_only"`. Ask the user to perform the
+action. Inline PNG export remains available.
 
 ## Conventions
 

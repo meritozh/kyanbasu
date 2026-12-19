@@ -34,7 +34,16 @@ pub(crate) struct Connection {
 }
 
 fn rpc(e: acp::Error) -> String {
-    format!("ACP {}: {}", e.code.value(), e.message)
+    let mut message = format!("ACP {}: {}", e.code.value(), e.message);
+    // Codex reports provider failures as "Internal error" with the reason in data.message.
+    if let Some(detail) = e.data.as_ref().and_then(|data| data["message"].as_str())
+        && !detail.is_empty()
+        && detail != e.message
+    {
+        message.push('\n');
+        message.push_str(detail);
+    }
+    message
 }
 
 impl Connection {
@@ -192,5 +201,20 @@ impl Connection {
         };
         let _ = shared.editor.release(&self.owner.id);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpc_preserves_provider_message_without_dumping_other_data() {
+        let detail = r#"{"status":400,"error":{"code":"model_not_found"}}"#;
+        let error = acp::Error::new(-32603, "Internal error").data(serde_json::json!({
+            "message": detail,
+            "codex_error_info": "other"
+        }));
+        assert_eq!(rpc(error), format!("ACP -32603: Internal error\n{detail}"));
     }
 }
