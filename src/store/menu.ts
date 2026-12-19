@@ -1,7 +1,7 @@
 import { effect } from "nsh";
 import { Menu, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
-import { canEdit, dispatch, docMeta, history } from "./editor";
+import { canEdit, dispatch, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 async function file(action: "new" | "open" | "save" | "saveAs") {
@@ -60,6 +60,21 @@ export function installMenu() {
           { role: "copy" },
           { role: "paste" },
           { role: "selectAll" },
+        ],
+      },
+      {
+        label: "Arrange",
+        submenu: [
+          {
+            label: "Rotate 90° CW",
+            disabled: !canEdit() || selection().length === 0,
+            onSelect: () => dispatch({ type: "rotate_nodes", ids: selection(), by: 90 }),
+          },
+          {
+            label: "Rotate 90° CCW",
+            disabled: !canEdit() || selection().length === 0,
+            onSelect: () => dispatch({ type: "rotate_nodes", ids: selection(), by: -90 }),
+          },
         ],
       },
     ]),

@@ -327,13 +327,14 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `delete_nodes` | `ids` |
 | `update_node` | `id`, `patch` (below) |
 | `edit_paint` | `id`, `edit` (one operation below) |
-| `move_nodes` | `ids`, `parent?`, `index?`, `preserve_world` (reparent and reorder) |
+| `move_nodes` | `ids`, `parent?`, `index?`, `preserve_world` (reparent and reorder, preserving rotated world geometry) |
+| `rotate_nodes` | `ids`, `by`, `pivot?` (clockwise degrees in y-down space; default is the union world AABB centre) |
 | `duplicate_nodes` | `ids` |
 | `set_document_name` | `name` |
 
 **`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true) |
 `rectangle` | `ellipse` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
-`[tl,tr,br,bl]` (frames and rectangles only), `opacity` 0..1, `visible`, `locked`, `fills`, `stroke`, `shadow`
+`[tl,tr,br,bl]` (frames and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `shadow`
 (not on text).
 
 Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font_weight` (400), `line_height`
@@ -348,6 +349,9 @@ Gradient endpoints are node-relative 0..1 and must differ; at least 2 stops with
 **`patch`**: any subset of the node fields above, plus `clip_content` (frames) and the text fields (text nodes).
 A missing key leaves the value unchanged. `stroke`, `shadow` and `line_height` accept explicit `null` to remove them.
 Locked nodes accept only `{"locked": false}`.
+
+Stored text box sizes follow parley layout for `auto_width` and `auto_height` after each non-gesture batch and when a
+document opens. The scene's laid-out-size substitution remains a fallback during an open gesture.
 
 ```json
 {"type":"update_node","id":"panel","patch":{"opacity":0.8,"shadow":null,"fills":[{"type":"solid","color":"#223344ff"}]}}

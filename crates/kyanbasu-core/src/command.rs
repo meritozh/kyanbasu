@@ -1,4 +1,4 @@
-use crate::{NodeId, NodeInit, NodePatch, PaintEdit};
+use crate::{NodeId, NodeInit, NodePatch, PaintEdit, Point};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -156,6 +156,11 @@ pub enum Command {
         parent: Option<NodeId>,
         index: Option<usize>,
         preserve_world: bool,
+    },
+    RotateNodes {
+        ids: Vec<NodeId>,
+        by: f64,
+        pivot: Option<Point>,
     },
     DuplicateNodes {
         ids: Vec<NodeId>,

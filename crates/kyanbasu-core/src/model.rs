@@ -171,6 +171,15 @@ impl NodeKind {
             &[]
         }
     }
+    pub fn children_mut(&mut self) -> Option<&mut Vec<NodeId>> {
+        match self {
+            Self::Frame { children, .. } => Some(children),
+            _ => None,
+        }
+    }
+    pub fn accepts_child(&self, _child: &NodeKind) -> bool {
+        matches!(self, Self::Frame { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

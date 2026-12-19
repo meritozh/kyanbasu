@@ -1,5 +1,5 @@
 use crate::*;
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::{BTreeSet, HashSet}, sync::Arc};
 
 // Bound recursive tree queries and leave room for styles inside serde_json's nesting limit.
 const MAX_DEPTH: usize = 48;
@@ -14,6 +14,10 @@ fn parent_error() -> DispatchError {
         ErrorKind::InvalidParent,
         "expected a frame outside the moved subtree",
     )
+}
+
+pub trait Measure {
+    fn text_size(&mut self, node: &Node) -> Option<(f64, f64)>;
 }
 
 impl Document {
@@ -83,8 +87,8 @@ impl Document {
         }
     }
     // Return world origin and depth while checking inherited locks.
-    fn ancestry<'a>(&'a self, mut id: Option<&'a str>) -> ResultOf<(Point, usize)> {
-        let mut p = Point::default();
+    fn ancestry<'a>(&'a self, mut id: Option<&'a str>) -> ResultOf<(Affine, usize)> {
+        let mut transform = Affine::IDENTITY;
         let mut depth = 0;
         while let Some(key) = id {
             let n = self.get(key)?;
@@ -94,16 +98,18 @@ impl Document {
                     format!("{key} is locked"),
                 ));
             }
-            p.x += n.x;
-            p.y += n.y;
+            let local = Affine::translate(n.x + n.width / 2., n.y + n.height / 2.)
+                .mul(Affine::rotate_deg(n.rotation))
+                .mul(Affine::translate(-n.width / 2., -n.height / 2.));
+            transform = local.mul(transform);
             depth += 1;
             id = n.parent.as_deref();
         }
-        Ok((p, depth))
+        Ok((transform, depth))
     }
-    fn target(&self, parent: Option<&str>) -> ResultOf<(Point, usize)> {
+    fn target(&self, parent: Option<&str>) -> ResultOf<(Affine, usize)> {
         if let Some(id) = parent
-            && !matches!(self.get(id)?.kind, NodeKind::Frame { .. })
+            && !self.get(id)?.kind.accepts_child(&NodeKind::Rectangle)
         {
             return Err(parent_error());
         }
@@ -116,10 +122,7 @@ impl Document {
     }
     fn siblings(&mut self, parent: Option<&str>, rev: u64) -> &mut Vec<NodeId> {
         if let Some(id) = parent {
-            let NodeKind::Frame { children, .. } = &mut self.edit(id, rev).props.kind else {
-                unreachable!("validated frame")
-            };
-            children
+            self.edit(id, rev).props.kind.children_mut().expect("validated container")
         } else {
             &mut self.roots
         }
@@ -142,6 +145,58 @@ impl Document {
             roots.push(id.clone());
         }
         Ok(roots)
+    }
+
+    pub fn normalize(&mut self, _dirty: &BTreeSet<NodeId>, measure: &mut dyn Measure) -> bool {
+        let mut updates = vec![];
+        for (id, node) in &self.nodes {
+            let Some((width, height)) = measure.text_size(node) else { continue };
+            let NodeKind::Text { sizing, .. } = &node.kind else { continue };
+            let width = (*sizing == TextSizing::AutoWidth).then_some(width.max(0.01));
+            let height = (*sizing != TextSizing::Fixed).then_some(height.max(0.01));
+            if width.is_some_and(|v| (node.width - v).abs() > 0.000_001)
+                || height.is_some_and(|v| (node.height - v).abs() > 0.000_001)
+            {
+                updates.push((id.clone(), width, height));
+            }
+        }
+        for (id, width, height) in updates.iter().cloned() {
+            let n = Arc::make_mut(self.nodes.get_mut(&id).expect("measured node"));
+            if let Some(width) = width { n.props.width = width; }
+            if let Some(height) = height { n.props.height = height; }
+        }
+        !updates.is_empty()
+    }
+
+    fn world_transform(&self, id: &str) -> ResultOf<Affine> {
+        let mut chain = vec![];
+        let mut current = Some(id);
+        while let Some(key) = current {
+            let n = self.get(key)?;
+            if n.locked { return Err(DispatchError::new(ErrorKind::Locked, format!("{key} is locked"))); }
+            chain.push(n);
+            current = n.parent.as_deref();
+        }
+        let mut world = Affine::IDENTITY;
+        for n in chain.into_iter().rev() {
+            let local = Affine::translate(n.x + n.width / 2., n.y + n.height / 2.)
+                .mul(Affine::rotate_deg(n.rotation))
+                .mul(Affine::translate(-n.width / 2., -n.height / 2.));
+            world = world.mul(local);
+        }
+        Ok(world)
+    }
+
+    fn world_aabb(&self, id: &str) -> ResultOf<Rect> {
+        let n = self.get(id)?;
+        let t = self.world_transform(id)?;
+        let corners = [
+            t.apply(Point { x: 0., y: 0. }), t.apply(Point { x: n.width, y: 0. }),
+            t.apply(Point { x: n.width, y: n.height }), t.apply(Point { x: 0., y: n.height }),
+        ];
+        let (min_x, max_x) = corners.iter().map(|p| p.x).fold((f64::INFINITY, f64::NEG_INFINITY), |(a,b), x| (a.min(x), b.max(x)));
+        let (min_y, max_y) = corners.iter().map(|p| p.y).fold((f64::INFINITY, f64::NEG_INFINITY), |(a,b), y| (a.min(y), b.max(y)));
+        Ok(Rect { x: min_x, y: min_y, width: max_x-min_x, height: max_y-min_y })
     }
     fn detach(&mut self, ids: &[NodeId], rev: u64) {
         let parents: HashSet<_> = ids.iter().map(|id| self.nodes[id].parent.clone()).collect();
@@ -256,11 +311,19 @@ impl Document {
                 }
                 self.detach(&ids, rev);
                 for id in &ids {
-                    let origin = self.ancestry(Some(id))?.0;
+                    let world = if preserve_world { Some(self.world_transform(id)?) } else { None };
                     let n = self.edit(id, rev);
                     if preserve_world && n.parent != parent {
-                        n.props.x = origin.x - dest.x;
-                        n.props.y = origin.y - dest.y;
+                        let world = world.unwrap();
+                        let parent_world = dest;
+                        let parent_inv = parent_world.inverse().ok_or_else(|| parent_error())?;
+                        let centre = world.apply(Point { x: n.width / 2., y: n.height / 2. });
+                        let local_centre = parent_inv.apply(centre);
+                        n.props.x = local_centre.x - n.width / 2.;
+                        n.props.y = local_centre.y - n.height / 2.;
+                        let world_rot = world.rotation_deg();
+                        let parent_rot = parent_world.rotation_deg();
+                        n.props.rotation = normalize_rotation(world_rot - parent_rot)?;
                         n.validate()?;
                     }
                     n.parent = parent.clone();
@@ -270,9 +333,44 @@ impl Document {
                 require(i <= list.len(), "index")?;
                 list.splice(i..i, ids);
             }
+            Command::RotateNodes { ids, by, pivot } => {
+                require(by.is_finite(), "by")?;
+                let ids = self.top_level(&ids)?;
+                let mut union = None;
+                for id in &ids {
+                    let aabb = self.world_aabb(id)?;
+                    union = Some(union.map_or(aabb, |r: Rect| r.union(aabb)));
+                }
+                let pivot = pivot.unwrap_or_else(|| {
+                    let r = union.expect("ids checked");
+                    Point { x: r.x + r.width / 2., y: r.y + r.height / 2. }
+                });
+                require(pivot.x.is_finite() && pivot.y.is_finite(), "pivot")?;
+                let turn = Affine::rotate_deg(by);
+                for id in ids {
+                    let world = self.world_transform(&id)?;
+                    let n = self.get(&id)?.clone();
+                    let centre = world.apply(Point { x: n.width / 2., y: n.height / 2. });
+                    let rotated = pivot_offset(turn, centre, pivot);
+                    let parent_world = n.parent.as_deref().map_or(Ok(Affine::IDENTITY), |p| self.world_transform(p))?;
+                    let local = parent_world.inverse().ok_or_else(parent_error)?.apply(rotated);
+                    let parent_rot = parent_world.rotation_deg();
+                    let node = self.edit(&id, rev);
+                    node.props.x = local.x - node.width / 2.;
+                    node.props.y = local.y - node.height / 2.;
+                    node.props.rotation = normalize_rotation(world.rotation_deg() + by - parent_rot)?;
+                    node.validate()?;
+                }
+            }
             Command::SetDocumentName { name } => self.name = name,
             _ => unreachable!("not a document command"),
         }
         Ok(())
     }
+}
+
+fn pivot_offset(turn: Affine, point: Point, pivot: Point) -> Point {
+    let delta = Point { x: point.x - pivot.x, y: point.y - pivot.y };
+    let rotated = turn.apply(delta);
+    Point { x: pivot.x + rotated.x, y: pivot.y + rotated.y }
 }

@@ -21,6 +21,7 @@ mod text;
 mod tools;
 
 pub use command::*;
+pub use document::Measure;
 pub use file::CURRENT_VERSION;
 pub use geometry::*;
 pub use model::*;

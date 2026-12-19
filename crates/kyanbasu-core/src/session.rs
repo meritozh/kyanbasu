@@ -275,6 +275,14 @@ impl Default for Session {
         Self::new()
     }
 }
+
+impl Measure for Session {
+    fn text_size(&mut self, node: &Node) -> Option<(f64, f64)> {
+        let mut text = self.text.lock();
+        text.get_or_insert_with(TextService::new).text_size(node)
+    }
+}
+
 impl Session {
     pub fn new() -> Self {
         let draft = Draft::new(Document::default(), 0);
@@ -648,6 +656,7 @@ impl Session {
         // Lower against the current draft (including earlier commands in this
         // batch), then apply through the same validation and history path.
         let mut pending: VecDeque<_> = cmds.into_iter().enumerate().collect();
+        let normalize_after = pending.iter().any(|(_, c)| matches!(c, Command::CommitGesture));
         while let Some((i, mut cmd)) = pending.pop_front() {
             if let Some(g) = &draft.state.gesture {
                 let owner = g.origin == origin;
@@ -761,6 +770,10 @@ impl Session {
                     let viewport = draft.state.viewport;
                     let control = draft.state.control;
                     draft = Draft::new(doc, draft.meta.generation + 1);
+                    let mut text = self.text.lock();
+                    let service = text.get_or_insert_with(TextService::new);
+                    Arc::make_mut(&mut draft.version.doc).normalize(&Default::default(), service);
+                    draft.saved = draft.version.token;
                     draft.state.viewport = viewport;
                     draft.state.control = control;
                     draft.meta.path = path;
@@ -788,6 +801,15 @@ impl Session {
                     draft.next_token += 1;
                     rebuild = true;
                 }
+            }
+        }
+        if (rebuild || normalize_after) && draft.state.gesture.is_none() {
+            let mut text = self.text.lock();
+            let service = text.get_or_insert_with(TextService::new);
+            if Arc::make_mut(&mut draft.version.doc).normalize(&Default::default(), service) {
+                draft.version.token = draft.next_token;
+                draft.next_token += 1;
+                rebuild = true;
             }
         }
         if rebuild {

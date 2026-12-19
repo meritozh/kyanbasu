@@ -221,6 +221,13 @@ impl TextService {
         }))
     }
 }
+
+impl crate::document::Measure for TextService {
+    fn text_size(&mut self, node: &Node) -> Option<(f64, f64)> {
+        let layout = self.layout(node, 1., &FontRegistry::default())?;
+        Some((layout.metrics.width as f64, layout.metrics.height as f64))
+    }
+}
 fn color_bytes(s: &str) -> [u8; 4] {
     u32::from_str_radix(&s[1..], 16)
         .expect("validated color")

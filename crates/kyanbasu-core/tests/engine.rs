@@ -461,7 +461,17 @@ fn m0_v1_fixture_opens_node_by_node() {
         assert_eq!(node.id, id);
         assert_eq!(node.parent.as_deref(), parent);
         assert_eq!(node.rev, 1);
-        assert_eq!(node.props, expected);
+        if id == "latin-text" {
+            let mut expected = expected;
+            expected.width = node.width;
+            expected.height = node.height;
+            assert_eq!(node.props, expected);
+            let metrics = snapshot.node(id).unwrap().text_metrics.unwrap();
+            assert!((node.width - metrics.width as f64).abs() < 0.01);
+            assert!((node.height - metrics.height as f64).abs() < 0.01);
+        } else {
+            assert_eq!(node.props, expected);
+        }
     };
     assert_node(
         "clip-frame",
@@ -748,7 +758,7 @@ fn text_bounds_and_runs() {
     assert_eq!(auto.text_metrics.unwrap().lines.len(), 1);
     apply(
         &s,
-        cmd(json!({"type":"update_node","id":"a","patch":{"sizing":"fixed","height":10}})),
+        cmd(json!({"type":"update_node","id":"a","patch":{"sizing":"fixed","width":70,"height":10}})),
     );
     let fixed = s.node("a").unwrap();
     assert_eq!(fixed.bounds.height, 10.);
@@ -1354,4 +1364,59 @@ fn rotated_child_world_corners_are_composed_from_parent() {
             Point { x: 210., y: 10. },
         ])
         .all(|(a, b)| (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9));
+}
+
+#[test]
+fn rotate_nodes_orbits_members_and_undoes() {
+    let s = Session::with_initial_commands(vec![
+        cmd(json!({"type":"create_node","id":"a","node":{"kind":"rectangle","x":0,"y":0,"width":20,"height":10}})),
+        cmd(json!({"type":"create_node","id":"b","node":{"kind":"rectangle","x":40,"y":0,"width":20,"height":10}})),
+    ]).unwrap();
+    let before = s.node("a").unwrap().corners;
+    apply(&s, cmd(json!({"type":"rotate_nodes","ids":["a","b"],"by":90})));
+    assert_eq!(s.node("a").unwrap().node.rotation, 90.);
+    assert!((s.node("a").unwrap().corners[0].x - 35.).abs() < 1e-9);
+    apply(&s, Command::Undo);
+    assert!(s.node("a").unwrap().corners.iter().zip(before).all(|(a,b)| (a.x-b.x).abs() < 1e-9 && (a.y-b.y).abs() < 1e-9));
+}
+
+#[test]
+fn auto_sized_text_normalization_is_idempotent() {
+    let s = Session::with_initial_commands(vec![cmd(json!({
+        "type":"create_node","id":"text","node":{"kind":"text","content":"normalize me","sizing":"auto_width","width":1}
+    }))]).unwrap();
+    let first = s.snapshot();
+    let first_node = first.document.nodes["text"].clone();
+    let node = s.node("text").unwrap();
+    assert!((node.node.width - node.text_metrics.as_ref().unwrap().width as f64).abs() < 0.01);
+    apply(&s, Command::SetSelection { ids: vec![], mode: SelectionMode::Replace });
+    assert!(Arc::ptr_eq(&first.document, &s.snapshot().document));
+    assert!(Arc::ptr_eq(&first_node, &s.snapshot().document.nodes["text"]));
+}
+
+#[test]
+fn move_nodes_preserve_world_round_trips_rotated_parents() {
+    let s = Session::with_initial_commands(vec![
+        cmd(json!({"type":"create_node","id":"left","node":{"kind":"frame","x":100,"y":50,"rotation":30}})),
+        cmd(json!({"type":"create_node","id":"right","node":{"kind":"frame","x":400,"y":80,"rotation":-20}})),
+        cmd(json!({"type":"create_node","id":"child","parent":"left","node":{"kind":"rectangle","x":12,"y":18,"width":40,"height":20,"rotation":15}})),
+    ]).unwrap();
+    let before = s.node("child").unwrap().corners;
+    apply(&s, cmd(json!({"type":"move_nodes","ids":["child"],"parent":"right","preserve_world":true})));
+    apply(&s, cmd(json!({"type":"move_nodes","ids":["child"],"parent":"left","preserve_world":true})));
+    let after = s.node("child").unwrap().corners;
+    assert!(before.iter().zip(after).all(|(a,b)| (a.x-b.x).abs() < 1e-9 && (a.y-b.y).abs() < 1e-9));
+}
+
+#[test]
+fn rotate_nodes_obeys_exclusive_control_gate() {
+    let s = Session::new();
+    apply(&s, rect(Some("box")));
+    let owner = external("rotation-owner");
+    s.acquire(owner.clone()).unwrap();
+    let rotate = || cmd(json!({"type":"rotate_nodes","ids":["box"],"by":45}));
+    assert!(matches!(s.dispatch(Origin::Ui, vec![rotate()], None).unwrap_err().kind, ErrorKind::AgentWorking { .. }));
+    assert!(matches!(s.dispatch(Origin::Agent { client: "other".into() }, vec![rotate()], None).unwrap_err().kind, ErrorKind::AgentWorking { .. }));
+    s.dispatch(Origin::Agent { client: owner.id }, vec![rotate()], None).unwrap();
+    assert_eq!(s.node("box").unwrap().node.rotation, 45.);
 }
