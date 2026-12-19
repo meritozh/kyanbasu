@@ -182,11 +182,9 @@ impl Connection {
                 biased;
                 _ = stop => {
                     self.cx.send_notification(CancelNotification::new(self.id.clone())).map_err(rpc)?;
-                    let reply = timeout(Duration::from_secs(10), prompt).await.map_err(|_| "Agent cancellation timed out")?.map_err(rpc)?;
-                    if reply.stop_reason != StopReason::Cancelled {
-                        return Err("Agent did not confirm cancellation".into());
-                    }
-                    reply
+                    // A normal turn end can be in flight when Stop revokes control.
+                    timeout(Duration::from_secs(10), prompt).await
+                        .map_err(|_| "Agent cancellation timed out")?.map_err(rpc)?
                 }
                 reply = &mut prompt => reply.map_err(rpc)?,
             };

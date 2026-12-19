@@ -219,6 +219,31 @@ fn acquire(s: &Session) {
 }
 
 #[test]
+fn held_keys_do_not_transfer_between_controllers() {
+    let s = Session::new();
+    key(&s, " ", true, true);
+    assert!(s.editor_state().input.space);
+    acquire(&s);
+    assert_eq!(s.editor_state().input, InputState::default());
+    s.dispatch(
+        agent(),
+        vec![Command::Input {
+            event: Key {
+                key: " ".into(),
+                down: true,
+                modifiers: Modifiers::default(),
+            },
+        }],
+        None,
+    )
+    .unwrap();
+    assert!(s.editor_state().input.space);
+    s.revoke();
+    assert_eq!(s.editor_state().cursor, CursorKind::Default);
+    draw(&s, "r", 0., 0., 40., 40.);
+}
+
+#[test]
 fn viewer_can_hover_and_move_the_camera_but_keys_are_ignored() {
     let s = Session::new();
     let id = draw(&s, "r", 0., 0., 100., 100.);

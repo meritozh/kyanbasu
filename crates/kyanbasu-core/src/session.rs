@@ -574,7 +574,11 @@ impl Session {
                 }
             }
             match cmd {
-                Command::SetControl(control) => draft.state.control = control,
+                Command::SetControl(control) => {
+                    // The previous controller's key-up may never reach this controller.
+                    draft.state.input = Default::default();
+                    draft.state.control = control;
+                }
                 Command::Input { event } => {
                     draft.prune();
                     let doc = &draft.version.doc;

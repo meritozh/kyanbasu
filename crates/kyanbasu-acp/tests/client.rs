@@ -1,6 +1,6 @@
 //! This binary is both the client test and its stdio ACP peer. No adapter installation required.
 use kyanbasu_acp::{Agent, AgentSpec, Handle, Item, PanelState, PermissionState, Status};
-use kyanbasu_core::{AgentKind, AgentRef, Command, Controller, ErrorKind, Origin, Session};
+use kyanbasu_core::{AgentKind, AgentRef, Controller, Session};
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
@@ -14,6 +14,9 @@ use std::{
 use tokio::sync::watch;
 
 fn main() {
+    if let Some(code) = kyanbasu_agent::run_from_env() {
+        process::exit(code);
+    }
     if let Ok(agent) = env::var("FAKE_ACP") {
         fake(&agent);
         return;
@@ -78,6 +81,21 @@ fn ask(id: u32, own: bool, claude: bool, once: bool) {
         json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission",
         "params":{"sessionId":"s","toolCall":tool,"options":options}})
     );
+}
+
+// Exercise the private MCP listener under the adapter's identity, including after Stop.
+fn dispatch(socket: &str, commands: Value) -> process::Output {
+    process::Command::new(env::current_exe().unwrap())
+        .env("KYANBASU_AGENT_SOCKET", socket)
+        .env("KYANBASU_NO_LAUNCH", "1")
+        .args([
+            "--cli",
+            "call",
+            "dispatch",
+            &json!({"commands":commands}).to_string(),
+        ])
+        .output()
+        .unwrap()
 }
 
 fn fake(agent: &str) {
@@ -176,7 +194,17 @@ fn fake(agent: &str) {
                 assert_eq!(read()["result"]["outcome"]["outcome"], "cancelled");
                 "end_turn"
             }
-            "stop" | "hang" => {
+            "stop" | "finish_during_stop" | "hang" => {
+                if text == "stop" {
+                    let preview = dispatch(
+                        socket,
+                        json!([
+                            {"type":"begin_gesture","label":"draw"},
+                            {"type":"create_node","id":agent,"node":{"kind":"rectangle"}}
+                        ]),
+                    );
+                    assert!(preview.status.success(), "{preview:?}");
+                }
                 ask(21, false, claude, true);
                 ask(22, false, claude, true);
                 let mut ids = Vec::new();
@@ -193,12 +221,22 @@ fn fake(agent: &str) {
                 }
                 ids.sort();
                 assert!(cancelled && ids == [21, 22]);
+                if text == "stop" {
+                    let late = dispatch(socket, json!([{"type":"commit_gesture"}]));
+                    assert!(!late.status.success());
+                    let error: Value = serde_json::from_slice(&late.stderr).unwrap();
+                    assert_eq!(error["error"]["kind"], "stopped_by_user");
+                }
                 if text == "hang" {
                     fs::write(file("cancelled"), "").unwrap();
                     thread::sleep(Duration::from_secs(60));
                 }
                 thread::sleep(Duration::from_millis(150));
-                "cancelled"
+                if text == "finish_during_stop" {
+                    "end_turn"
+                } else {
+                    "cancelled"
+                }
             }
             "drift" => {
                 if claude {
@@ -394,32 +432,22 @@ fn exercise() {
         let current = child();
         assert!(h.send("stop"));
         two_permissions(&mut rx);
-        let Controller::Agent(owner) = editor.snapshot().state.control.clone() else {
-            panic!()
-        };
-        let origin = Origin::Agent { client: owner.id };
-        editor
-            .dispatch(
-                origin.clone(),
-                vec![Command::BeginGesture {
-                    label: "draw".into(),
-                }],
-                None,
-            )
-            .unwrap();
+        let preview = format!("{agent:?}");
+        assert!(editor.snapshot().state.gesture.is_some());
+        assert!(editor.node(&preview).is_some());
         h.stop();
         user();
         assert!(editor.snapshot().state.gesture.is_none());
+        assert!(editor.node(&preview).is_none());
         assert!(!h.send("too early"));
-        assert!(matches!(
-            editor
-                .dispatch(origin, vec![Command::CommitGesture], None)
-                .unwrap_err()
-                .kind,
-            ErrorKind::StoppedByUser
-        ));
         wait(&mut rx, Status::Stopping);
         wait(&mut rx, Status::Idle);
+        assert!(h.send("finish_during_stop"));
+        two_permissions(&mut rx);
+        h.stop();
+        user();
+        wait(&mut rx, Status::Idle);
+        assert_eq!(child(), current);
         for reason in [
             "end_turn",
             "max_tokens",

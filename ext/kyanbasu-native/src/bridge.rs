@@ -229,7 +229,8 @@ impl Kyanbasu {
                 let mut rx = handle.subscribe();
                 rx.mark_changed();
                 while rx.changed().await.is_ok() {
-                    publish(serde_json::json!(&*rx.borrow_and_update()));
+                    let snapshot = serde_json::json!(&*rx.borrow_and_update());
+                    publish(snapshot);
                 }
             }
         });
@@ -249,7 +250,8 @@ impl Kyanbasu {
     pub fn agent_panel(_cx: &mut ModuleCx) -> Signal<JsonValue> {
         if let Ok(handle) = panel() {
             handle.remount();
-            publish(serde_json::json!(&*handle.subscribe().borrow()));
+            let snapshot = serde_json::json!(&*handle.subscribe().borrow());
+            publish(snapshot);
         }
         global()
     }

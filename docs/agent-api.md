@@ -38,7 +38,8 @@ and launches the selected adapter on demand.
 For each ACP session the app supplies an MCP server named **`kyanbasu_panel`** running its own
 `Kyanbasu --mcp` on the private socket. Use that server for canvas work, even if another Kyanbasu
 server is configured. No global MCP registration is needed. Switching agents tears down the old
-session and clears its transcript.
+session and clears its transcript. Codex uses the adapter's configured model. If the account cannot
+access it, the panel reports the provider error and returns control without switching models.
 
 Only a permission request identified by adapter metadata as a `kyanbasu_panel` tool call can receive
 automatic `allow_once`. Other requests, including shell commands, file changes, other servers and
@@ -111,7 +112,8 @@ While an agent works, the user can inspect nodes, expand layers, hover, click to
 and pan or zoom with wheel or pinch. The user can save between gestures. **Selection, camera and hover
 are shared.** A user click can change the targets of Delete and arrow keys, and zooming can change what
 `simulate_input` hits. Prefer `dispatch` with explicit node IDs and world geometry, converting positions to
-parent-local coordinates where required. Viewer events never drive the agent's drag.
+parent-local coordinates where required. Viewer events never drive the agent's drag. A change of
+controller clears held keys, including Space.
 
 **Stop** immediately returns control to the user and rolls back any open agent gesture. Committed edits
 remain undoable. After `stopped_by_user`, stop working and wait for the user's instruction. An external
@@ -121,8 +123,9 @@ control is granted again. If the first attempt after Stop is `begin_work`, it re
 **In-app ACP sessions** share one identity across their private socket connections. Startup leaves the
 user in control. Each prompt takes control just before it starts and releases it on any turn end or
 failure. Stop revokes control immediately and sends ACP `session/cancel`. Send stays disabled until
-the reply arrives or the session is torn down (10 s cancellation timeout). Send another message to
-resume. If the panel reports lost context, the next message starts a fresh session.
+the reply arrives or the session is torn down (10 s cancellation timeout). A normal turn end racing
+Stop also preserves the conversation. Send another message to resume. If the panel reports lost
+context, the next message starts a fresh session.
 
 On `kyanbasu_panel`, `save`, `open`, `export_png` with a path and any `dispatch` batch containing
 `save`, `open` or `new_document` fail with `error.kind = "user_only"`. Ask the user to perform the

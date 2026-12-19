@@ -75,6 +75,7 @@ lock before revision checks. Reads, including inline PNG exports, remain availab
   cancels the unfinished drag and hit-tests against the restored scene.
 - Release, external disconnect and Stop cancel the agent's unfinished gesture and return control in one publication.
   Cancellation restores the document and any pan's starting camera. Already committed edits stay undoable.
+  Each change of controller clears transient input so held keys cannot carry over to the next controller.
   Stop records the revoked id privately. Its writes return `stopped_by_user` until control is reacquired.
 
 ### 2.2 Text on wgpu 30
@@ -380,6 +381,9 @@ remove the connection's Stop marker. The CLI retries once after `begin_work` on 
 exporter. All its bridges use one `acp-N` identity. Only the panel controls turn boundaries. Dropping
 the listener aborts connections and calls `forget`. Panel tools reject file and document lifecycle
 actions with `user_only`. The bridge uses `KYANBASU_NO_LAUNCH=1` to avoid relaunching the app.
+Stop revokes control synchronously, then sends ACP cancellation. Any terminal prompt reply within
+10 seconds preserves the conversation, including a normal turn end racing Stop. A timeout or protocol
+failure tears down the listener and adapter before another turn can start.
 
 After `stopped_by_user`, wait for the user's instruction before calling `begin_work` again. If
 `begin_work` is the first attempt after Stop, it delivers that error once. If a write already

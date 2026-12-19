@@ -64,10 +64,31 @@ ACP -32603: Internal error
 {"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.","code":"model_not_found","subreason":"model_not_in_accessible_catalog"}}
 ```
 
-**Codex tool execution and node creation were not run** because inference failed before a tool call.
+**Signed-in Codex tool execution and node creation were not run** because inference failed before a tool call.
 No model switch or global configuration edit was made. The ACP formatter previously discarded
 `data.message`, leaving only the first line. A regression test failed on that output and passed
 after preserving the message without displaying the rest of the data object.
+
+## Codex adapter with local model responses · follow-up on 2026-12-19
+
+Ran `apple-ship dev` with an isolated temporary `CODEX_HOME`, offline npm and a loopback Responses
+fixture. Only the model output was simulated. The native panel, Codex ACP 0.16.0, private host
+`--mcp` bridge and editor were real. The signed-in account limitation above remains unverified
+with a working model. No global configuration changed.
+
+- Codex acquired `acp-1` and dispatched a 100 × 60 rectangle at (96, 480). The layer, canvas
+  and `get_node` agreed. The next `apply_patch` request showed a file path, diff and two choices
+  in the panel. The file was absent while waiting. Choosing “No, provide feedback” showed
+  “rejected” and returned control at seq 6. No file appeared.
+- A second turn created `tempRect` inside the open Preview gesture at seq 8. With another file
+  permission pending, panel Stop marked the request cancelled. At seq 9 the owner was User,
+  gesture was null, `tempRect` returned `not_found` and the committed rectangle remained.
+  A separate late `commit_gesture` probe through that session's private socket exited 1 with
+  `error.kind = "stopped_by_user"`. This deliberately injected a late write after Stop.
+- Sending “继续” acquired the same `acp-1` at seq 10, created `resumed` at 11 and returned
+  control at 12. The probe file was still absent. No shell request was exercised.
+  The permission rows showed their final decisions, though Codex left the corresponding
+  tool rows at “in progress” without a terminal tool update.
 
 ## Process lifecycle
 

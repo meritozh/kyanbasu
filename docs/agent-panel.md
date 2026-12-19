@@ -71,7 +71,8 @@ begin_work first"); `StoppedByUser` ("The user stopped you. Stop working and wai
 begin_work only after they tell you to continue."); `UserOnly` (§5.4). `Busy` and `NoActiveGesture` stay.
 
 ### §2.4 Known hazard, accepted for v1
-Selection, camera, hover and `state.input` are shared. A user selecting nodes or zooming during a turn changes what
+Selection, camera and hover are shared. A change of controller resets transient input, including Space and
+modifiers, after any gesture rollback. A user selecting nodes or zooming during a turn changes what
 the agent's `simulate_input` hits and what its delete/arrow keys act on. Documented in agent-api.md: agents should
 prefer `dispatch` with explicit ids and world coordinates. Splitting view state is a snapshot/overlay redesign.
 
@@ -173,8 +174,8 @@ thread: `send(text)`, `stop()`, `respond(request_id, option_id)`, `select(Claude
 - `npx`: inherited PATH first; else `$SHELL -lic 'command -v npx'` once (last line, absolute path) and prepend its
   dir to the child PATH; else error "npx not found" in the panel.
 - MCP command: `std::env::current_exe()` with args `["--mcp"]`; env `KYANBASU_AGENT_SOCKET`, `KYANBASU_NO_LAUNCH=1`.
-  Server name `kyanbasu_panel` (distinct from any user-registered `kyanbasu`). Override `KYANBASU_MCP_COMMAND` (dev
-  only, for when current_exe is an nsh host, §9).
+  Server name `kyanbasu_panel` (distinct from any user-registered `kyanbasu`). The nsh development host
+  supports the same entry point (§9).
 
 §7.4 Session setup (lazy, on the first Send, with status `starting`; control is NOT held while starting; 60 s
 timeout): spawn, `initialize` (V1), create cwd `~/Library/Application Support/dev.kyanbasu.app/agent` (empty, no
@@ -189,9 +190,10 @@ no prompt) -> `session/prompt` -> stream -> on any reply (every StopReason), RPC
 
 §7.6 Stop: `Handle::stop()` calls `session.revoke()` synchronously on the caller thread (also works for external
 agents), then queues Cancel: answer every pending permission `Cancelled`, send `session/cancel`, keep draining the
-prompt. ACP requires the agent to abort its tool calls before replying `cancelled`, and Send stays disabled until that
-reply, so an old turn's write cannot land after the next acquire. If no reply in 10 s: drop the connection (process
-group killed), drop the `PrivateListener` (fence), mark the session dead; the next Send starts a fresh session and the
+prompt. Send stays disabled until the prompt resolves or the connection is torn down. Any valid terminal
+StopReason ends the turn and preserves the session, including a natural `end_turn` racing cancellation.
+This relies on the adapter finishing its tool calls before replying. On timeout (10 s), RPC failure or
+invalid reply, drop the connection and private listener. The next Send starts a fresh session and the
 transcript notes "previous conversation context was lost".
 
 §7.7 Permissions. Auto-select the `allow_once` option only when the request is positively a tool of our server:
@@ -215,7 +217,8 @@ Switching agent is allowed only when idle; it tears the session down and clears 
 §7.10 Tests (no node, no network): a `[[test]] harness = false` target that re-execs itself with an env switch as a
 scripted fake ACP agent over stdio. Cover: initialize/new/mode check (and fail-closed on wrong mode); streamed
 chunks; tool upsert; our-server permission auto-approved with allow_once; foreign permission surfaced and answered;
-Stop during a pending permission -> Cancelled + revoke + stopped_by_user for a late write; release on each StopReason
+Stop during a pending permission -> Cancelled + rollback + stopped_by_user for a late private MCP commit;
+preserve the session on a racing end_turn; release on each StopReason
 and on child exit; drain timeout -> teardown and fresh session; no child left after drop.
 
 ## §8 Agent panel UI (ext/kyanbasu-native + TSX)
@@ -241,16 +244,16 @@ and on child exit; drain timeout -> teardown and fresh session; no child left af
   editing, panel renders with Claude default and switches to Codex without spawning anything. DESIGN.md gains a
   section for the panel and control strip.
 
-## §9 Unverified facts: who checks, fallback
-| Fact | Checked first by | Fallback |
+## §9 Verification and fallbacks
+| Check | Evidence | Fallback or limitation |
 |---|---|---|
-| `current_exe()` answers `--mcp` under `apple-ship dev` | panel node | `KYANBASU_MCP_COMMAND` (dev only); deployed app uses current_exe |
+| `current_exe()` answers `--mcp` under `apple-ship dev` | Verified with Claude and the Codex adapter | Same command as the deployed app |
 | `npx`/`node` resolvable from a Finder/`open` launch | smoke node (deployed app) | §7.3 login-shell lookup; panel error |
-| Adapters exit on stdin EOF after an app crash | smoke node | documented residual; next launch unaffected |
+| Adapters exit on stdin EOF after an app crash | Claude exited, active Codex survived SIGKILL of the app | Normal Quit tears down both adapters |
 | Claude MCP server name match in `_meta` with our name | ACP node (fake) + smoke node (real) | unrecognised -> user is asked (safe default) |
-| Signed-in Codex model calls work | smoke node | report with evidence; no model switch, no `~/.codex` edits |
+| Signed-in Codex model calls | Rejected upstream, see §11 | Report the error without switching models or editing `~/.codex` |
 | Adding agent-client-protocol leaves existing lock pins unchanged | ACP node (root lock), panel node (ext lock) | stop and report; never upgrade |
-| Adapter replies `cancelled` only after its in-flight MCP calls finish (ACP spec) | smoke node check (3) | residual accepted: one late write could land before the next turn and stays undoable |
+| Adapter finishes old tool calls before the terminal reply | Late writes rejected after Stop, before reacquisition | A noncompliant adapter could send an old write after the next turn acquires the same identity |
 Not relied on: adapters restarting a closed MCP bridge (we only close bridges when tearing the whole session down).
 
 ## §10 Rejected options
@@ -266,9 +269,11 @@ Not relied on: adapters restarting a closed MCP bridge (we only close bridges wh
 - App-local npm cache: extra env and registry mismatch risk (ENOTCACHED seen); exact versions already pin it.
 
 ## §11 Risks
-Signed-in Codex inference failed upstream (model_not_found) in all 4 probes. The first npx start takes 9-15 s. Claude
+Signed-in Codex inference failed upstream (model_not_found) in all 4 probes. With isolated local model
+responses, the real Codex adapter executed canvas edits and requested permission for `apply_patch`
+([native verification](reviews/agent-panel-smoke.md)). The first npx start took 9-15 s. Claude
 `settingSources:["user"]` may load user hooks/plugins. Codex keeps the user's globally configured MCP servers, and
-apply_patch/view_image stay available, so these surface as permission prompts. The shared selection/camera hazard
+apply_patch/view_image stay available. The panel can only mediate requests the adapter sends. The shared selection/camera hazard
 (§2.4). A CLI write takes control from an idle user (§5.3). A same-UID process can attach to the private socket.
 
 ## §12 Defaults chosen that deserve user sign-off
