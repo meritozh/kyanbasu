@@ -1,6 +1,6 @@
 use kyanbasu_core::*;
 use proptest::prelude::*;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{fs, sync::Arc};
 
 fn cmd(v: Value) -> Command {
@@ -122,10 +122,9 @@ fn rollback_and_ids() {
     );
     assert_eq!(apply(&s, rect(None)).created_ids, ["n3"]);
     assert!(!s.history().can_redo);
-    assert!(
-        s.dispatch(Origin::Ui, vec![rect(None), Command::Undo], None)
-            .is_err()
-    );
+    assert!(s
+        .dispatch(Origin::Ui, vec![rect(None), Command::Undo], None)
+        .is_err());
 }
 #[test]
 fn gesture_and_busy() {
@@ -151,14 +150,13 @@ fn gesture_and_busy() {
     assert!(s.editor_state().selection.is_empty());
     s.dispatch(Origin::Input, vec![select("n")], None).unwrap();
     assert_eq!(s.snapshot().rev, rev);
-    assert!(
-        s.dispatch(
+    assert!(s
+        .dispatch(
             Origin::Ui,
             vec![Command::CommitGesture, edit("missing", 1.)],
             None
         )
-        .is_err()
-    );
+        .is_err());
     assert!(s.editor_state().gesture.is_some());
     apply(&s, Command::CommitGesture);
     assert_eq!(s.history().undo_label.as_deref(), Some("Drag"));
@@ -281,16 +279,15 @@ fn tree_move_duplicate_delete() {
         s.document_tree(Some(1))["children"][0]["children"],
         json!([])
     );
-    assert!(
-        s.dispatch(
+    assert!(s
+        .dispatch(
             Origin::Ui,
             vec![cmd(
                 json!({"type":"move_nodes","ids":["f"],"parent":"g","preserve_world":true})
             )],
             None
         )
-        .is_err()
-    );
+        .is_err());
     let result = apply(
         &s,
         Command::DuplicateNodes {
@@ -368,12 +365,11 @@ fn hit_camera_and_projections() {
             .handle,
         Some(Handle::TopLeft)
     );
-    assert!(
-        s.hit_test(Point { x: 106., y: 0. }, Space::View)
-            .unwrap()
-            .handle
-            .is_none()
-    );
+    assert!(s
+        .hit_test(Point { x: 106., y: 0. }, Space::View)
+        .unwrap()
+        .handle
+        .is_none());
 }
 
 #[test]
@@ -416,7 +412,7 @@ fn file_roundtrip_and_staging() {
     assert!(s.doc_meta().dirty);
     let open = Command::Open { path: path.clone() };
     for bad in [
-        json!({"format":"kyanbasu","version":2,"document":json["document"]}),
+        json!({"format":"kyanbasu","version":99,"document":json["document"]}),
         {
             json["document"]["children"][0]["children"][0]["width"] = json!(0);
             json
@@ -439,17 +435,13 @@ fn file_roundtrip_and_staging() {
 
 #[test]
 fn m0_v1_fixture_opens_node_by_node() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/m0-v1.kyan");
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/m0-v1.kyan");
     let s = Session::new();
-    s.dispatch(
-        Origin::Ui,
-        vec![Command::Open { path: path.clone() }],
-        None,
-    )
-    .unwrap();
+    s.dispatch(Origin::Ui, vec![Command::Open { path: path.clone() }], None)
+        .unwrap();
     let snapshot = s.snapshot();
-    assert_eq!(snapshot.document.version, 1);
+    assert_eq!(snapshot.document.version, 2);
     assert_eq!(
         snapshot.document.roots,
         [
@@ -1068,10 +1060,9 @@ fn exclusive_control_transitions_and_private_command() {
         client: agent.id.clone(),
     };
     assert!(serde_json::from_value::<Command>(json!({"type":"set_control"})).is_err());
-    assert!(
-        s.dispatch(Origin::Ui, vec![Command::SetControl(owner.clone())], None)
-            .is_err()
-    );
+    assert!(s
+        .dispatch(Origin::Ui, vec![Command::SetControl(owner.clone())], None)
+        .is_err());
     apply(&s, begin());
     assert_eq!(
         s.acquire(agent.clone()).unwrap_err().kind,
@@ -1251,4 +1242,116 @@ fn agent_selection_cannot_interrupt_or_retarget_an_opacity_scrub() {
     assert_eq!(s.history().undo_label.as_deref(), Some("Opacity"));
     apply(&s, Command::Undo);
     assert_eq!(s.node("a").unwrap().node.opacity, 1.);
+}
+
+#[test]
+fn rotation_normalizes_and_exposes_world_geometry() {
+    let s = Session::new();
+    apply(
+        &s,
+        cmd(
+            json!({"type":"create_node","id":"box","node":{"kind":"rectangle","x":10,"y":20,"width":100,"height":40,"rotation":450}}),
+        ),
+    );
+    assert_eq!(s.node("box").unwrap().node.rotation, 90.);
+    let transform = s.node("box").unwrap().world_transform;
+    assert!(transform[0].abs() < 1e-9 && transform[3].abs() < 1e-9);
+    assert_eq!(
+        [transform[1], transform[2], transform[4], transform[5]],
+        [1., -1., 80., -10.]
+    );
+    let corners = s.node("box").unwrap().corners;
+    assert!(corners
+        .iter()
+        .zip([
+            Point { x: 80., y: -10. },
+            Point { x: 80., y: 90. },
+            Point { x: 40., y: 90. },
+            Point { x: 40., y: -10. },
+        ])
+        .all(|(a, b)| (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9));
+    assert_eq!(
+        s.node("box").unwrap().bounds,
+        Rect {
+            x: 40.,
+            y: -10.,
+            width: 40.,
+            height: 100.
+        }
+    );
+    assert!(s.hit_test(Point { x: 60., y: 40. }, Space::World).is_some());
+    apply(
+        &s,
+        cmd(json!({"type":"update_node","id":"box","patch":{"rotation":45}})),
+    );
+    assert!(s.hit_test(Point { x: 60., y: 40. }, Space::World).is_some());
+    assert!(s.hit_test(Point { x: 11., y: -9. }, Space::World).is_none());
+    apply(
+        &s,
+        cmd(json!({"type":"update_node","id":"box","patch":{"rotation":-180}})),
+    );
+    assert_eq!(s.node("box").unwrap().node.rotation, 180.);
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let err = s
+            .dispatch(
+                Origin::Ui,
+                vec![Command::UpdateNode {
+                    id: "box".into(),
+                    patch: NodePatch {
+                        rotation: Some(value),
+                        ..Default::default()
+                    },
+                }],
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.kind,
+            ErrorKind::Validation {
+                path: "rotation".into()
+            }
+        );
+    }
+}
+
+#[test]
+fn rotation_update_obeys_exclusive_control_gate() {
+    let s = Session::new();
+    apply(&s, rect(Some("box")));
+    let owner = AgentRef {
+        id: "rotation-owner".into(),
+        name: "Rotation owner".into(),
+        kind: AgentKind::External,
+    };
+    s.acquire(owner.clone()).unwrap();
+    let update = || Command::UpdateNode {
+        id: "box".into(),
+        patch: NodePatch {
+            rotation: Some(45.),
+            ..Default::default()
+        },
+    };
+    assert!(matches!(s.dispatch(Origin::Ui, vec![update()], None).unwrap_err().kind, ErrorKind::AgentWorking { .. }));
+    assert!(matches!(s.dispatch(Origin::Agent { client: "other".into() }, vec![update()], None).unwrap_err().kind, ErrorKind::AgentWorking { .. }));
+    s.dispatch(Origin::Agent { client: owner.id }, vec![update()], None).unwrap();
+    assert_eq!(s.node("box").unwrap().node.rotation, 45.);
+}
+
+#[test]
+fn rotated_child_world_corners_are_composed_from_parent() {
+    let s = Session::with_initial_commands(vec![
+        cmd(json!({"type":"create_node","id":"frame","node":{"kind":"frame","x":100,"y":50,"width":200,"height":100,"rotation":90}})),
+        cmd(json!({"type":"create_node","id":"child","parent":"frame","node":{"kind":"rectangle","x":10,"y":20,"width":40,"height":20}})),
+    ]).unwrap();
+    let info = s.node("child").unwrap();
+    assert!(info
+        .corners
+        .iter()
+        .zip([
+            Point { x: 230., y: 10. },
+            Point { x: 230., y: 50. },
+            Point { x: 210., y: 50. },
+            Point { x: 210., y: 10. },
+        ])
+        .all(|(a, b)| (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9));
 }

@@ -44,6 +44,9 @@ test("shell tools, layers, inspector and history", async () => {
   await app.waitFor("label:X");
   expect(app.value("label:X")).toBe("12");
   expect(app.value("label:W")).toBe("80");
+  expect(app.value("label:Rotation °")).toBe("0");
+  await change(app, "Rotation °", "450");
+  expect(node().rotation).toBe(90);
   await change(app, "X", "45");
   expect(node().x).toBe(45);
   await app.press("label:Undo");
@@ -237,7 +240,7 @@ test("agent picker, read-only inspection and Stop with the panel hidden", async 
   await app.press("label:Box");
   await app.waitFor("label:X");
   expect(app.value("label:X")).toBe("12");
-  for (const label of ["Frame", "Undo", "Rename layer", "Lock Box", "Hide Box", "Name", "X",
+  for (const label of ["Frame", "Undo", "Rename layer", "Lock Box", "Hide Box", "Name", "X", "Rotation °",
     "Scrub opacity", "Add fill", "Solid", "Add stroke", "Turn on"]) {
     expect(app.enabled("label:" + label)).toBe(false);
   }

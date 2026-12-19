@@ -1,4 +1,4 @@
-use crate::{DispatchError, ResultOf, require};
+use crate::{require, DispatchError, ResultOf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
@@ -22,7 +22,7 @@ pub struct Document {
 impl Default for Document {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: crate::file::CURRENT_VERSION,
             id: uuid::Uuid::new_v4().to_string(),
             name: crate::default_document_name().into(),
             next_id: 1,
@@ -183,6 +183,8 @@ pub struct NodeInit {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    #[serde(default)]
+    pub rotation: f64,
     pub corner_radius: [f32; 4],
     pub opacity: f32,
     pub visible: bool,
@@ -200,6 +202,7 @@ impl Default for NodeInit {
             y: 0.,
             width: 100.,
             height: 100.,
+            rotation: 0.,
             corner_radius: [0.; 4],
             opacity: 1.,
             visible: true,
@@ -247,6 +250,8 @@ pub struct NodePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub corner_radius: Option<[f32; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
@@ -280,6 +285,10 @@ pub struct NodePatch {
     pub sizing: Option<TextSizing>,
 }
 impl NodeInit {
+    pub(crate) fn normalize_rotation(&mut self) -> ResultOf<()> {
+        self.rotation = normalize_rotation(self.rotation)?;
+        Ok(())
+    }
     pub(crate) fn patch(&mut self, p: NodePatch) -> ResultOf<()> {
         if self.locked
             && p != (NodePatch {
@@ -306,6 +315,9 @@ impl NodeInit {
         }
         if let Some(value) = p.height {
             self.height = value;
+        }
+        if let Some(value) = p.rotation {
+            self.rotation = normalize_rotation(value)?;
         }
         if let Some(value) = p.corner_radius {
             self.corner_radius = value;
@@ -397,6 +409,7 @@ impl NodeInit {
                 path,
             )?;
         }
+        require(self.rotation.is_finite(), "rotation")?;
         require(unit(self.opacity), "opacity")?;
         require(
             self.corner_radius.iter().all(|r| r.is_finite() && *r >= 0.)
@@ -443,6 +456,17 @@ impl NodeInit {
 }
 fn unit(v: f32) -> bool {
     (0.0..=1.0).contains(&v)
+}
+pub(crate) fn normalize_rotation(value: f64) -> ResultOf<f64> {
+    require(value.is_finite(), "rotation")?;
+    let mut value = value.rem_euclid(360.);
+    if value > 180. {
+        value -= 360.;
+    }
+    if value == 0. {
+        value = 0.;
+    }
+    Ok(value)
 }
 fn color(s: &str) -> bool {
     s.len() == 9 && s.starts_with('#') && s.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)

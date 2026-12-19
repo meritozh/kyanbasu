@@ -21,6 +21,7 @@ mod text;
 mod tools;
 
 pub use command::*;
+pub use file::CURRENT_VERSION;
 pub use geometry::*;
 pub use model::*;
 pub use paint_edit::*;

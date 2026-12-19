@@ -150,7 +150,10 @@ action. Inline PNG export remains available.
 ## Conventions
 
 - **Units.** Points, y down. Node `x`/`y` are relative to the parent frame. `bounds` in query results are world
-  coordinates. Camera and `space: "view"` are view points.
+  coordinates. Camera and `space: "view"` are view points. `rotation` is clockwise degrees around the node box
+  centre and is normalised to `(-180, 180]`. A node's `world_transform` is `[a,b,c,d,e,f]`, mapping local
+  `(u,v)` to world `(a*u+c*v+e, b*u+d*v+f)`. For example, a 100×40 node at `(10,20)` with rotation 90 has
+  world corners `(80,-10),(80,90),(40,90),(40,-10)` and transform `[0,1,-1,0,80,-10]`.
 - **Colours.** `#rrggbbaa`, nine characters, hex.
 - **IDs.** `create_node.id` is optional and must match `^[A-Za-z0-9_-]{1,64}$`. If absent the app generates `n<counter>`.
   IDs are never reused, including after delete. A batch can refer to ids created earlier in the same batch.
@@ -185,14 +188,15 @@ Document tree with nested `children`. `depth: 1` returns root nodes only.
 {"depth": 1}
 ```
 ```json
-{"id":"<uuid>","name":"Untitled","version":1,"rev":4,"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"...":"..."}]}
+{"id":"<uuid>","name":"Untitled","version":2,"rev":4,"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
 ```
 
 ### `query_nodes { ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit? }`
 
 Search in document order. All filters are ANDed. `kind` is `frame | rectangle | ellipse | text`. `intersects` is a world
 `{x,y,width,height}`. Returns `{"nodes":[NodeInfo]}`, where `NodeInfo` is the node's fields plus `bounds` (world rect)
-and `text_metrics` (null for non-text; `{width, height, lines:[{baseline, height, advance, offset}]}` for text).
+and `text_metrics` (null for non-text; `{width, height, lines:[{baseline, height, advance, offset}]}` for text). It also
+contains `world_transform`, `world_rotation`, and `corners` in clockwise TL, TR, BR, BL order.
 
 ```json
 {"parent":"card","text_contains":"にち"}

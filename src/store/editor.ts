@@ -19,6 +19,7 @@ export type Node = {
   y: number;
   width: number;
   height: number;
+  rotation: number;
   corner_radius: number[];
   opacity: number;
   fills: Paint[];

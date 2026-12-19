@@ -12,6 +12,9 @@ pub struct DisplayItem {
     /// All paints, stroke, shadow and local radii are shared with the document.
     pub node: Arc<Node>,
     pub rect: Rect,
+    pub transform: Affine,
+    pub size: (f64, f64),
+    pub aabb: Rect,
     pub clip: Option<Rect>,
     pub opacity: f32,
     pub locked: bool,
@@ -101,6 +104,9 @@ pub struct NodeInfo {
     #[serde(flatten)]
     pub node: Arc<Node>,
     pub bounds: Rect,
+    pub world_transform: [f64; 6],
+    pub world_rotation: f64,
+    pub corners: [Point; 4],
     pub text_metrics: Option<Arc<TextMetrics>>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -143,6 +149,9 @@ pub struct RenderSnapshot {
 #[derive(Clone, Debug)]
 struct Geometry {
     rect: Rect,
+    transform: Affine,
+    size: (f64, f64),
+    aabb: Rect,
     text: Option<Arc<TextMetrics>>,
     visible: bool,
     locked: bool,
@@ -155,7 +164,7 @@ pub(crate) struct Scene {
 }
 #[derive(Clone, Copy)]
 struct Ancestors {
-    origin: Point,
+    transform: Affine,
     clip: Option<Rect>,
     opacity: f32,
     visible: bool,
@@ -166,7 +175,7 @@ impl Scene {
         let mut list = Vec::with_capacity(doc.nodes.len());
         let mut geometry = HashMap::with_capacity(doc.nodes.len());
         let root = Ancestors {
-            origin: Point::default(),
+            transform: Affine::IDENTITY,
             clip: None,
             opacity: 1.,
             visible: true,
@@ -184,24 +193,38 @@ impl Scene {
             } else {
                 None
             };
-            let mut rect = Rect {
-                x: n.x + a.origin.x,
-                y: n.y + a.origin.y,
-                width: n.width,
-                height: n.height,
-            };
+            let mut width = n.width;
+            let mut height = n.height;
             if let (NodeKind::Text { sizing, .. }, Some(l)) = (&n.kind, &layout) {
                 if *sizing == TextSizing::AutoWidth {
-                    rect.width = (l.metrics.width as f64).max(0.01);
+                    width = (l.metrics.width as f64).max(0.01);
                 }
                 if *sizing != TextSizing::Fixed {
-                    rect.height = (l.metrics.height as f64).max(0.01);
+                    height = (l.metrics.height as f64).max(0.01);
                 }
             }
+            let local = Affine::translate(n.x + width / 2., n.y + height / 2.)
+                .mul(Affine::rotate_deg(n.rotation))
+                .mul(Affine::translate(-width / 2., -height / 2.));
+            let transform = a.transform.mul(local);
+            let corners = [
+                transform.apply(Point { x: 0., y: 0. }),
+                transform.apply(Point { x: width, y: 0. }),
+                transform.apply(Point { x: width, y: height }),
+                transform.apply(Point { x: 0., y: height }),
+            ];
+            let (min_x, max_x) = corners.iter().map(|p| p.x).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            let (min_y, max_y) = corners.iter().map(|p| p.y).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)));
+            let aabb = Rect { x: min_x, y: min_y, width: max_x - min_x, height: max_y - min_y };
+            let centre = transform.apply(Point { x: width / 2., y: height / 2. });
+            let rect = Rect { x: centre.x - width / 2., y: centre.y - height / 2., width, height };
             geometry.insert(
                 id.clone(),
                 Geometry {
                     rect,
+                    transform,
+                    size: (width, height),
+                    aabb,
                     text: layout.as_ref().map(|l| l.metrics.clone()),
                     visible,
                     locked,
@@ -212,6 +235,9 @@ impl Scene {
                 list.push(DisplayItem {
                     node: n.clone(),
                     rect,
+                    transform,
+                    size: (width, height),
+                    aabb,
                     clip: a.clip,
                     opacity,
                     locked,
@@ -224,15 +250,12 @@ impl Scene {
             } = &n.kind
             {
                 let clip = if *clip_content {
-                    Some(a.clip.map_or(rect, |c| c.intersection(rect)))
+                    Some(a.clip.map_or(aabb, |c| c.intersection(aabb)))
                 } else {
                     a.clip
                 };
                 let next = Ancestors {
-                    origin: Point {
-                        x: rect.x,
-                        y: rect.y,
-                    },
+                    transform,
                     opacity,
                     locked,
                     visible,
@@ -250,13 +273,13 @@ impl Scene {
         match ids {
             Some(ids) => ids
                 .iter()
-                .filter_map(|id| self.geometry.get(id).map(|g| g.rect))
+                .filter_map(|id| self.geometry.get(id).map(|g| g.aabb))
                 .reduce(Rect::union),
             None => self
                 .list
                 .iter()
                 .filter_map(|i| {
-                    let r = i.clip.map_or(i.rect, |c| c.intersection(i.rect));
+                    let r = i.clip.map_or(i.aabb, |c| c.intersection(i.aabb));
                     (r.width > 0. && r.height > 0.).then_some(r)
                 })
                 .reduce(Rect::union),
@@ -352,7 +375,15 @@ impl RenderSnapshot {
         let g = self.geometry.get(id)?;
         Some(NodeInfo {
             node: self.document.nodes[id].clone(),
-            bounds: g.rect,
+            bounds: g.aabb,
+            world_transform: g.transform.coefficients(),
+            world_rotation: g.transform.rotation_deg(),
+            corners: [
+                g.transform.apply(Point { x: 0., y: 0. }),
+                g.transform.apply(Point { x: g.size.0, y: 0. }),
+                g.transform.apply(Point { x: g.size.0, y: g.size.1 }),
+                g.transform.apply(Point { x: 0., y: g.size.1 }),
+            ],
             text_metrics: g.text.clone(),
         })
     }
@@ -456,7 +487,7 @@ impl Scene {
                 matches!(item.node.kind, NodeKind::Frame { .. })
                     && !item.locked
                     && item.clip.is_none_or(|c| c.contains(p))
-                    && item.rect.contains(p)
+                    && item.contains(p)
             })
             .map(|item| item.node.id.clone())
     }
@@ -486,9 +517,10 @@ fn hit(list: &[DisplayItem], overlay: &Overlay, state: &EditorState, p: Point) -
 }
 impl DisplayItem {
     fn contains(&self, p: Point) -> bool {
-        let r = self.rect;
-        let x = p.x - r.x;
-        let y = p.y - r.y;
+        let Some(local) = self.transform.inverse().map(|t| t.apply(p)) else { return false };
+        let (width, height) = self.size;
+        let x = local.x;
+        let y = local.y;
         let outer = self.node.stroke.as_ref().map_or(0., |s| {
             s.width as f64
                 * match s.align {
@@ -497,23 +529,23 @@ impl DisplayItem {
                     StrokeAlign::Outside => 1.,
                 }
         });
-        let dx = x.min(r.width - x);
-        let dy = y.min(r.height - y);
+        let dx = x.min(width - x);
+        let dy = y.min(height - y);
         if dx < -outer || dy < -outer {
             return false;
         }
         if matches!(self.node.kind, NodeKind::Ellipse) {
-            return ((x - r.width / 2.) / (r.width / 2. + outer))
-                .hypot((y - r.height / 2.) / (r.height / 2. + outer))
+            return ((x - width / 2.) / (width / 2. + outer))
+                .hypot((y - height / 2.) / (height / 2. + outer))
                 <= 1.;
         }
-        let index = match (x < r.width / 2., y < r.height / 2.) {
+        let index = match (x < width / 2., y < height / 2.) {
             (true, true) => 0,
             (false, true) => 1,
             (false, false) => 2,
             (true, false) => 3,
         };
-        let radius = (self.node.corner_radius[index] as f64).min(r.width.min(r.height) / 2.);
+        let radius = (self.node.corner_radius[index] as f64).min(width.min(height) / 2.);
         dx >= radius || dy >= radius || (radius - dx).hypot(radius - dy) <= radius + outer
     }
 }

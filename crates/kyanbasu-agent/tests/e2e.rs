@@ -170,6 +170,12 @@ async fn exercise(path: &Path, session: &Session) {
         dot["bounds"],
         json!({"x":42.,"y":46.,"width":30.,"height":30.})
     );
+    assert_eq!(dot["world_rotation"], 0.);
+    assert_eq!(dot["world_transform"], json!([1., 0., 0., 1., 42., 46.]));
+    assert_eq!(dot["corners"], json!([
+        {"x":42.,"y":46.}, {"x":72.,"y":46.},
+        {"x":72.,"y":76.}, {"x":42.,"y":76.}
+    ]));
     assert_eq!(
         ok(&client, "hit_test", json!({"space":"view","x":57,"y":61})).await["hit"]["id"],
         "dot"

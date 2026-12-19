@@ -18,7 +18,7 @@ fn parent_error() -> DispatchError {
 
 impl Document {
     pub fn validate(&self) -> ResultOf<()> {
-        require(self.version == 1, "version")?;
+        require(self.version == crate::file::CURRENT_VERSION, "version")?;
         require(valid_id(&self.id), "document.id")?;
         require(self.next_id > 0, "next_id")?;
         require(
@@ -183,11 +183,12 @@ impl Document {
                 id,
                 parent,
                 index,
-                node,
+                mut node,
             } => {
                 let (_, depth) = self.target(parent.as_deref())?;
                 require(depth < MAX_DEPTH, "depth")?;
                 require(node.kind.children().is_empty(), "children")?;
+                node.normalize_rotation()?;
                 node.validate()?;
                 let id = self.allocate(id)?;
                 let list = self.siblings(parent.as_deref(), rev);

@@ -88,6 +88,9 @@ function Layout() {
         <Numeric label="W" value={common((n) => n.width)} commit={(width) => edit({ width })} />
         <Numeric label="H" value={common((n) => n.height)} commit={(height) => edit({ height })} />
       </View>
+      <View class="flex-row">
+        <Numeric label="Rotation °" value={common((n) => n.rotation)} commit={(rotation) => edit({ rotation })} />
+      </View>
       <View class="flex-row gap-2">
         <Numeric label="Opacity %" value={opacity()} commit={setOpacity} />
         <If when={nodes().every((n) => n.kind === "frame" || n.kind === "rectangle")}>

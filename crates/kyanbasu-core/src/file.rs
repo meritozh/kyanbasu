@@ -10,6 +10,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+pub const CURRENT_VERSION: u32 = 2;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileData {
@@ -37,6 +39,21 @@ fn parse(e: serde_json::Error) -> DispatchError {
     } else {
         DispatchError::invalid("file", e.to_string())
     }
+}
+fn v1_to_v2(value: &mut Value) -> ResultOf<()> {
+    value["version"] = Value::from(2);
+    Ok(())
+}
+fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
+    let mut version = from;
+    while version < CURRENT_VERSION {
+        match version {
+            1 => v1_to_v2(value)?,
+            _ => return Err(DispatchError::invalid("version", "unsupported migration")),
+        }
+        version += 1;
+    }
+    Ok(())
 }
 impl Document {
     pub(crate) fn nested(&self, ids: &[NodeId], depth: usize) -> Vec<Value> {
@@ -83,10 +100,21 @@ impl Document {
         Ok(())
     }
     pub(crate) fn open(path: &Path) -> ResultOf<Self> {
-        let data: FileData = serde_json::from_reader(BufReader::new(File::open(path).map_err(io)?))
-            .map_err(parse)?;
+        let mut value: Value =
+            serde_json::from_reader(BufReader::new(File::open(path).map_err(io)?))
+                .map_err(parse)?;
+        let raw_version = value.get("version").and_then(Value::as_u64).unwrap_or(0);
+        let version = u32::try_from(raw_version).unwrap_or(u32::MAX);
+        if version == 0 || raw_version > u64::from(CURRENT_VERSION) {
+            return Err(DispatchError::invalid(
+                "version",
+                format!("saved by a newer Kyanbasu (version {raw_version}); this build reads up to {CURRENT_VERSION}"),
+            ));
+        }
+        migrate(&mut value, version)?;
+        let data: FileData = serde_json::from_value(value).map_err(parse)?;
         require(data.format == "kyanbasu", "format")?;
-        require(data.version == 1, "version")?;
+        require(data.version == CURRENT_VERSION, "version")?;
         let Tree {
             id,
             name,
@@ -95,7 +123,7 @@ impl Document {
             children,
         } = data.document;
         let mut doc = Self {
-            version: 1,
+            version: CURRENT_VERSION,
             id,
             name,
             next_id,
@@ -117,6 +145,7 @@ impl Document {
         require(!obj.contains_key("parent"), "parent")?;
         let nested = obj.remove("children");
         let mut node: Node = serde_json::from_value(value).map_err(parse)?;
+        node.props.normalize_rotation()?;
         node.parent = parent;
         if let Some(nested) = nested {
             let NodeKind::Frame { children, .. } = &mut node.props.kind else {
