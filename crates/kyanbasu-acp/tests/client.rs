@@ -233,6 +233,23 @@ fn fake(agent: &str) {
                     "cancelled"
                 }
             }
+            "posture_pending" => {
+                // Keep a permission from this session pending while the strict
+                // Codex posture violation arrives. The panel must cancel the
+                // card and release the ACP request rather than leave it stuck.
+                ask(30, outside.clone(), true);
+                while !file("posture_go").exists() {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                update(
+                    json!({"sessionUpdate":"session_info_update","_meta":{"acpUniverse":{
+                        "postureViolation":"Codex tool posture violation: unexpected foreign thread. Session closed."
+                    }}}),
+                );
+                assert_eq!(read()["result"]["outcome"], "cancelled");
+                thread::sleep(Duration::from_secs(60));
+                unreachable!()
+            }
             "foreign" | "foreign_idle" => {
                 if text == "foreign_idle" {
                     reply(id, json!({"stopReason":"end_turn"}));
@@ -529,6 +546,37 @@ fn exercise() {
         user();
         gone(child());
     }
+    assert!(h.send("posture_pending"));
+    let pending = wait_until(&mut rx, Status::AwaitingPermission, |s| {
+        s.items.iter().any(|item| {
+            matches!(item, Item::Permission { state: PermissionState::Pending, detail, .. }
+                if detail.contains("outside.txt"))
+        })
+    });
+    fs::write(file("posture_go"), "").unwrap();
+    let failure = wait(&mut rx, Status::Error);
+    assert!(failure.error.unwrap().contains("foreign thread"));
+    assert!(pending.items.iter().any(|item| {
+        matches!(
+            item,
+            Item::Permission {
+                state: PermissionState::Pending,
+                ..
+            }
+        )
+    }));
+    assert!(failure.items.iter().any(|item| {
+        matches!(
+            item,
+            Item::Permission {
+                state: PermissionState::Cancelled,
+                ..
+            }
+        )
+    }));
+    user();
+    gone(child());
+    fs::remove_file(file("posture_go")).unwrap();
     for text in ["rpc", "bad", "exit"] {
         assert!(h.send(text));
         let state = wait(&mut rx, Status::Error);
