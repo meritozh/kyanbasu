@@ -7,9 +7,9 @@ Inspector/Layers/Toolbar. Controls.tsx was scanned for state; it holds only a fi
 scene.wgsl, App.test.tsx and the test bodies were NOT read line by line; only test names and the asserts
 cited below were. All four §3.1 gates pass: `cargo test --workspace` (core 10+8, render 9, agent 1+e2e 1),
 native `cargo test` (3), `nsh check` (ok) and `nsh test` (7/7). Invariant 4 holds: nsh.json
-`>=0.10, <0.11`; nsh-core/nsh-gpu `0.10.0`; one wgpu 30.0.2 in each lockfile; no `panic = "abort"`. The
-`nsh-dev = "=0.10.0"` pin under `cfg(any())` (9be75f5) is a no-link resolver constraint. Key names from
-nsh-core 0.10.0 `KeyEvent.key` use DOM spelling ("ArrowLeft", "Escape", " "), which matches core after
+`>=0.10, <0.11`; nsh-core/nsh-gpu `0.10.1`; one wgpu 30.0.2 in each lockfile; no `panic = "abort"`. The
+`nsh-dev = "=0.10.1"` pin under `cfg(any())` is a no-link resolver constraint. Key names from
+nsh-core 0.10.1 `KeyEvent.key` use DOM spelling ("ArrowLeft", "Escape", " "), which matches core after
 lowercasing. Behavioural claims B2/N1/N10 were run in a scratch crate: /tmp/kyan-probe/tests/probe.rs.
 
 ## Blocking

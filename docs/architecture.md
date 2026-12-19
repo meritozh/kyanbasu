@@ -4,7 +4,7 @@ Status: M0 as built (HEAD `9be75f5`). Sections 0–2 record decisions; §3 is up
 
 Original status: accepted for M0. Sources: three council proposals (`docs/research/explore-opus.md`, `explore-astra.md`,
 `explore-carbon.md`). Each claim below that rests on nsh internals is cited in those files against the installed
-0.10.0 crates at `~/.cargo/registry/src/mirrors.ustc.edu.cn-38d0e5eb5da2abae/` (abbreviated `REG`). nsh agent docs:
+0.10.1 crates at `~/.cargo/registry/src/mirrors.ustc.edu.cn-38d0e5eb5da2abae/` (abbreviated `REG`). nsh agent docs:
 `~/Develop/stranger/.agents/skills/nsh/` (SKILL.md, references/mixed.md, tsx.md, rust.md, tooling.md, rust-testing.md).
 
 ## 0. Goal, non-goals, invariants
@@ -29,7 +29,7 @@ resource notifications, Streamable HTTP transport, multi-window, collaboration/C
    excluded from JSON and MCP schemas.
 3. The renderer only reads immutable snapshots. It never mutates and never holds a lock across `render`.
 4. Never bump or downgrade nsh, wgpu, Rust toolchain or apple-ship. `nsh.json` pins `"nsh": ">=0.10, <0.11"`;
-   Rust deps use `nsh-core = "0.10.0"` / `nsh-gpu = "0.10.0"` (caret). If a crate does not resolve to the single
+   Rust deps use `nsh-core = "0.10.1"` / `nsh-gpu = "0.10.1"` (caret). If a crate does not resolve to the single
    `wgpu 30.x` that nsh-gpu uses, stop and report instead of upgrading anything.
 
 ## 1. Where the council agreed (adopted as-is)
@@ -230,11 +230,11 @@ kyanbasu/
   docs/architecture.md  docs/research/*.md
 ```
 
-**Workspace gate passed on 2026-12-19** with nsh 0.10.0 and rustc 1.100.1. The root virtual workspace includes
+**Workspace gate passed on 2026-12-20** with nsh 0.10.1 and rustc 1.100.1. The root virtual workspace includes
 `crates/*` and excludes `ext`. The native crate keeps its own `[workspace]` and links core and render through
 `../../crates/` paths. All four commands below passed. The headless TSX test read the default document name
 from core and the offscreen format from render through `Kyanbasu.placeholder()`. This verifies linkage only.
-Both Cargo workspaces resolve a single `wgpu 30.0.2` through `nsh-gpu 0.10.0`. Keep both Cargo lockfiles and
+Both Cargo workspaces resolve a single `wgpu 30.0.2` through `nsh-gpu 0.10.1`. Keep both Cargo lockfiles and
 `nsh.lock` under version control. The layout above includes the planned M0 features beyond these stubs.
 
 `apple-ship deploy --platform macos --no-launch` built and signed the development bundle at
@@ -467,10 +467,9 @@ render 9, agent unit 1 and e2e 1); native `cargo test` 3/3; `nsh check`; `nsh te
 session confirmed lost pointer-up recovery, hover log behaviour and preservation of an agent fill
 across a later inspector stroke edit. The exclusive control changes came after this live verification.
 
-**Pins as built.** `nsh.json` `>=0.10, <0.11`; `nsh-core`/`nsh-gpu` 0.10.0; one `wgpu 30.0.2` in `Cargo.lock`; rmcp
+**Pins as built.** `nsh.json` `>=0.10, <0.11`; `nsh-core`/`nsh-gpu` 0.10.1; one `wgpu 30.0.2` in each Cargo lockfile; rmcp
 `=3.16.0` (features `server`, `client`, `transport-io`, `transport-async-rw`, `macros`, `schemars`); parley 0.14.0;
-swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.0` in `ext/kyanbasu-native/Cargo.toml` (see the comment there:
-`nsh-testing 0.10.0` does not match 0.10.1's `TestStep`). Font: `assets/fonts/Inter-Regular.ttf` (OFL; licence file alongside).
+swash 0.2.11; etagere 0.3. `nsh-dev` is pinned `=0.10.1` in `ext/kyanbasu-native/Cargo.toml` to keep the generated host graph aligned with the CLI. Font: `assets/fonts/Inter-Regular.ttf` (OFL; licence file alongside).
 
 **Behaviour to know.**
 - The demo frame "Dusk" is built through `Session::with_initial_commands` at startup, so a launch is clean and the

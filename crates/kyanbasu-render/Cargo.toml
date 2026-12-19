@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-nsh-gpu = "0.10.0"
+nsh-gpu = "0.10.1"
 kyanbasu-core = { path = "../kyanbasu-core" }
 bytemuck = { version = "1", features = ["derive"] }
 png = "0.18"

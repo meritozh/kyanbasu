@@ -55,14 +55,16 @@ Every feature must have:
 - The renderer reads immutable snapshots only.
 - Every M0 document must still open. Migration is versioned (§4.6).
 - The camera works in points, and pixel = point × `frame.scale()`.
-- No upgrade or downgrade of:
-  - nsh (`nsh.json` `>=0.10 <0.11`, 0.10.0 installed);
+- After the approved 0.10.1 upgrade, no further upgrade or downgrade of:
+  - nsh (`nsh.json` `>=0.10 <0.11`, 0.10.1 installed);
   - wgpu (one 30.x, at 30.0.2);
   - the Rust toolchain (1.100.1);
   - apple-ship;
   - any locked crate version.
-- The `nsh-dev =0.10.0` pin under `cfg(any())` stays. New crates are pinned exactly (`=x.y.z`).
-- Cargo.lock diffs are additions only, in both the root lock and `ext/kyanbasu-native/Cargo.lock` (§4.11).
+- The `nsh-core`/`nsh-gpu` dependencies use 0.10.1. The `nsh-dev =0.10.1` pin under `cfg(any())` keeps the generated
+  host graph aligned without linking dev tooling into the app. New crates are pinned exactly (`=x.y.z`).
+- Cargo.lock diffs are limited to the approved nsh 0.10.1 upgrade and its forced nsh dependencies, in both the root
+  lock and `ext/kyanbasu-native/Cargo.lock` (§4.11).
 
 ---
 

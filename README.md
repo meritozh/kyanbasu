@@ -15,7 +15,7 @@ open, PNG export. See [docs/architecture.md](docs/architecture.md) for scope and
 ## Prerequisites
 
 - macOS with a Metal GPU.
-- `nsh` 0.10.x (the repo pins `>=0.10, <0.11`; tested with 0.10.0).
+- `nsh` 0.10.x (the repo pins `>=0.10, <0.11`; tested with 0.10.1).
 - Rust 1.96 or newer (parley 0.14 requires it; tested with 1.100.1).
 - A sibling [acp-universe](https://github.com/meritozh/acp-universe) checkout at `../acp-universe`
   containing `7de71667d3d2d924fb0b7096090cf04c55cafa51` or later for the Rust path dependencies.
