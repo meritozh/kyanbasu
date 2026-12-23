@@ -203,7 +203,7 @@ fn paint(index: u32, p: vec2f, size: vec2f) -> vec4f {
 fn clipCoverage(world: vec2f, first: u32) -> f32 {
     var coverage = 1.0;
     var ci = first;
-    for (var depth = 0u; depth < 8u && ci != 0u; depth++) {
+    for (var depth = 0u; depth < 8u && ci != 0u && ci != u32(camera.pad.y); depth++) {
         let c = clips[ci - 1u];
         let q = vec2f(dot(c.inv0.xyz, vec3f(world, 1.0)), dot(c.inv1.xyz, vec3f(world, 1.0)));
         let ch = c.size * 0.5;
@@ -236,6 +236,7 @@ fn fills(i: Instance, point: vec2f, size: vec2f) -> vec4f {
         // Glyphs reuse radii for the atlas rectangle and first for RGBA.
         let texel = i.radii.xy + (p+h)/(2.0*h) * i.radii.zw;
         let mask = textureSampleLevel(atlas, atlasSampler, texel/vec2f(textureDimensions(atlas)), 0.0).r;
+        if camera.pad.x == 1.0 {return vec4f(mask*clipCoverage(v.world,i.clip));}
         return premul(i.first)*(mask*i.opacity*clipCoverage(v.world, i.clip));
     }
     if i.kind == STEM {
@@ -246,6 +247,7 @@ fn fills(i: Instance, point: vec2f, size: vec2f) -> vec4f {
     if i.ellipse != 0u { d = ellipse(p,h); }
     let aa = max(fwidth(d),0.0001);
     let coverage = saturate(0.5-d/aa);
+    if camera.pad.x == 1.0 { return vec4f(select(0.0,1.0,d <= 0.0)*clipCoverage(v.world,i.clip)); }
     if i.kind == OUTLINE || i.kind == HANDLE {
         let blue = vec4f(0.08,0.49,1.0,1.0);
         if d < -1.0 && i.kind == HANDLE { return select(vec4f(1), blue, i.first != 0u); }
@@ -266,7 +268,7 @@ fn fills(i: Instance, point: vec2f, size: vec2f) -> vec4f {
             if i.ellipse != 0u { mask = cdf(-d/sigma); }
             else { mask = boxShadow(p,h,r,sigma); }
         }
-        return premul(brushes[i.first].color)*(mask*i.opacity);
+        return premul(brushes[i.first].color)*(mask*i.opacity*clipCoverage(v.world,i.clip));
     }
     let fill = fills(i,p+h,2.0*h);
     var color = fill*coverage;

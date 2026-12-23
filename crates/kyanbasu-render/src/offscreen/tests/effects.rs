@@ -1,0 +1,358 @@
+use super::*;
+
+fn scene(mut commands: Vec<Command>) -> Session {
+    let session = Session::new();
+    commands.insert(
+        0,
+        Command::SetViewportSize {
+            width: 160.,
+            height: 160.,
+        },
+    );
+    session.dispatch(Origin::Ui, commands, None).unwrap();
+    session
+}
+fn rect(x: f64, y: f64, width: f64, height: f64) -> NodeInit {
+    NodeInit {
+        x,
+        y,
+        width,
+        height,
+        fills: vec![solid("#ff5010ff")],
+        ..Default::default()
+    }
+}
+fn blur(radius: f32) -> Option<Blur> {
+    Some(Blur {
+        radius,
+        visible: true,
+    })
+}
+fn check(session: &Session, mut verify: impl FnMut(&[u8], u32)) {
+    let mut export = exporter(session).expect("Metal adapter");
+    for format in [TextureFormat::Rgba8Unorm, TextureFormat::Bgra8Unorm] {
+        for s in [1, 2] {
+            let raw = pixels(
+                export.gpu().unwrap(),
+                session,
+                format,
+                s as f32,
+                160 * s,
+                160 * s,
+            );
+            assert!(
+                raw.chunks_exact(4)
+                    .all(|p| p[..3].iter().all(|c| *c <= p[3]))
+            );
+            verify(&raw, s);
+        }
+    }
+}
+#[test]
+fn falloff_and_downsample() {
+    for radius in [8., 40.] {
+        let session = scene(vec![create(
+            "r",
+            None,
+            NodeInit {
+                layer_blur: blur(radius),
+                ..rect(48., 48., 64., 64.)
+            },
+        )]);
+        check(&session, |raw, s| {
+            let a = |x| pixel(raw, 160 * s, x * s, 80 * s)[3];
+            assert!(
+                a(80) > a(48) && a(48) > a(44) && a(44) > a(30) && a(44) > 10,
+                "{} {} {} {}",
+                a(80),
+                a(48),
+                a(44),
+                a(30)
+            );
+        });
+    }
+}
+
+#[test]
+fn opacity_isolates_frame_and_group() {
+    for group in [true, false] {
+        let parent = (!group).then_some("container");
+        let mut commands = vec![];
+        if !group {
+            commands.push(create(
+                "container",
+                None,
+                NodeInit {
+                    kind: NodeKind::Frame {
+                        children: vec![],
+                        clip_content: true,
+                    },
+                    opacity: 0.5,
+                    fills: vec![],
+                    ..rect(0., 0., 100., 100.)
+                },
+            ));
+        }
+        commands.push(create("a", parent, rect(10., 10., 60., 60.)));
+        commands.push(create(
+            "b",
+            parent,
+            NodeInit {
+                fills: vec![solid("#00ff00ff")],
+                ..rect(40., 10., 80., 60.)
+            },
+        ));
+        if group {
+            commands.push(Command::GroupNodes {
+                ids: vec!["a".into(), "b".into()],
+                id: Some("container".into()),
+                name: None,
+            });
+            commands.push(Command::UpdateNode {
+                id: "container".into(),
+                patch: NodePatch {
+                    opacity: Some(0.5),
+                    ..Default::default()
+                },
+            });
+        }
+        let session = scene(commands);
+        check(&session, |raw, s| {
+            let p = |x| pixel(raw, 160 * s, x * s, 30 * s);
+            assert_eq!(p(20)[3], 128);
+            assert_eq!(p(50), [0, 128, 0, 128]);
+            assert_eq!(p(50), p(85));
+            assert_eq!(p(110)[3], if group { 128 } else { 0 });
+        });
+    }
+}
+
+fn stripes() -> Vec<Command> {
+    (0..20)
+        .map(|i| {
+            create(
+                &format!("stripe{i}"),
+                None,
+                NodeInit {
+                    fills: vec![solid(if i % 2 == 0 { "#ffffffff" } else { "#000000ff" })],
+                    ..rect(i as f64 * 8., 0., 8., 160.)
+                },
+            )
+        })
+        .collect()
+}
+#[test]
+fn rotated_rounded_backdrop_has_zero_leaks() {
+    let mut commands = stripes();
+    commands.push(create(
+        "glass",
+        None,
+        NodeInit {
+            rotation: 29.,
+            corner_radius: [18.; 4],
+            fills: vec![],
+            background_blur: blur(12.),
+            ..rect(30., 48., 100., 64.)
+        },
+    ));
+    let session = scene(commands);
+    check(&session, |raw, s| {
+        let (sin, cos) = 29f64.to_radians().sin_cos();
+        let mut changed = 0;
+        for y in 0..160 * s {
+            for x in 0..160 * s {
+                let u = (x as f64 + 0.5) / s as f64 - 80.;
+                let v = (y as f64 + 0.5) / s as f64 - 80.;
+                let dx = (cos * u + sin * v).abs() - 32.;
+                let dy = (cos * v - sin * u).abs() - 14.;
+                let d = dx.max(0.).hypot(dy.max(0.)) - 18.;
+                let c = pixel(raw, 160 * s, x, y)[0];
+                let sharp = if (x / (8 * s)) % 2 == 0 { 255 } else { 0 };
+                if d > 0. {
+                    assert_eq!(c, sharp, "leak at {x},{y} d={d}");
+                } else if c.abs_diff(sharp) > 40 {
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 5000 * s * s);
+    });
+}
+#[test]
+fn backdrop_preserves_evenodd_hole() {
+    let mut commands = stripes();
+    commands.push(create(
+        "glass",
+        None,
+        NodeInit {
+            kind: NodeKind::Path {
+                path: "M0 0H100V100H0Z M25 25H75V75H25Z".into(),
+                fill_rule: FillRule::EvenOdd,
+            },
+            fills: vec![],
+            background_blur: blur(12.),
+            ..rect(30., 30., 100., 100.)
+        },
+    ));
+    check(&scene(commands), |raw, s| {
+        let c = |x| pixel(raw, 160 * s, x * s, 80 * s)[0];
+        assert_eq!(c(80), 255);
+        assert!((80..175).contains(&c(40)));
+    });
+}
+fn shadow() -> DropShadow {
+    DropShadow {
+        color: "#0000ffff".into(),
+        x: 50.,
+        y: 0.,
+        blur: 4.,
+        spread: 1.,
+        visible: true,
+    }
+}
+#[test]
+fn text_and_path_shadows_rotate_offset() {
+    for kind in [
+        NodeKind::Text {
+            content: "Hi".into(),
+            font_family: "Inter".into(),
+            font_size: 26.,
+            font_weight: 400,
+            line_height: None,
+            letter_spacing: 0.,
+            align: TextAlign::Left,
+            sizing: TextSizing::AutoWidth,
+        },
+        NodeKind::Path {
+            path: "M0 0H30L15 30Z".into(),
+            fill_rule: FillRule::NonZero,
+        },
+    ] {
+        let session = scene(vec![create(
+            "ink",
+            None,
+            NodeInit {
+                kind,
+                rotation: 90.,
+                shadow: Some(shadow()),
+                ..rect(45., 30., 30., 30.)
+            },
+        )]);
+        check(&session, |raw, s| {
+            let mut ink = 0;
+            let mut matched = 0;
+            for y in 0..90 * s {
+                for x in 0..160 * s {
+                    if pixel(raw, 160 * s, x, y)[0] > 160 {
+                        ink += 1;
+                        if pixel(raw, 160 * s, x, y + 50 * s)[2] > 55 {
+                            matched += 1;
+                        }
+                    }
+                }
+            }
+            assert!(ink > 50 && matched * 10 > ink * 9, "{matched}/{ink}");
+        });
+    }
+}
+#[test]
+fn export_contains_shadow_and_blur() {
+    let session = scene(vec![create(
+        "r",
+        None,
+        NodeInit {
+            shadow: Some(shadow()),
+            layer_blur: blur(8.),
+            ..rect(10., 10., 30., 30.)
+        },
+    )]);
+    let snap = session.snapshot();
+    let bounds = snap.visual_bounds("r").unwrap();
+    let mut export = exporter(&session).unwrap();
+    let png = export
+        .render_png(
+            &snap,
+            Region::Node {
+                id: "r".into(),
+                padding: 0.,
+            },
+            2.,
+            Some([0; 4]),
+        )
+        .unwrap();
+    assert_eq!(
+        (png.width, png.height),
+        (
+            (bounds.width * 2.).ceil() as u32,
+            (bounds.height * 2.).ceil() as u32
+        )
+    );
+    let mut reader = png::Decoder::new(Cursor::new(png.bytes))
+        .read_info()
+        .unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut buf).unwrap();
+    let p = |x| pixel(&buf, png.width, png.width / 2 + x, png.height / 2);
+    assert!(p(36)[3] > 20 && p(100)[2] > 200 && p(100)[3] > 200);
+}
+
+#[test]
+fn oversized_glass_keeps_native_mask_across_tile_boundary() {
+    let session = scene(vec![
+        create("stripe", None, rect(0., 0., 2200., 32.)),
+        create(
+            "glass",
+            None,
+            NodeInit {
+                background_blur: blur(12.),
+                fills: vec![],
+                ..rect(11., 9., 2150., 41.)
+            },
+        ),
+    ]);
+    let mut export = exporter(&session).unwrap();
+    let raw = pixels(
+        export.gpu().unwrap(),
+        &session,
+        TextureFormat::Bgra8Unorm,
+        1.,
+        2200,
+        64,
+    );
+    let a = |x| pixel(&raw, 2200, x, 32)[3];
+    assert_eq!(a(10), 0);
+    assert_eq!(a(2161), 0);
+    for x in [11, 2047, 2048, 2160] {
+        assert!((80..145).contains(&a(x)), "{x} {}", a(x));
+    }
+}
+
+#[test]
+fn nested_layer_blur_respects_ancestor_clip() {
+    let frame = NodeInit {
+        kind: NodeKind::Frame {
+            children: vec![],
+            clip_content: true,
+        },
+        fills: vec![],
+        opacity: 0.5,
+        ..rect(30., 30., 100., 100.)
+    };
+    let session = scene(vec![
+        create("clip", None, frame),
+        create(
+            "ink",
+            Some("clip"),
+            NodeInit {
+                layer_blur: blur(8.),
+                ..rect(-10., 20., 60., 60.)
+            },
+        ),
+    ]);
+    check(&session, |raw, s| {
+        let a = |x| pixel(raw, 160 * s, x * s, 80 * s)[3];
+        assert_eq!(a(29), 0);
+        assert_eq!(a(31), 128);
+        assert!((5..64).contains(&a(84)));
+    });
+}

@@ -1,3 +1,4 @@
+mod effects;
 use crate::atlas::Atlas;
 use crate::stream::{self, Batch, Brush, Instance, Stop, Stream};
 use bytemuck::Pod;
@@ -243,6 +244,8 @@ pub struct SceneRenderer {
     clips: Buffer,
     bindings: Option<BindGroup>,
     batches: Vec<Batch>,
+    ops: Vec<stream::Op>,
+    effects: effects::Effects,
     rev: Option<u64>,
     list: Weak<Vec<DisplayItem>>,
     overlay: Vec<Instance>,
@@ -272,6 +275,8 @@ impl SceneRenderer {
             clips: storage::<ClipGpu>(device, 1),
             bindings: None,
             batches: vec![],
+            ops: vec![],
+            effects: Default::default(),
             rev: None,
             list: Weak::new(),
             overlay: vec![],
@@ -324,12 +329,16 @@ impl SceneRenderer {
         let text_view = (density, reuse);
         // Distinguish independent sessions and subtree exports at the same rev.
         // Marked runs replace committed glyphs in paint order only for interactive draws.
-        let projection = snapshot.overlay.text_edit.as_ref()
+        let projection = snapshot
+            .overlay
+            .text_edit
+            .as_ref()
             .filter(|_| opts.overlays)
             .and_then(|g| g.preedit.as_deref())
             .zip(snapshot.state.text_edit.as_ref())
             .map(|(layout, edit)| (edit.node.as_str(), layout));
-        let changed = projection.is_some() || self.text_view.is_some_and(|old| old != text_view)
+        let changed = projection.is_some()
+            || self.text_view.is_some_and(|old| old != text_view)
             || self.rev != Some(snapshot.rev)
             || self.list.as_ptr() != Arc::as_ptr(&snapshot.display_list);
         let overlay = if opts.overlays {
@@ -340,13 +349,14 @@ impl SceneRenderer {
         // Entering point edit or moving the pen can grow the overlay at the same revision.
         // Re-upload scene instances if the shared storage buffer has to be replaced.
         let end = self.batches.last().map_or(0, |b| b.range.end as usize);
-        let changed = changed || self.instances.size() < ((end + overlay.len()) * size_of::<Instance>()) as u64;
+        let changed = changed
+            || self.instances.size() < ((end + overlay.len()) * size_of::<Instance>()) as u64;
         if changed {
             let mut frame = self.atlas.frame(device, queue, density, reuse);
-            let stream =
-                Stream::build(device, &mut self.meshes, &snapshot.display_list, projection, &mut frame);
+            let stream = Stream::build(device, &mut self.meshes, snapshot, projection, &mut frame);
             self.text_view = stream.has_text.then_some(text_view);
             self.atlas.trim();
+            self.ops = stream.ops;
             self.batches = stream.batches;
             self.has_paths = self.batches.iter().any(|b| b.mesh.is_some());
             // Reserve space after the scene for outlines, handles and a marquee.
@@ -397,8 +407,25 @@ impl SceneRenderer {
                 entries: &entries,
             })
         });
-        {
-            let clear = clear_color(opts.background.unwrap_or(snapshot.background));
+        self.effects.tick();
+        let clear = clear_color(opts.background.unwrap_or(snapshot.background));
+        let presented = !self.ops.is_empty()
+            && self.effects.render(
+                device,
+                encoder,
+                target,
+                format,
+                size_px,
+                scale,
+                c,
+                clear,
+                &self.ops,
+                &self.batches,
+                &self.pipelines,
+                &self.atlas,
+                [&self.instances, &self.brushes, &self.stops, &self.clips],
+            );
+        if !presented {
             let (view, resolve, shapes) = if self.has_paths {
                 if self.msaa.as_ref().is_none_or(|(size, _)| *size != size_px) {
                     let texture = device.create_texture(&TextureDescriptor {
@@ -426,32 +453,28 @@ impl SceneRenderer {
                 (target, None, &self.pipelines.single)
             };
             let mut scene = pass(encoder, view, resolve, LoadOp::Clear(clear));
-            scene.set_pipeline(shapes);
-            let mut path = false;
-            scene.set_bind_group(0, &*bindings, &[]);
-            let mut page = None;
-            for batch in &self.batches {
-                let (x, y, w, h) = scissor(batch.clip, c, scale, size_px);
-                if w == 0 || h == 0 {
-                    continue;
-                }
-                // The pipeline requires a binding even for an initial shape-only draw.
-                let required = batch.page.or(page).unwrap_or(0);
-                if page != Some(required) {
-                    scene.set_bind_group(1, self.atlas.binding(required), &[]);
-                    page = Some(required);
-                }
-                scene.set_scissor_rect(x, y, w, h);
-                if path != batch.mesh.is_some() {
-                    path = batch.mesh.is_some();
-                    scene.set_pipeline(if path { &self.pipelines.path } else { shapes });
-                }
-                if let Some(mesh) = &batch.mesh {
-                    scene.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    scene.set_index_buffer(mesh.indices.slice(..), IndexFormat::Uint32);
-                    scene.draw_indexed(0..mesh.count, 0, batch.range.clone());
-                } else {
-                    scene.draw(0..6, batch.range.clone());
+            let mut draw = |batches: &[Batch]| {
+                draw_batches(
+                    &mut scene,
+                    shapes,
+                    &self.pipelines,
+                    bindings,
+                    &self.atlas,
+                    batches,
+                    c,
+                    scale,
+                    size_px,
+                    true,
+                )
+            };
+            if self.ops.is_empty() {
+                draw(&self.batches);
+            } else {
+                // Allocation failure: omit effects and their private mask geometry.
+                for op in &self.ops {
+                    if let stream::Op::Draw(range) = op {
+                        draw(&self.batches[range.clone()]);
+                    }
                 }
             }
         }
@@ -461,6 +484,54 @@ impl SceneRenderer {
             ui.set_bind_group(0, &*bindings, &[]);
             ui.set_bind_group(1, self.atlas.binding(0), &[]);
             ui.draw(0..6, end..end + self.overlay.len() as u32);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_batches(
+    scene: &mut RenderPass<'_>,
+    shapes: &RenderPipeline,
+    pipelines: &Pipelines,
+    bindings: &BindGroup,
+    atlas: &Atlas,
+    batches: &[Batch],
+    c: Camera,
+    scale: f32,
+    size_px: (u32, u32),
+    coarse_clip: bool,
+) {
+    scene.set_pipeline(shapes);
+    let mut path = false;
+    scene.set_bind_group(0, &*bindings, &[]);
+    let mut page = None;
+    for batch in batches {
+        let (x, y, w, h) = scissor(
+            if coarse_clip { batch.clip } else { None },
+            c,
+            scale,
+            size_px,
+        );
+        if w == 0 || h == 0 {
+            continue;
+        }
+        // The pipeline requires a binding even for an initial shape-only draw.
+        let required = batch.page.or(page).unwrap_or(0);
+        if page != Some(required) {
+            scene.set_bind_group(1, atlas.binding(required), &[]);
+            page = Some(required);
+        }
+        scene.set_scissor_rect(x, y, w, h);
+        if path != batch.mesh.is_some() {
+            path = batch.mesh.is_some();
+            scene.set_pipeline(if path { &pipelines.path } else { shapes });
+        }
+        if let Some(mesh) = &batch.mesh {
+            scene.set_vertex_buffer(0, mesh.vertices.slice(..));
+            scene.set_index_buffer(mesh.indices.slice(..), IndexFormat::Uint32);
+            scene.draw_indexed(0..mesh.count, 0, batch.range.clone());
+        } else {
+            scene.draw(0..6, batch.range.clone());
         }
     }
 }

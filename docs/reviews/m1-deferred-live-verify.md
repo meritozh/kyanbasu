@@ -68,3 +68,9 @@ Deferred until the combined live pass after M1d (display locked).
 ## M1d — Auto layout, components, schema v5
 
 _Pending M1d headless implementation and QA; live checks will be populated by the M1d docs node prior to the combined live verification pass._
+
+## M1c — Compositing and export (deferred until after M1d)
+
+- [ ] On the live Metal canvas, scrub layer and background blur while panning and zooming. Inspect rounded rotated masks, path holes, text, and clipped descendants. Verify sharp selection handles, caret and pen overlays throughout.
+- [ ] Adjust opacity on frames and groups with overlapping opaque children. Check that overlaps stay uniform, including after undo/redo.
+- [ ] Rotate shadowed text and paths, change spread and offset, then compare the exported node PNG with the canvas for complete blur and shadow tails.

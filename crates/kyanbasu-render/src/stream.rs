@@ -2,8 +2,35 @@
 use crate::atlas::GlyphFrame;
 use crate::paths::{Mesh, Meshes};
 use bytemuck::{Pod, Zeroable};
+use kyanbasu_core::{Blur, DropShadow, RenderSnapshot};
 use kyanbasu_core::{DisplayItem, NodeKind, Overlay, Paint, Rect, StrokeAlign};
 use std::ops::Range;
+
+pub(super) enum Op {
+    Draw(Range<usize>),
+    Push {
+        bounds: Rect,
+        opacity: f32,
+        radius: f32,
+        clip: u32,
+    },
+    Pop,
+    Backdrop {
+        bounds: Rect,
+        radius: f32,
+        mask: Range<usize>,
+        opacity: f32,
+    },
+    Shadow {
+        bounds: Rect,
+        shadow: DropShadow,
+        mask: Range<usize>,
+        clip: u32,
+    },
+}
+fn radius(b: Option<Blur>) -> f32 {
+    b.filter(|b| b.visible).map_or(0., |b| b.radius)
+}
 
 const SHAPE: u32 = 0;
 const SHADOW: u32 = 1;
@@ -68,6 +95,8 @@ pub(super) struct Stream {
     pub batches: Vec<Batch>,
     pub has_text: bool,
     page: usize,
+    pub ops: Vec<Op>,
+    barrier: bool,
 }
 
 fn rect(r: Rect) -> [f32; 4] {
@@ -121,6 +150,7 @@ impl Stream {
         let start = self.instances.len() as u32;
         self.instances.push(instance);
         if let Some(batch) = self.batches.last_mut()
+            && !self.barrier
             && batch.mesh.is_none()
             && batch.clip == clip
             && (page.is_none() || batch.page.is_none() || batch.page == page)
@@ -135,6 +165,7 @@ impl Stream {
                 range: start..start + 1,
             });
         }
+        self.barrier = false;
     }
 
     fn path(&mut self, instance: Instance, clip: Option<Rect>, mesh: &Mesh) {
@@ -151,125 +182,266 @@ impl Stream {
     pub fn build(
         device: &nsh_gpu::wgpu::Device,
         cache: &mut Meshes,
-        items: &[DisplayItem],
+        snapshot: &RenderSnapshot,
         projection: Option<(&str, &kyanbasu_core::TextLayout)>,
         glyphs: &mut GlyphFrame<'_>,
     ) -> Self {
         let mut stream = Self::default();
         let mut current = Meshes::default();
-        for item in items {
+        let mut active = Vec::new();
+        let mut pending = 0;
+        let mut chain = Vec::new();
+        for item in snapshot.display_list.iter() {
             let node = &item.node;
-            let projected = projection.filter(|(id, _)| *id == node.id).map(|(_, layout)| layout);
-            if let Some(text) = projected.or(item.text.as_deref()) {
-                stream.has_text = true;
-                // Glyph positions are local to the text box. Translation-only
-                // nodes contribute their world origin while the atlas is built
-                // so its four subpixel bins remain correct. Rotated text uses
-                // bin zero and lets the shader sample the mask bilinearly.
-                let origin = if item.transform.is_translation() {
-                    [item.transform.e as f32, item.transform.f as f32]
-                } else {
-                    [0.; 2]
-                };
-                for run in &text.runs {
-                    glyphs.run(run, origin, |quad| {
-                        stream.page = quad.page;
-                        stream.push(
-                            Instance {
-                                kind: GLYPH,
-                                clip: item.clip.unwrap_or(0),
-                                rect: [
-                                    quad.rect[0] - origin[0],
-                                    quad.rect[1] - origin[1],
-                                    quad.rect[2],
-                                    quad.rect[3],
-                                ],
-                                xform: item.transform.coefficients().map(|v| v as f32),
-                                radii: quad.texels,
-                                first: u32::from_le_bytes(run.color),
-                                opacity: run.opacity,
-                                ..Default::default()
-                            },
-                            item.clip_aabb,
-                        );
+            chain.clear();
+            let mut cursor = Some(node);
+            while let Some(n) = cursor {
+                if radius(n.layer_blur) > 0.
+                    || (matches!(n.kind, NodeKind::Group { .. } | NodeKind::Frame { .. })
+                        && n.opacity < 1.)
+                {
+                    chain.push(n);
+                }
+                cursor = n.parent.as_ref().map(|id| &snapshot.document.nodes[id]);
+            }
+            chain.reverse();
+            let common = active
+                .iter()
+                .zip(&chain)
+                .take_while(|(a, b)| **a == b.id.as_str())
+                .count();
+            let backdrop = radius(node.background_blur);
+            let shadow = node.shadow.as_ref().filter(|s| {
+                s.visible
+                    && (item.text.is_some()
+                        || matches!(node.kind, NodeKind::Path { .. })
+                        || node.fills.iter().any(|p| matches!(p, Paint::Image { .. })))
+            });
+            let special = backdrop > 0. || shadow.is_some();
+            let clip = item.clip.unwrap_or(0);
+            if common != active.len() || common != chain.len() || special {
+                if pending < stream.batches.len() {
+                    stream.ops.push(Op::Draw(pending..stream.batches.len()));
+                }
+                for _ in active.drain(common..) {
+                    stream.ops.push(Op::Pop);
+                }
+                for n in &chain[common..] {
+                    active.push(n.id.as_str());
+                    stream.ops.push(Op::Push {
+                        bounds: snapshot.visual_bounds(&n.id).unwrap(),
+                        opacity: n.opacity,
+                        radius: radius(n.layer_blur),
+                        clip,
                     });
                 }
-                continue;
+                pending = stream.batches.len();
+                stream.barrier = true;
             }
-            let path = matches!(node.kind, NodeKind::Path { .. });
-            let bounds = [0., 0., item.size.0 as f32, item.size.1 as f32];
-            let limit = bounds[2].min(bounds[3]) * 0.5;
-            let mut shape = Instance {
-                kind: SHAPE,
-                rect: bounds,
-                radii: node.corner_radius.map(|r| r.min(limit)),
-                ellipse: matches!(node.kind, NodeKind::Ellipse) as u32,
-                opacity: item.opacity,
-                ..Default::default()
-            };
-
-            if !path
-                && let Some(s) = &node.shadow
-                && s.visible
-                && limit + s.spread > 0.
-            {
-                let mut shadow = shape;
-                shadow.kind = SHADOW;
-                shadow.rect = [
-                    s.x - s.spread,
-                    s.y - s.spread,
-                    bounds[2] + 2. * s.spread,
-                    bounds[3] + 2. * s.spread,
-                ];
-                shadow.radii = shape
-                    .radii
-                    .map(|r| if r == 0. { 0. } else { (r + s.spread).max(0.) });
-                shadow.sigma = s.blur * 0.5;
-                shadow.first = stream.brushes.len() as u32;
-                stream.brushes.push(Brush::solid(&s.color));
-                shadow.xform = item.transform.coefficients().map(|v| v as f32);
-                shadow.clip = item.clip.unwrap_or(0);
-                stream.push(shadow, item.clip_aabb);
-            }
-            shape.first = stream.brushes.len() as u32;
-            shape.count = node.fills.len() as u32;
-            shape.xform = item.transform.coefficients().map(|v| v as f32);
-            shape.clip = item.clip.unwrap_or(0);
-            for fill in &node.fills {
-                stream.paint(fill);
-            }
-            if path || node.stroke.as_ref().is_some_and(|s| !s.dash.is_empty()) {
-                let meshes = current.take_or_build(cache, device, node);
-                if shape.count > 0 {
-                    if !path {
-                        stream.push(shape, item.clip_aabb);
-                    } else if let Some(fill) = &meshes.fill {
-                        stream.path(shape, item.clip_aabb, fill);
+            let isolated = active.last().is_some_and(|id| *id == node.id);
+            let opacity = if isolated { 1. } else { node.opacity };
+            stream.item(
+                device,
+                cache,
+                &mut current,
+                item,
+                projection,
+                glyphs,
+                opacity,
+                shadow.is_some(),
+            );
+            if special {
+                let end = stream.batches.len();
+                let mut mask = pending..end;
+                if backdrop > 0. {
+                    if item.text.is_none() {
+                        stream.barrier = true;
+                        let mut shape = Instance {
+                            rect: [0., 0., item.size.0 as f32, item.size.1 as f32],
+                            xform: item.transform.coefficients().map(|v| v as f32),
+                            radii: node
+                                .corner_radius
+                                .map(|r| r.min(item.size.0.min(item.size.1) as f32 * 0.5)),
+                            ellipse: matches!(node.kind, NodeKind::Ellipse) as u32,
+                            clip,
+                            opacity: 1.,
+                            ..Default::default()
+                        };
+                        shape.first = stream.brushes.len() as u32;
+                        shape.count = 1;
+                        stream.brushes.push(Brush::solid("#ffffffff"));
+                        if matches!(node.kind, NodeKind::Path { .. }) {
+                            if let Some(fill) = &current.take_or_build(cache, device, node).fill {
+                                stream.path(shape, item.clip_aabb, fill);
+                            }
+                        } else {
+                            stream.push(shape, item.clip_aabb);
+                        }
+                        mask = end..stream.batches.len();
                     }
+                    let op = Op::Backdrop {
+                        bounds: item.aabb,
+                        radius: backdrop,
+                        mask,
+                        opacity: node.opacity,
+                    };
+                    // Sample the parent before opening the item's isolated layer.
+                    stream
+                        .ops
+                        .insert(stream.ops.len() - usize::from(isolated), op);
                 }
-                if let (Some(s), Some(stroke)) = (&node.stroke, &meshes.stroke) {
-                    shape.first = stream.brushes.len() as u32;
-                    shape.count = 1;
-                    stream.paint(&s.paint);
-                    stream.path(shape, item.clip_aabb, stroke);
+                if let Some(s) = shadow {
+                    let mut shadow = s.clone();
+                    let t = item.transform;
+                    shadow.x = (t.a * s.x as f64 + t.c * s.y as f64) as f32;
+                    shadow.y = (t.b * s.x as f64 + t.d * s.y as f64) as f32;
+                    stream.ops.push(Op::Shadow {
+                        bounds: snapshot.visual_bounds(&node.id).unwrap(),
+                        shadow,
+                        mask: pending..end,
+                        clip,
+                    });
                 }
-                continue;
+                stream.ops.push(Op::Draw(pending..end));
+                pending = stream.batches.len();
+                stream.barrier = true;
             }
-            if let Some(s) = &node.stroke {
-                shape.stroke = s.width;
-                shape.outer = match s.align {
-                    StrokeAlign::Inside => 0.,
-                    StrokeAlign::Center => s.width * 0.5,
-                    StrokeAlign::Outside => s.width,
-                };
-                stream.paint(&s.paint);
+        }
+        if !stream.ops.is_empty() {
+            if pending < stream.batches.len() {
+                stream.ops.push(Op::Draw(pending..stream.batches.len()));
             }
-            if shape.count > 0 || shape.stroke > 0. {
-                stream.push(shape, item.clip_aabb);
-            }
+            stream.ops.extend(active.iter().map(|_| Op::Pop));
         }
         *cache = current;
         stream
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn item(
+        &mut self,
+        device: &nsh_gpu::wgpu::Device,
+        cache: &mut Meshes,
+        current: &mut Meshes,
+        item: &DisplayItem,
+        projection: Option<(&str, &kyanbasu_core::TextLayout)>,
+        glyphs: &mut GlyphFrame<'_>,
+        opacity: f32,
+        raster_shadow: bool,
+    ) {
+        let stream = self;
+        let node = &item.node;
+        let projected = projection
+            .filter(|(id, _)| *id == node.id)
+            .map(|(_, layout)| layout);
+        if let Some(text) = projected.or(item.text.as_deref()) {
+            stream.has_text = true;
+            // Glyph positions are local to the text box. Translation-only
+            // nodes contribute their world origin while the atlas is built
+            // so its four subpixel bins remain correct. Rotated text uses
+            // bin zero and lets the shader sample the mask bilinearly.
+            let origin = if item.transform.is_translation() {
+                [item.transform.e as f32, item.transform.f as f32]
+            } else {
+                [0.; 2]
+            };
+            for run in &text.runs {
+                glyphs.run(run, origin, |quad| {
+                    stream.page = quad.page;
+                    stream.push(
+                        Instance {
+                            kind: GLYPH,
+                            clip: item.clip.unwrap_or(0),
+                            rect: [
+                                quad.rect[0] - origin[0],
+                                quad.rect[1] - origin[1],
+                                quad.rect[2],
+                                quad.rect[3],
+                            ],
+                            xform: item.transform.coefficients().map(|v| v as f32),
+                            radii: quad.texels,
+                            first: u32::from_le_bytes(run.color),
+                            opacity,
+                            ..Default::default()
+                        },
+                        item.clip_aabb,
+                    );
+                });
+            }
+            return;
+        }
+        let path = matches!(node.kind, NodeKind::Path { .. });
+        let bounds = [0., 0., item.size.0 as f32, item.size.1 as f32];
+        let limit = bounds[2].min(bounds[3]) * 0.5;
+        let mut shape = Instance {
+            kind: SHAPE,
+            rect: bounds,
+            radii: node.corner_radius.map(|r| r.min(limit)),
+            ellipse: matches!(node.kind, NodeKind::Ellipse) as u32,
+            opacity,
+            ..Default::default()
+        };
+
+        if !path
+            && !raster_shadow
+            && let Some(s) = &node.shadow
+            && s.visible
+            && limit + s.spread > 0.
+        {
+            let mut shadow = shape;
+            shadow.kind = SHADOW;
+            shadow.rect = [
+                s.x - s.spread,
+                s.y - s.spread,
+                bounds[2] + 2. * s.spread,
+                bounds[3] + 2. * s.spread,
+            ];
+            shadow.radii = shape
+                .radii
+                .map(|r| if r == 0. { 0. } else { (r + s.spread).max(0.) });
+            shadow.sigma = s.blur * 0.5;
+            shadow.first = stream.brushes.len() as u32;
+            stream.brushes.push(Brush::solid(&s.color));
+            shadow.xform = item.transform.coefficients().map(|v| v as f32);
+            shadow.clip = item.clip.unwrap_or(0);
+            stream.push(shadow, item.clip_aabb);
+        }
+        shape.first = stream.brushes.len() as u32;
+        shape.count = node.fills.len() as u32;
+        shape.xform = item.transform.coefficients().map(|v| v as f32);
+        shape.clip = item.clip.unwrap_or(0);
+        for fill in &node.fills {
+            stream.paint(fill);
+        }
+        if path || node.stroke.as_ref().is_some_and(|s| !s.dash.is_empty()) {
+            let meshes = current.take_or_build(cache, device, node);
+            if shape.count > 0 {
+                if !path {
+                    stream.push(shape, item.clip_aabb);
+                } else if let Some(fill) = &meshes.fill {
+                    stream.path(shape, item.clip_aabb, fill);
+                }
+            }
+            if let (Some(s), Some(stroke)) = (&node.stroke, &meshes.stroke) {
+                shape.first = stream.brushes.len() as u32;
+                shape.count = 1;
+                stream.paint(&s.paint);
+                stream.path(shape, item.clip_aabb, stroke);
+            }
+            return;
+        }
+        if let Some(s) = &node.stroke {
+            shape.stroke = s.width;
+            shape.outer = match s.align {
+                StrokeAlign::Inside => 0.,
+                StrokeAlign::Center => s.width * 0.5,
+                StrokeAlign::Outside => s.width,
+            };
+            stream.paint(&s.paint);
+        }
+        if shape.count > 0 || shape.stroke > 0. {
+            stream.push(shape, item.clip_aabb);
+        }
     }
 }
 
@@ -325,15 +497,21 @@ mod tests {
 pub(super) fn overlays(o: &Overlay) -> Vec<Instance> {
     let mut result = Vec::new();
     if let Some(edit) = &o.text_edit {
-        let mut mark = |r, opacity| result.push(Instance {
-            kind: TEXT_MARK,
-            rect: rect(r),
-            xform: edit.transform.coefficients().map(|v| v as f32),
-            opacity,
-            ..Default::default()
-        });
-        for &r in &edit.selection { mark(r, 0.25); }
-        for &r in &edit.underline { mark(r, 1.); }
+        let mut mark = |r, opacity| {
+            result.push(Instance {
+                kind: TEXT_MARK,
+                rect: rect(r),
+                xform: edit.transform.coefficients().map(|v| v as f32),
+                opacity,
+                ..Default::default()
+            })
+        };
+        for &r in &edit.selection {
+            mark(r, 0.25);
+        }
+        for &r in &edit.underline {
+            mark(r, 1.);
+        }
         mark(edit.caret, 1.);
         return result;
     }
@@ -364,7 +542,9 @@ pub(super) fn overlays(o: &Overlay) -> Vec<Instance> {
     for (a, b) in &o.stems {
         let (x, y) = (b.x - a.x, b.y - a.y);
         let length = x.hypot(y);
-        if length == 0. { continue; }
+        if length == 0. {
+            continue;
+        }
         let (c, s) = ((x / length) as f32, (y / length) as f32);
         result.push(Instance {
             kind: STEM,

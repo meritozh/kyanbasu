@@ -946,3 +946,4 @@ fn inline_marks_follow_text_and_never_leak_into_exports() {
         }
     }
 }
+mod effects;
