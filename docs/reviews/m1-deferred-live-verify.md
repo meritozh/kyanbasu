@@ -42,6 +42,7 @@ Headless baseline: **passed at `2e27a83`** (`../acp-universe` at `06f8428`; `car
 
 - [ ] After M1d, use P and the toolbar Pen on the live canvas. Verify corner clicks, symmetric drags, Alt breaks, curved previews, first-anchor closure, Enter/Escape, per-point undo and agent takeover mid-draft. Double-click a selected rotated path, drag anchors and knobs, cancel, delete a point and exit by clicking outside. Check dash fields, caps, joins, miter limit, fill rule, Layers icon and all Arrange path actions in user and viewer modes.
 
+- [ ] Compose at the start of existing text and confirm the candidate stays at the insertion point through commit. Switch directly to another text node and verify typing and Escape target the new node despite any late blur.
 - [ ] After M1d on macOS, focus the transparent sink over Canvas, choose Japanese and Chinese candidates, verify the candidate window follows the transformed caret under zoom and rotation, and check blur, Escape and Stop discard marked text. Confirm Canvas shortcuts resume after blur/unmount and viewer double-click never mounts the sink.
 
 - [ ] Use a copy of `m1a-v2.kyan` via File → Open and Save As, inspect the v3 header and reopen it. Compare 4× MSAA edges over the live GPU surface. Visually check Inspector dash patterns, caps, joins and boolean results at multiple zooms.

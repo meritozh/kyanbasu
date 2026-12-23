@@ -506,3 +506,33 @@ test("inline native input groups typing, preedit, blur, Escape and takeover", as
   expect(node("ime").content).toBe("ab日你");
   Kyanbasu.stop();
 });
+
+test("inline preedit keeps its committed range and switching nodes rebinds the sink", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
+  await app.waitFor("Untitled");
+  const sink = "id:inline-sink";
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "first", node: { kind: "text", content: "hello" } },
+    { type: "create_node", id: "second", node: { kind: "text", x: 200, content: "" } },
+    { type: "begin_text_edit", id: "first" },
+    { type: "set_text_selection", anchor: 0, caret: 0 },
+  );
+  await app.waitFor(sink);
+  await app.compose(sink, "にほん");
+  expect(Kyanbasu.textInput("first", { start: 3, end: 3 })).toBe(false);
+  await app.compose(sink, "");
+  await app.type(sink, "日本");
+  await app.waitUntil(() => node("first").content === "日本hello");
+
+  const x = app.layout(sink)?.x;
+  dispatch({ type: "begin_text_edit", id: "second" });
+  await app.waitUntil(() => !!app.layout(sink) && app.layout(sink)?.x !== x);
+  expect(Kyanbasu.textInput("first", { commit: true })).toBe(false);
+  await app.type(sink, "b");
+  await app.waitUntil(() => node("second").content === "b");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.layout(sink));
+  expect(node("second").content).toBe("");
+  expect(node("first").content).toBe("日本hello");
+});

@@ -242,9 +242,10 @@ Undo and redo apply to the shared history, including edits the user made.
 
 ### `get_editor_state`
 
-`{rev, seq, control, selection, hover, expanded, tool, camera, viewport, gesture, input, cursor, history, meta}`.
+`{rev, seq, control, selection, hover, expanded, tool, camera, viewport, gesture, text_edit, input, cursor, history, meta}`.
 
 - `camera`: `{x, y, zoom}`; `viewport`: `{width, height}` in points (0 until the canvas has laid out).
+- `text_edit` is `null` or `{node, origin, anchor, caret, composition, created_empty}`.
 - `gesture`: `null` or `{origin, label}`.
 - `history`: `{can_undo, can_redo, undo_origin, redo_origin, undo_label, redo_label}`.
 - `meta`: `{id, name, generation, path, dirty}`.
@@ -280,7 +281,7 @@ Each event becomes one `input` command in a single batch (atomic, one undo entry
 | `key` | `key, down, modifiers?` |
 
 `modifiers` is `{shift, alt, ctrl, meta}`, each defaulting to false. Keys are matched case-insensitively. Bindings:
-`v f r o t h` select a tool; `delete`/`backspace` delete the selection; `arrowleft/right/up/down` nudge by 1 pt
+`v f r o p t h` select a tool; `delete`/`backspace` delete the selection; `arrowleft/right/up/down` nudge by 1 pt
 (10 with Shift); `escape` cancels a drag; ` ` or `space` held pans.
 
 ```json
@@ -343,8 +344,6 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `rotate_nodes` | `ids`, `by`, `pivot?` (clockwise degrees in y-down space; default is the union world AABB centre) |
 | `edit_text` | `id`, `start`, `end`, `text` |
 | `begin_text_edit` | `id`, optional `created_empty` (default false) |
-| `set_text_selection` | `anchor`, `caret` |
-| `set_composition` | `composition` as `{"text":"に","cursor":1}` or `null` |
 | `end_text_edit` | `commit` boolean |
 | `edit_path` | `id`, `ops` (see below) |
 | `boolean_nodes` | `ids`, `op`, `id?`, `name?` |
@@ -367,6 +366,7 @@ Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font
 
 **Paint**: `{"type":"solid","color":"#rrggbbaa"}` or
 `{"type":"linear_gradient","from":[x,y],"to":[x,y],"stops":[{"offset":0..1,"color":"#rrggbbaa"}, ...]}`.
+Use `radial_gradient` with the same fields for a radial fill.
 Gradient endpoints are node-relative 0..1 and must differ; at least 2 stops with non-decreasing offsets.
 **Stroke**: `{paint, width, align: inside|center|outside}`. Optional stroke fields are `dash` (solid by default, or up to 16 nonnegative lengths totalling at least 0.1 point),
 `dash_offset` (0), `cap` (`butt` by default, `round` or `square`), `join` (`miter` by default, `round` or `bevel`)
@@ -374,7 +374,8 @@ and positive `miter_limit` (4). Round and square caps consume gaps up to the str
 
 **Shadow**: `{color, x, y, blur, spread, visible?}`.
 
-**`patch`**: any subset of the node fields above, plus `clip_content` (frames) and the text fields (text nodes).
+**`patch`**: any subset of the node fields above, plus `clip_content` (frames), `fill_rule` (paths) and the text fields (text nodes).
+Use `stroke_patch` to update individual stroke fields. Omit `stroke` in the same patch.
 A missing key leaves the value unchanged. `stroke`, `shadow` and `line_height` accept explicit `null` to remove them.
 Locked nodes accept only `{"locked": false}`.
 
@@ -458,8 +459,10 @@ Example dispatch batch
 | Command | Parameters |
 |---|---|
 | `set_selection` | `ids`, `mode?` (`replace` default, `add`, `toggle`) |
+| `set_text_selection` | `anchor`, `caret` |
+| `set_composition` | `composition` as `{"text":"に","cursor":1}` or `null` |
 | `set_hover` | `id?` |
-| `set_tool` | `tool`: `select frame rectangle ellipse text hand` |
+| `set_tool` | `tool`: `select frame rectangle ellipse pen text hand` |
 | `set_camera` | `x, y, zoom` (zoom clamped to 0.02..256) |
 | `zoom_to_fit` | `ids?` |
 | `set_viewport_size` | `width, height` |

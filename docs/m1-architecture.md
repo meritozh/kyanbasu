@@ -354,7 +354,9 @@ All three proposals agree on the following. These are now decisions.
   | Any `SetControl` | Clears `text_edit` (after the rules above). The native side sees `None` and blurs or unmounts the sink [U: blur aborts marked text] |
   | Viewer | A double-click lowers to click-select (`lower_view`); the sink is never mounted while `canEdit()` is false |
 
-- **Origin.** The native canvas owns the hidden sink and dispatches every text command as `Origin::Input`, the same
+- **Sink lifetime.** The canvas mounts a hidden input keyed by the active text node. Late callbacks retain the old node ID.
+  During composition the bridge ignores host selection offsets because they include marked text.
+- **Origin.** The native bridge receives sink events and dispatches every text command as `Origin::Input`, the same
   origin that opened the session. The inspector Content field (`Origin::Ui`) stays commit-on-blur and is refused
   with `busy` while an inline session is open.
 - **Agent surface.**

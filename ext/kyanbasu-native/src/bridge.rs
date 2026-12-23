@@ -385,6 +385,8 @@ impl Kyanbasu {
                 }),
             }
         } else if let (Some(a), Some(b)) = (event["start"].as_f64(), event["end"].as_f64()) {
+            // Marked-text offsets cannot index the committed string.
+            if edit.composition.is_some() { return false; }
             let scalar = |offset: f64| char::decode_utf16(content.encode_utf16().take(offset as usize)).count();
             Command::SetTextSelection { anchor: scalar(a), caret: scalar(b) }
         } else if let Some(commit) = event["commit"].as_bool() {

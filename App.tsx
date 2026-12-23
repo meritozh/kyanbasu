@@ -9,8 +9,9 @@ import { installMenu } from "./src/store/menu";
 import { Input } from "nsh/base";
 import { canEdit, inlineInput } from "./src/store/editor";
 
-function InlineSink(props: { restore: () => void }) {
-  const id = inlineInput().id;
+function InlineSink(props: { id: string; restore: () => void }) {
+  // Keep late blur callbacks bound to the node that owned this input.
+  const id = props.id;
   const send = (event: object) => Kyanbasu.textInput(id, event);
   const unbind = keymap.bind("escape", () => {
     if (send({ commit: false })) props.restore();
@@ -40,9 +41,9 @@ function App() {
         <Layers />
         <View class="flex-1">
           <Canvas ref={r => { canvas = r }} testID="canvas" class="flex-1" />
-          <If when={canEdit() && !!inlineInput().id}>
-            <InlineSink restore={() => canvas?.focus()} />
-          </If>
+          <Each of={canEdit() && inlineInput().id ? [inlineInput().id] : []} key={id => id}>
+            {id => <InlineSink id={id()} restore={() => canvas?.focus()} />}
+          </Each>
         </View>
         <Inspector />
         <If when={agentVisible()}>
