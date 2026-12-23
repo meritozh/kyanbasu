@@ -975,6 +975,7 @@ fn create(
     let centre = inverse.apply(Point { x: r.x + r.width / 2., y: r.y + r.height / 2. });
     let kind = match tool {
         Tool::Frame => NodeKind::Frame {
+            component: None,
             layout: None,
             children: vec![],
             clip_content: true,

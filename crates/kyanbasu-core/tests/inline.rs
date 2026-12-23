@@ -238,3 +238,47 @@ fn idle_boundaries_and_failed_batches_preserve_history() {
     send(&s, Command::Undo);
     assert_eq!(content(&s), "bcd");
 }
+
+#[test]
+fn instance_inline_override() {
+    let s = Session::new();
+    send(&s, create("a"));
+    for v in [
+        json!({"type":"create_component","ids":["t"],"id":"m"}),
+        json!({"type":"create_instance","component":"m","id":"i","x":3,"y":2}),
+    ] {
+        send(&s, serde_json::from_value(v).unwrap());
+    }
+    let id = s.node("i").unwrap().node.kind.children()[0].clone();
+    send(
+        &s,
+        Command::BeginTextEdit {
+            id: id.clone(),
+            created_empty: false,
+        },
+    );
+    send(
+        &s,
+        Command::EditText {
+            id: id.clone(),
+            start: 0,
+            end: 1,
+            text: "local".into(),
+        },
+    );
+    send(&s, Command::EndTextEdit { commit: true });
+    send(&s, edit(0, 1, "main"));
+    assert!(
+        matches!(&s.node(&id).unwrap().node.kind, NodeKind::Text{content,..} if content=="local")
+    );
+    send(
+        &s,
+        Command::ResetOverrides {
+            ids: vec![id.clone()],
+            fields: None,
+        },
+    );
+    assert!(
+        matches!(&s.node(&id).unwrap().node.kind, NodeKind::Text{content,..} if content=="main")
+    );
+}

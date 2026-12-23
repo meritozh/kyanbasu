@@ -157,6 +157,28 @@ pub enum BooleanOp { Union, Subtract, Intersect, Exclude }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    CreateComponent {
+        ids: Vec<NodeId>,
+        id: Option<NodeId>,
+        name: Option<String>,
+        description: Option<String>,
+    },
+    CreateInstance {
+        component: NodeId,
+        parent: Option<NodeId>,
+        index: Option<usize>,
+        x: f64,
+        y: f64,
+        id: Option<NodeId>,
+        name: Option<String>,
+    },
+    DetachInstance {
+        ids: Vec<NodeId>,
+    },
+    ResetOverrides {
+        ids: Vec<NodeId>,
+        fields: Option<Vec<crate::OverrideField>>,
+    },
     #[doc(hidden)]
     #[serde(skip)]
     #[schemars(skip)]

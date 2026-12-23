@@ -246,7 +246,7 @@ impl Stream {
             let mut cursor = Some(node);
             while let Some(n) = cursor {
                 if radius(n.layer_blur) > 0.
-                    || ((matches!(n.kind, NodeKind::Group { .. } | NodeKind::Frame { .. })
+                    || ((matches!(n.kind, NodeKind::Group { .. } | NodeKind::Instance { .. } | NodeKind::Frame { .. })
                         || n.fills
                             .iter()
                             .chain(n.stroke.iter().map(|s| &s.paint))

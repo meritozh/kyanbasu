@@ -183,7 +183,7 @@ impl Document {
             let Some(children) = node.props.kind.children_mut() else {
                 return Err(DispatchError::invalid(
                     "children",
-                    "only frames own children",
+                    "expected a container",
                 ));
             };
             let Value::Array(items) = nested else {

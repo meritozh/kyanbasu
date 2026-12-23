@@ -65,6 +65,10 @@ fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
 #[test]
 fn document_commands_keep_the_default_exclusive_control_gate() {
     for c in [
+        cmd(json!({"type":"create_component","ids":["a"]})),
+        cmd(json!({"type":"create_instance","component":"a","x":0,"y":0})),
+        cmd(json!({"type":"detach_instance","ids":["a"]})),
+        cmd(json!({"type":"reset_overrides","ids":["a"]})),
         cmd(json!({"type":"create_node","node":{"kind":"path","path":"M0 0L1 1"}})),
         cmd(json!({"type":"begin_text_edit","id":"a"})),
         cmd(json!({"type":"edit_text","id":"a","start":0,"end":0,"text":"文"})),
@@ -98,6 +102,8 @@ fn document_commands_keep_the_default_exclusive_control_gate() {
 fn wire_commands() {
     let cases = json!([
     {"type":"create_node","id":"a","node":{"kind":"frame"}},
+    {"type":"create_component","ids":["a"]},{"type":"create_instance","component":"a","x":0,"y":0},
+    {"type":"reset_overrides","ids":["i"],"fields":["content"]},{"type":"detach_instance","ids":["i"]},
     {"type":"update_node","id":"a","patch":{"shadow":null,"line_height":null}},
     {"type":"delete_nodes","ids":["a"]},{"type":"duplicate_nodes","ids":["a"]},
     {"type":"move_nodes","ids":["a"],"preserve_world":true},{"type":"set_document_name","name":"N"},
@@ -128,7 +134,7 @@ fn wire_commands() {
             .as_array()
             .unwrap()
             .len(),
-        6
+        7
     );
     assert!(schema.to_string().contains("create_node"));
 }
@@ -557,6 +563,7 @@ fn m0_v1_fixture_opens_node_by_node() {
         None,
         NodeInit {
             kind: NodeKind::Frame {
+                component: None,
                 layout: None,
                 children: vec!["overflow-child".into()],
                 clip_content: true,
@@ -738,6 +745,7 @@ fn m0_v1_fixture_opens_node_by_node() {
         None,
         NodeInit {
             kind: NodeKind::Frame {
+                component: None,
                 layout: None,
                 children: vec!["nested-child".into()],
                 clip_content: false,
@@ -1767,4 +1775,259 @@ fn import_image_checks_control_before_io_and_undo_reuses_the_node() {
             ErrorKind::Validation { path: field.into() }
         );
     }
+}
+
+fn component_session() -> Session {
+    let s = Session::new();
+    batch(
+        &s,
+        json!([
+            {"type":"create_node","id":"m","node":{"kind":"frame"}},
+            {"type":"create_node","parent":"m","id":"a","node":{"kind":"rectangle"}},
+            {"type":"create_component","ids":["m"],"description":"Card"},
+            {"type":"create_instance","component":"m","id":"i","x":200,"y":10}
+        ]),
+    );
+    s
+}
+fn child(s: &Session, id: &str) -> String {
+    s.node(id).unwrap().node.kind.children()[0].clone()
+}
+fn rejected(s: &Session, c: Value, path: &str) {
+    let before = s.snapshot();
+    let error = s.dispatch(Origin::Ui, vec![cmd(c)], None).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Validation { path: path.into() });
+    assert_eq!(s.snapshot().document, before.document);
+}
+
+#[test]
+fn component_propagation_and_overrides() {
+    let s = component_session();
+    let key = child(&s, "i");
+    let image = s
+        .images()
+        .insert(include_bytes!("fixtures/red.jpg").to_vec())
+        .unwrap();
+    let fills = json!([{"type":"image","image":image}]);
+    batch(
+        &s,
+        json!([
+            {"type":"update_node","id":"a","patch":{"x":8,"fills":fills,
+                "stroke":{"paint":{"type":"solid","color":"#ffff00ff"},"width":2,"align":"outside"},
+                "shadow":{"color":"#ffaa0077","x":0,"y":2,"blur":4,"spread":1}}}
+        ]),
+    );
+    let n = s.node(&key).unwrap().node;
+    assert_eq!(n.x, 8.);
+    assert!(n.stroke.is_some() && n.shadow.is_some());
+    assert_eq!(n.fills, s.node("a").unwrap().node.fills);
+    batch(
+        &s,
+        json!([
+            {"type":"update_node","id":"a","patch":{"fills":[]}},
+            {"type":"update_node","id":key,"patch":{"fills":[]}},
+            {"type":"update_node","id":key,"patch":{"fills":fills,"width":22,"opacity":0.5}},
+            {"type":"update_node","id":"a","patch":{"width":33,"height":17,"opacity":0.25}},
+            {"type":"reset_overrides","ids":[key],"fields":["width"]}
+        ]),
+    );
+    let n = s.node(&key).unwrap().node;
+    assert_eq!((n.width, n.height, n.opacity), (33., 17., 0.5));
+    assert!(!n.fills.is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy.kyan");
+    apply(
+        &s,
+        Command::Save {
+            path: Some(path.clone()),
+        },
+    );
+    let before = s.snapshot();
+    apply(&s, Command::Open { path });
+    assert_eq!(before.document, s.snapshot().document);
+    batch(
+        &s,
+        json!([
+            {"type":"reset_overrides","ids":["i"]},
+            {"type":"create_node","parent":"m","id":"b","node":{"kind":"ellipse","width":12}},
+            {"type":"move_nodes","preserve_world":false,"ids":["b"],"parent":"m","index":0},
+            {"type":"update_node","id":"m","patch":{"layout":{"gap":5},"clip_content":false}}
+        ]),
+    );
+    let b = child(&s, "i");
+    assert_eq!(s.node(&b).unwrap().node.source.as_deref(), Some("b"));
+    let n = s.node(&key).unwrap().node;
+    assert_eq!(n.opacity, 0.25);
+    assert!(n.fills.is_empty());
+    assert_eq!(n.x, s.node("a").unwrap().node.x);
+    assert_eq!(s.node("i").unwrap().node.layout().unwrap().gap, 5.);
+    let old = s.snapshot();
+    let mut doc = (*old.document).clone();
+    struct NoText;
+    impl Measure for NoText {
+        fn text_size(&mut self, _: &Node) -> Option<(f64, f64)> {
+            None
+        }
+    }
+    assert!(!doc.normalize(&Default::default(), &mut NoText));
+    assert!(
+        doc.nodes
+            .iter()
+            .all(|(id, n)| Arc::ptr_eq(n, &old.document.nodes[id]))
+    );
+    apply(&s, cmd(json!({"type":"delete_nodes","ids":["b"]})));
+    assert!(s.node(&b).is_none());
+    assert_eq!(child(&s, "i"), key);
+}
+
+#[test]
+fn component_guards_and_nested_detach() {
+    let s = component_session();
+    let k = child(&s, "i");
+    for c in [
+        json!({"type":"create_node","parent":"i","node":{"kind":"rectangle"}}),
+        json!({"type":"delete_nodes","ids":[k]}),
+        json!({"type":"move_nodes","preserve_world":false,"ids":[k]}),
+        json!({"type":"move_nodes","preserve_world":false,"ids":["m"],"parent":"i"}),
+        json!({"type":"group_nodes","ids":[k]}),
+        json!({"type":"ungroup_nodes","ids":[k]}),
+        json!({"type":"boolean_nodes","op":"union","ids":[k,"a"]}),
+        json!({"type":"flatten_nodes","ids":[k]}),
+        json!({"type":"create_component","ids":[k]}),
+    ] {
+        rejected(&s, c, "instance");
+    }
+    rejected(&s, json!({"type":"delete_nodes","ids":["m"]}), "component");
+    rejected(
+        &s,
+        json!({"type":"move_nodes","preserve_world":false,"ids":["i"],"parent":"m"}),
+        "component",
+    );
+    rejected(
+        &s,
+        json!({"type":"create_instance","parent":"m","component":"m","x":0,"y":0}),
+        "component",
+    );
+    batch(
+        &s,
+        json!([
+            {"type":"create_component","ids":["i"],"id":"outer"},
+            {"type":"create_instance","component":"outer","id":"o","x":500,"y":20}
+        ]),
+    );
+    rejected(
+        &s,
+        json!({"type":"create_instance","parent":"m","component":"outer","x":0,"y":0}),
+        "component",
+    );
+    let inner = child(&s, "o");
+    let leaf = child(&s, &inner);
+    apply(&s, edit("a", 26.));
+    assert_eq!(s.node(&leaf).unwrap().node.x, 26.);
+    apply(&s, edit(&leaf, 7.));
+    apply(&s, cmd(json!({"type":"detach_instance","ids":["o"]})));
+    assert_eq!(s.node(&inner).unwrap().node.kind.tag(), Kind::Instance);
+    assert_eq!(s.node(&leaf).unwrap().node.source.as_deref(), Some("a"));
+    apply(&s, edit("a", 33.));
+    assert_eq!(s.node(&leaf).unwrap().node.x, 7.);
+    apply(&s, cmd(json!({"type":"detach_instance","ids":[inner]})));
+    assert!(s.node(&leaf).unwrap().node.source.is_none());
+    apply(&s, cmd(json!({"type":"group_nodes","ids":["m"],"id":"g"})));
+    rejected(&s, json!({"type":"delete_nodes","ids":["g"]}), "component");
+    apply(&s, cmd(json!({"type":"delete_nodes","ids":["g","i"]})));
+    assert!(s.node("m").is_none());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+    #[test]
+    fn component_undo_redo(x in 1..500, local in 501..800) {
+        let s=component_session();
+        let id=child(&s,"i");
+        apply(&s,edit(&id,local as f64));
+        apply(&s,edit("a",x as f64));
+        apply(&s,cmd(json!({"type":"reset_overrides","ids":["i"]})));
+        assert_eq!(s.node(&id).unwrap().node.x,x as f64);
+        apply(&s,Command::Undo);
+        assert_eq!(s.node(&id).unwrap().node.x,local as f64);
+        apply(&s,Command::Redo);
+        assert_eq!(s.node(&id).unwrap().node.x,x as f64);
+        apply(&s,cmd(json!({"type":"detach_instance","ids":["i"]})));
+        apply(&s,cmd(json!({"type":"delete_nodes","ids":["m"]})));
+        assert!(s.node(&id).is_some());
+    }
+}
+
+#[test]
+fn component_paths_paint_clips_and_same_batch_detach() {
+    let s = component_session();
+    let leaf = child(&s, "i");
+    let clipped = || {
+        s.snapshot()
+            .display_list
+            .iter()
+            .find(|item| item.node.id == leaf)
+            .unwrap()
+            .clip
+            .is_some()
+    };
+    assert!(clipped());
+    batch(
+        &s,
+        json!([
+            {"type":"update_node","id":"m","patch":{"clip_content":false}},
+            {"type":"flatten_nodes","ids":["a"]}
+        ]),
+    );
+    assert!(!clipped());
+    batch(
+        &s,
+        json!([
+            {"type":"edit_paint","id":leaf,"edit":{"stroke_enabled":true}},
+            {"type":"edit_path","id":leaf,"ops":[{"op":"move","subpath":0,"index":1,"point":{"x":60,"y":10}}]}
+        ]),
+    );
+    let local = s.node(&leaf).unwrap().node;
+    assert!(local.stroke.is_some());
+    assert_ne!(local.kind, s.node("a").unwrap().node.kind);
+    apply(&s, edit("a", 15.));
+    assert_eq!(local.kind, s.node(&leaf).unwrap().node.kind);
+    batch(
+        &s,
+        json!([
+            {"type":"reset_overrides","ids":["i"]},
+            {"type":"update_node","id":"a","patch":{"opacity":0.3}},
+            {"type":"detach_instance","ids":["i"]},
+            {"type":"delete_nodes","ids":["m"]}
+        ]),
+    );
+    let detached = s.node(&leaf).unwrap().node;
+    assert!(detached.stroke.is_none());
+    assert_eq!(detached.opacity, 0.3);
+}
+
+#[test]
+fn component_nested_overrides_are_per_copy() {
+    let s = component_session();
+    batch(
+        &s,
+        json!([
+            {"type":"create_instance","component":"m","id":"j","x":40,"y":0},
+            {"type":"create_component","ids":["i","j"],"id":"outer"},
+            {"type":"create_instance","component":"outer","id":"o","x":500,"y":0}
+        ]),
+    );
+    let twins = s.node("o").unwrap().node;
+    let a = child(&s, &twins.kind.children()[0]);
+    let b = child(&s, &twins.kind.children()[1]);
+    apply(&s, edit(&a, 9.));
+    apply(&s, edit("a", 55.));
+    assert_eq!(s.node(&a).unwrap().node.x, 9.);
+    assert_eq!(s.node(&b).unwrap().node.x, 55.);
+    apply(
+        &s,
+        cmd(json!({"type":"detach_instance","ids":["o",twins.kind.children()[0]]})),
+    );
+    assert!(s.node(&a).unwrap().node.source.is_none());
+    assert_eq!(s.node(&b).unwrap().node.source.as_deref(), Some("a"));
 }

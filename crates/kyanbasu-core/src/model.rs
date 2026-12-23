@@ -2,7 +2,7 @@ use crate::{require, DispatchError, ResultOf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -214,6 +214,7 @@ pub enum TextSizing {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
+    Instance,
     Frame,
     Group,
     #[default]
@@ -302,7 +303,20 @@ pub enum NodeKind {
         #[serde(default)]
         fill_rule: FillRule,
     },
+    Instance {
+        component: NodeId,
+        #[serde(default)]
+        children: Vec<NodeId>,
+        #[serde(default)]
+        clip_content: bool,
+        #[serde(default)]
+        layout: Option<AutoLayout>,
+        #[serde(default)]
+        overrides: BTreeMap<NodeId, BTreeSet<OverrideField>>,
+    },
     Frame {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component: Option<ComponentDef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layout: Option<AutoLayout>,
         #[serde(default)]
@@ -349,6 +363,7 @@ pub(crate) fn no_fields<'de, D: Deserializer<'de>>(d: D) -> Result<(), D::Error>
 impl NodeKind {
     pub fn tag(&self) -> Kind {
         match self {
+            Self::Instance { .. } => Kind::Instance,
             Self::Frame { .. } => Kind::Frame,
             Self::Group { .. } => Kind::Group,
             Self::Rectangle => Kind::Rectangle,
@@ -358,22 +373,24 @@ impl NodeKind {
         }
     }
     pub fn children(&self) -> &[NodeId] {
-        match self { Self::Frame { children, .. } | Self::Group { children } => children, _ => &[] }
+        match self { Self::Instance { children, .. } | Self::Frame { children, .. } | Self::Group { children } => children, _ => &[] }
     }
     pub fn children_mut(&mut self) -> Option<&mut Vec<NodeId>> {
         match self {
-            Self::Frame { children, .. } | Self::Group { children } => Some(children),
+            Self::Instance { children, .. } | Self::Frame { children, .. } | Self::Group { children } => Some(children),
             _ => None,
         }
     }
     pub fn accepts_child(&self, _child: &NodeKind) -> bool {
-        matches!(self, Self::Frame { .. } | Self::Group { .. })
+        matches!(self, Self::Instance { .. } | Self::Frame { .. } | Self::Group { .. })
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct NodeInit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<NodeId>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub layout_sizing: LayoutSizing,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -410,6 +427,7 @@ pub struct NodeInit {
 impl Default for NodeInit {
     fn default() -> Self {
         Self {
+            source: None,
             layout_sizing: Default::default(),
             layout_positioning: Default::default(),
             min_width: Default::default(),
@@ -531,7 +549,7 @@ pub struct NodePatch {
 impl NodeInit {
     pub fn layout(&self) -> Option<AutoLayout> {
         match self.kind {
-            NodeKind::Frame { layout, .. } => layout,
+            NodeKind::Instance { layout, .. } | NodeKind::Frame { layout, .. } => layout,
             _ => None,
         }
     }
@@ -559,7 +577,7 @@ impl NodeInit {
         if let Some(value) = p.min_height { self.min_height = value; }
         if let Some(value) = p.max_height { self.max_height = value; }
         if let Some(value) = p.layout {
-            if let NodeKind::Frame { layout, .. } = &mut self.kind {
+            if let NodeKind::Instance { layout, .. } | NodeKind::Frame { layout, .. } = &mut self.kind {
                 *layout = value;
             } else {
                 require(value.is_none(), "layout")?;
@@ -642,7 +660,7 @@ impl NodeInit {
             *fill_rule = value;
         }
         if let Some(value) = p.clip_content {
-            let NodeKind::Frame { clip_content, .. } = &mut self.kind else {
+            let (NodeKind::Frame { clip_content, .. } | NodeKind::Instance { clip_content, .. }) = &mut self.kind else {
                 return Err(DispatchError::invalid("clip_content", "expected a frame"));
             };
             *clip_content = value;
@@ -734,7 +752,7 @@ impl NodeInit {
         require(unit(self.opacity), "opacity")?;
         require(
             self.corner_radius.iter().all(|r| r.is_finite() && *r >= 0.)
-                && (matches!(self.kind, NodeKind::Frame { .. } | NodeKind::Rectangle)
+                && (matches!(self.kind, NodeKind::Instance { .. } | NodeKind::Frame { .. } | NodeKind::Rectangle)
                     || self.corner_radius == [0.; 4]),
             "corner_radius",
         )?;
@@ -823,4 +841,48 @@ impl Paint {
             }
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ComponentDef {
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OverrideField {
+    Name,
+    X,
+    Y,
+    Width,
+    Height,
+    Rotation,
+    CornerRadius,
+    Opacity,
+    Visible,
+    Locked,
+    Fills,
+    Stroke,
+    Shadow,
+    LayerBlur,
+    BackgroundBlur,
+    Layout,
+    LayoutSizing,
+    LayoutPositioning,
+    MinWidth,
+    MinHeight,
+    MaxWidth,
+    MaxHeight,
+    ClipContent,
+    Path,
+    FillRule,
+    Content,
+    FontFamily,
+    FontSize,
+    FontWeight,
+    LineHeight,
+    LetterSpacing,
+    Align,
+    Sizing,
 }

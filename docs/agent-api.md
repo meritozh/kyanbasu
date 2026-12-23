@@ -193,7 +193,7 @@ Document tree with nested `children`. `depth: 1` returns root nodes only.
 
 ### `query_nodes { ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit? }`
 
-Search in document order. All filters are ANDed. `kind` is `frame | group | rectangle | ellipse | path | text`. `intersects` is a world
+Search in document order. All filters are ANDed. `kind` is `frame | instance | group | rectangle | ellipse | path | text`. `intersects` is a world
 `{x,y,width,height}`. Returns `{"nodes":[NodeInfo]}`, where `NodeInfo` is the node's fields plus `bounds` (world rect)
 and `text_metrics` (null for non-text; `{width, height, lines:[{baseline, height, advance, offset}]}` for text). It also
 contains `world_transform`, `world_rotation`, and `corners` in clockwise TL, TR, BR, BL order.
@@ -389,12 +389,16 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `ungroup_nodes` | `ids` (groups only) |
 | `align_nodes` | `ids`, `align`, `to?` (`selection` or `parent`) |
 | `distribute_nodes` | `ids`, `axis` (`horizontal` or `vertical`), `spacing?` |
+| `create_component` | `ids`, `id?`, `name?`, `description?` |
+| `create_instance` | `component`, `parent?`, `index?`, `x`, `y`, `id?`, `name?` |
+| `detach_instance` | `ids` of instance roots |
+| `reset_overrides` | `ids` of instances or descendants, `fields?` |
 | `duplicate_nodes` | `ids` |
 | `set_document_name` | `name` |
 
 **`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true) |
-`group` (read back only, create with `group_nodes`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
-`[tl,tr,br,bl]` (frames and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `shadow`, `layer_blur`, `background_blur`.
+`group` (read back only, create with `group_nodes`) | `instance` (create with `create_instance`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
+`[tl,tr,br,bl]` (frames, instances and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `shadow`, `layer_blur`, `background_blur`.
 
 Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font_weight` (400), `line_height`
 (absolute points; omit for the font default), `letter_spacing`, `align` (`left|center|right|justify`),
@@ -491,6 +495,41 @@ until release, and Escape cancels the preview.
   ]
 }
 ```
+
+### Components and instances (v5)
+
+Promote one unlocked frame in place with `create_component`. Omit `id` or supply the same id.
+Other selections are wrapped in a fitted frame at the frontmost member’s position in the layer order.
+A main is a frame with `component: {"description":"…"}`. Its description defaults to the empty string.
+
+```json
+{
+  "commands": [
+    {"type":"create_node","id":"tile","node":{"kind":"rectangle"}},
+    {"type":"create_component","id":"master","ids":["tile"],"description":"Tile"},
+    {"type":"create_instance","component":"master","id":"copy","x":10,"y":30}
+  ]
+}
+```
+
+The instance root is the first id contributed by `create_instance` to `created_ids`.
+Placement is parent-local and follows Auto Layout when in flow. An explicit name overrides the main name.
+Use `query_nodes {"kind":"instance"}` or `get_node {"id":"copy"}` to read `component` (main id),
+`children`, `clip_content`, `layout` and `overrides`. Follow child ids to read the real, editable nodes.
+Each has a `source` id in the enclosing main. Repeated nested instances have distinct source ids.
+
+After commit the tree follows main additions, removals and reordering. Editing a copy pins changed
+fields on its outer instance, for example `"overrides":{"tile":["width","fills"]}`.
+Root overrides use the main id. Text edits pin `content`, path edits pin `path` and image changes
+pin the whole `fills` array. Each stroke, shadow, blur and layout object is a separate field.
+Use `{"type":"reset_overrides","ids":["copy"],"fields":["fills"]}` to inherit fills again across
+that subtree. Omit `fields` to reset all fields. Detaching freezes the current frame and children,
+retaining nested instances and their local edits. Include a nested root in the same detach to freeze it too.
+
+Structural changes inside an instance fail with validation path `instance`. Edit the main or detach first.
+An invalid main, a dependency cycle, or deletion of a main with live instances fails at `component`.
+This includes deleting an ancestor. Detach first or include all live copies in the same `delete_nodes`
+command. Detaching a non-instance fails at `ids`. All four commands require edit control and support undo.
 
 ### Paths and destructive booleans
 

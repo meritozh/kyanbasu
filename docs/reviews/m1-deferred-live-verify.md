@@ -80,3 +80,5 @@ Headless baseline: **passed at `bc56356`** (`5b24e3c..bc56356`; `../acp-universe
 - [ ] With an external agent in control, verify layout editing is disabled. Stop the agent and verify local editing resumes.
 - [ ] Drag flow children in horizontal, vertical, wrapped and rotated frames at several zoom levels. Check insertion line orientation, Escape, release, single undo, and drag-out preserving pointer offset and rotation.
 - [ ] Add and remove Auto Layout in the Inspector. Check direction, gaps, all padding sides, alignment, wrap, sizing choices and clearing limits. Verify X/Y unlock on Absolute and resizing a hug/fill edge fixes only that axis. Repeat drag and resize attempts during agent ownership.
+- [ ] Promote a frame and wrap a multi-selection. Place two instances, edit the main, and check clipping, layout, layer order, text, image fills and effects in both copies. Override one inline label and image, reset selectively, then save and reopen.
+- [ ] Check nested copies, detach, undo/redo and the live-main deletion warning. Confirm deleting the main with all copies succeeds. During agent control verify edit actions are disabled and Go to Main remains usable.

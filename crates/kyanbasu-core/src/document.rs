@@ -39,6 +39,14 @@ impl Document {
             let n = self.get(id)?;
             require(n.id == *id && valid_id(id), "id")?;
             require(n.parent.as_ref() == parent, "parent")?;
+            let inside = parent.is_some_and(|p| {
+                let owner = &self.nodes[p];
+                owner.source.is_some() || matches!(owner.kind, NodeKind::Instance { .. })
+            });
+            require(n.source.is_some() == inside, "instance")?;
+            if inside {
+                require(!matches!(n.kind, NodeKind::Frame { component: Some(_), .. }), "component")?;
+            }
             n.validate()?;
             pending.extend(
                 n.kind
@@ -47,7 +55,8 @@ impl Document {
                     .map(|child| (child, Some(id), depth + 1)),
             );
         }
-        require(seen.len() == self.nodes.len(), "unreachable nodes")
+        require(seen.len() == self.nodes.len(), "unreachable nodes")?;
+        self.instance_order().map(|_| ())
     }
     pub(crate) fn get(&self, id: &str) -> ResultOf<&Node> {
         self.nodes
@@ -63,7 +72,7 @@ impl Document {
         }
         Ok(())
     }
-    fn allocate(&mut self, id: Option<NodeId>) -> ResultOf<NodeId> {
+    pub(crate) fn allocate(&mut self, id: Option<NodeId>) -> ResultOf<NodeId> {
         let used = |id: &str| self.nodes.contains_key(id) || self.retired.contains(id);
         if let Some(id) = id {
             require(valid_id(&id), "id")?;
@@ -107,7 +116,7 @@ impl Document {
         }
         Ok((transform, depth))
     }
-    fn target(&self, parent: Option<&str>) -> ResultOf<(Affine, usize)> {
+    pub(crate) fn target(&self, parent: Option<&str>) -> ResultOf<(Affine, usize)> {
         if let Some(id) = parent
             && !self.get(id)?.kind.accepts_child(&NodeKind::Rectangle)
         {
@@ -120,7 +129,7 @@ impl Document {
         n.rev = rev;
         n
     }
-    fn siblings(&mut self, parent: Option<&str>, rev: u64) -> &mut Vec<NodeId> {
+    pub(crate) fn siblings(&mut self, parent: Option<&str>, rev: u64) -> &mut Vec<NodeId> {
         if let Some(id) = parent {
             self.edit(id, rev).props.kind.children_mut().expect("validated container")
         } else {
@@ -163,6 +172,13 @@ impl Document {
     }
 
     pub fn normalize(&mut self, _dirty: &BTreeSet<NodeId>, measure: &mut dyn Measure) -> bool {
+        self.normalize_checked(measure).expect("validated component graph")
+    }
+    pub(crate) fn normalize_checked(&mut self, measure: &mut dyn Measure) -> ResultOf<bool> {
+        let changed = self.settle(measure);
+        Ok(self.sync_instances(measure)? || changed)
+    }
+    pub(crate) fn settle(&mut self, measure: &mut dyn Measure) -> bool {
         let mut changed = false;
         // Pass 3 runs on leaves before their enclosing groups fit (pass 2).
         let paths: Vec<_> = self.nodes.iter().filter_map(|(id, node)| {
@@ -299,7 +315,68 @@ impl Document {
         rev: u64,
         created: &mut Vec<NodeId>,
     ) -> ResultOf<()> {
+        let tracked = self.before_command(&cmd)?;
         match cmd {
+            Command::CreateComponent {
+                ids,
+                id,
+                name,
+                description,
+            } => {
+                let roots = self.top_level(&ids)?;
+                let key = if roots.len() == 1
+                    && matches!(self.nodes[&roots[0]].kind, NodeKind::Frame { .. })
+                {
+                    require(id.as_ref().is_none_or(|id| id == &roots[0]), "id")?;
+                    roots[0].clone()
+                } else {
+                    let key = self.allocate(id)?;
+                    self.apply(
+                        Command::GroupNodes {
+                            ids: roots,
+                            id: Some(key.clone()),
+                            name: Some(name.clone().unwrap_or_else(|| "Component".into())),
+                        },
+                        rev,
+                        created,
+                    )?;
+                    self.fit_groups();
+                    require(self.nodes.contains_key(&key), "ids")?;
+                    let n = self.edit(&key, rev);
+                    n.props.kind = NodeKind::Frame {
+                        component: None,
+                        children: n.kind.children().to_vec(),
+                        clip_content: false,
+                        layout: None,
+                    };
+                    key
+                };
+                let n = self.edit(&key, rev);
+                if let Some(name) = name {
+                    n.props.name = name;
+                }
+                let NodeKind::Frame { component, .. } = &mut n.props.kind else {
+                    unreachable!()
+                };
+                require(component.is_none(), "component")?;
+                *component = Some(ComponentDef {
+                    description: description.unwrap_or_default(),
+                });
+            }
+            Command::CreateInstance {
+                component,
+                parent,
+                index,
+                x,
+                y,
+                id,
+                name,
+            } => {
+                self.create_instance(component, parent, index, x, y, id, name, rev, created)?;
+            }
+            Command::DetachInstance { ids } => self.detach_instances(ids, rev)?,
+            Command::ResetOverrides { ids, fields } => self.reset_instances(ids, fields, rev)?,
+
             Command::CreateNode {
                 id,
                 parent,
@@ -310,6 +387,8 @@ impl Document {
                 require(depth < MAX_DEPTH, "depth")?;
                 require(node.kind.children().is_empty(), "children")?;
                 require(!matches!(node.kind, NodeKind::Group { .. }), "children")?;
+                require(node.source.is_none() && !matches!(node.kind,NodeKind::Instance{..}),"instance")?;
+                require(!matches!(node.kind, NodeKind::Frame{component:Some(_),..}),"component")?;
                 node.normalize_rotation()?;
                 node.validate()?;
                 let id = self.allocate(id)?;
@@ -393,6 +472,7 @@ impl Document {
             }
             Command::DeleteNodes { ids } => {
                 let mut stack = self.top_level(&ids)?;
+                self.guard_delete(&stack)?;
                 self.detach(&stack, rev);
                 while let Some(id) = stack.pop() {
                     let n = self.nodes.remove(&id).unwrap();
@@ -569,6 +649,7 @@ impl Document {
             Command::SetDocumentName { name } => self.name = name,
             _ => unreachable!("not a document command"),
         }
+        self.track_fields(tracked, rev);
         Ok(())
     }
 }

@@ -9,6 +9,7 @@
 //! Omit a property to leave it alone, or send null to clear a stroke, shadow
 //! or explicit line height. Undo and cancel never recycle published IDs.
 mod command;
+mod components;
 mod document;
 mod file;
 mod geometry;

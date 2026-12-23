@@ -354,7 +354,7 @@ impl Scene {
                 });
             }
             if !n.kind.children().is_empty() {
-                let clip_content = matches!(&n.kind, NodeKind::Frame { clip_content: true, .. });
+                let clip_content = matches!(&n.kind, NodeKind::Instance { clip_content: true, .. } | NodeKind::Frame { clip_content: true, .. });
                 let children = n.kind.children();
                 let (clip, clip_aabb) = if clip_content {
                     let inv = transform.inverse().unwrap_or(Affine::IDENTITY);
@@ -397,7 +397,7 @@ impl Scene {
                 g.aabb = bounds.unwrap_or(g.aabb);
                 g.visual_bounds = content.unwrap_or(g.aabb);
             } else if let Some(r) = content
-                && !matches!(n.kind, NodeKind::Frame { clip_content: true, .. })
+                && !matches!(n.kind, NodeKind::Instance { clip_content: true, .. } | NodeKind::Frame { clip_content: true, .. })
             {
                 g.visual_bounds = g.visual_bounds.union(r);
             }
@@ -997,4 +997,78 @@ fn rebuild_10k() {
         "10k rectangles, median scene rebuild over 51 runs: {:?}",
         samples[25]
     );
+}
+
+#[test]
+#[ignore = "release timing probe"]
+fn components_10k() {
+    use std::{hint::black_box, time::Instant};
+    let s = Session::new();
+    let mut cmds = vec![];
+    for i in 0..99 {
+        cmds.push(Command::CreateNode {
+            id: Some(format!("box{i}")),
+            parent: None,
+            index: None,
+            node: NodeInit::default(),
+        });
+    }
+    cmds.push(Command::CreateComponent {
+        ids: (0..99).map(|i| format!("box{i}")).collect(),
+        id: Some("main".into()),
+        name: None,
+        description: None,
+    });
+    for i in 0..99 {
+        cmds.push(Command::CreateInstance {
+            component: "main".into(),
+            parent: None,
+            index: None,
+            x: i as f64,
+            y: 0.,
+            id: Some(format!("copy{i}")),
+            name: None,
+        });
+    }
+    s.dispatch(Origin::Ui, cmds, None).unwrap();
+    let mut doc = (*s.snapshot().document).clone();
+    assert_eq!(doc.nodes.len(), 10000);
+    let mut text = Some(TextService::new());
+    let mut builds = vec![];
+    let mut edits = vec![];
+    let mut full = vec![];
+    let (fonts, images) = (s.fonts(), s.images());
+    for i in 1..=51 {
+        let start = Instant::now();
+        let scene = black_box(Scene::build(&doc, &mut text, &fonts, &images));
+        builds.push(start.elapsed());
+        assert_eq!(scene.list.len(), 10000);
+        let cmd = Command::UpdateNode {
+            id: "box0".into(),
+            patch: NodePatch {
+                x: Some(i as f64),
+                ..Default::default()
+            },
+        };
+        let start = Instant::now();
+        s.dispatch(Origin::Ui, vec![cmd], None).unwrap();
+        full.push(start.elapsed());
+        doc = (*s.snapshot().document).clone();
+        // Isolate normalization from draft cloning, history and scene rebuild.
+        doc.edit("box0", i).props.x = -(i as f64);
+        let start = Instant::now();
+        assert!(doc.normalize_checked(text.as_mut().unwrap()).unwrap());
+        edits.push(start.elapsed());
+        assert_eq!(
+            doc.nodes
+                .values()
+                .filter(|n| n.source.as_deref() == Some("box0") && n.x == -(i as f64))
+                .count(),
+            99
+        );
+    }
+    for (label, mut values) in [("build", builds), ("normalize", edits), ("dispatch", full)] {
+        values.sort();
+        println!("{label} median {:?} p95 {:?}", values[25], values[48]);
+    }
 }

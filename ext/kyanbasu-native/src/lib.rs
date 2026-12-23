@@ -50,6 +50,7 @@ fn demo() -> Vec<Command> {
     };
     let frame = NodeInit {
         kind: NodeKind::Frame {
+            component: None,
             layout: None,
             children: vec![],
             clip_content: true,

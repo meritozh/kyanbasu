@@ -147,6 +147,7 @@ async fn exercise(path: &Path, session: &Session) {
     let dispatch = tools.iter().find(|t| t.name == "dispatch").unwrap();
     let schema = serde_json::to_string(&dispatch.input_schema).unwrap();
     for command in [
+        "create_component", "create_instance", "detach_instance", "reset_overrides",
         "create_node", "rotate_nodes", "group_nodes", "ungroup_nodes", "align_nodes",
         "distribute_nodes", "edit_path", "boolean_nodes", "flatten_nodes",
         "edit_text", "begin_text_edit", "set_composition", "end_text_edit",
@@ -511,6 +512,24 @@ async fn exercise(path: &Path, session: &Session) {
     );
     let bad = error(&client, "import_image", json!({"data":"R0lGODlh"})).await;
     assert_eq!(bad["kind"]["validation"]["path"], "image.format");
+
+    ok(&client, "dispatch", json!({"commands":[
+        {"type":"create_node","id":"tile","node":{"kind":"rectangle"}},
+        {"type":"create_component","id":"master","ids":["tile"],"description":"Tile"},
+        {"type":"create_instance","component":"master","id":"copy","x":10,"y":30}
+    ]})).await;
+    let copies = ok(&client, "query_nodes", json!({"kind":"instance"})).await;
+    let copy = &copies["nodes"][0];
+    assert_eq!(copy["component"], "master");
+    let child = &copy["children"][0];
+    assert_eq!(ok(&client,"get_node",json!({"id":child})).await["source"], "tile");
+    ok(&client,"dispatch",json!({"commands":[{"type":"update_node","id":child,"patch":{"width":17}}]})).await;
+    assert_eq!(ok(&client,"get_node",json!({"id":"copy"})).await["overrides"]["tile"],json!(["width"]));
+    ok(&client,"dispatch",json!({"commands":[
+        {"type":"reset_overrides","ids":["copy"]},
+        {"type":"detach_instance","ids":["copy"]},
+        {"type":"delete_nodes","ids":["copy","master"]}
+    ]})).await;
 
     image_roundtrip(&client, path.with_extension("images.kyan")).await;
 

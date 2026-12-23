@@ -1,0 +1,590 @@
+use crate::*;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
+
+type Fields = BTreeSet<OverrideField>;
+type Overrides = BTreeMap<NodeId, Fields>;
+
+// With no mask collect differences. With a mask overlay just those local fields
+// on a fresh source copy. Structural links never participate in overrides.
+fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Fields {
+    let mut changed = Fields::new();
+    macro_rules! field {
+        ($key:ident,$a:expr,$b:expr) => {
+            if let Some(mask) = mask {
+                if mask.contains(&OverrideField::$key) {
+                    *$b = (*$a).clone();
+                }
+            } else if $a != $b {
+                changed.insert(OverrideField::$key);
+            }
+        };
+    }
+    macro_rules! common { ($($k:ident:$f:ident),*)=>{$(field!($k,&local.$f,&mut base.$f);)*} }
+    common!(Name:name,X:x,Y:y,Width:width,Height:height,Rotation:rotation,CornerRadius:corner_radius,
+    Opacity:opacity,Visible:visible,Locked:locked,Fills:fills,Stroke:stroke,Shadow:shadow,
+    LayerBlur:layer_blur,BackgroundBlur:background_blur,LayoutSizing:layout_sizing,
+    LayoutPositioning:layout_positioning,MinWidth:min_width,MinHeight:min_height,MaxWidth:max_width,MaxHeight:max_height);
+    macro_rules! variant { ($kind:ident,$($k:ident:$a:ident:$b:ident),*)=>{
+        if let (NodeKind::$kind{$($a,)*..},NodeKind::$kind{$($a:$b,)*..})=(&local.kind,&mut base.kind){
+            $(field!($k,$a,$b);)*
+        }
+    }}
+    variant!(Text,Content:content:c,FontFamily:font_family:f,FontSize:font_size:s,FontWeight:font_weight:w,LineHeight:line_height:h,LetterSpacing:letter_spacing:l,Align:align:a,Sizing:sizing:z);
+    variant!(Path,Path:path:p,FillRule:fill_rule:r);
+    variant!(Frame,Layout:layout:l,ClipContent:clip_content:c);
+    variant!(Instance,Layout:layout:l,ClipContent:clip_content:c);
+    changed
+}
+
+impl Document {
+    // The outermost materialization owns edits. A repeated inner instance has
+    // distinct real ids in the enclosing main, even for the same inner source.
+    fn owner(&self, id: &str) -> Option<NodeId> {
+        let mut n = self.nodes.get(id)?;
+        while n.source.is_some() {
+            n = self.nodes.get(n.parent.as_ref()?)?;
+        }
+        matches!(n.kind, NodeKind::Instance { .. }).then(|| n.id.clone())
+    }
+    pub(crate) fn guard_delete(&self, roots: &[NodeId]) -> ResultOf<()> {
+        let removed: HashSet<_> = roots.iter().flat_map(|r| self.subtree(r)).collect();
+        if removed.iter().any(|key| {
+            matches!(
+                self.nodes[key].kind,
+                NodeKind::Frame {
+                    component: Some(_),
+                    ..
+                }
+            )
+        }) {
+            for n in self.nodes.values() {
+                if let NodeKind::Instance { component, .. } = &n.kind
+                    && removed.contains(component)
+                    && !removed.contains(&n.id)
+                {
+                    return Err(DispatchError::invalid(
+                        "component",
+                        format!(
+                            "detach or delete instance {} before deleting {component}",
+                            n.id
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn before_command(&self, c: &Command) -> ResultOf<Vec<Arc<Node>>> {
+        use Command::*;
+        match c {
+            CreateNode { parent, .. }
+            | MoveNodes { parent, .. }
+            | CreateInstance { parent, .. } => {
+                if let Some(p) = parent {
+                    require(self.owner(p).is_none(), "instance")?;
+                }
+            }
+            _ => {}
+        }
+        match c {
+            DeleteNodes { ids }
+            | DuplicateNodes { ids }
+            | MoveNodes { ids, .. }
+            | GroupNodes { ids, .. }
+            | UngroupNodes { ids }
+            | FlattenNodes { ids }
+            | BooleanNodes { ids, .. }
+            | CreateComponent { ids, .. } => {
+                let mut tracked = vec![];
+                for id in self.top_level(ids)? {
+                    let node = &self.nodes[&id];
+                    require(node.source.is_none(), "instance")?;
+                    if matches!(c, MoveNodes { .. })
+                        && matches!(node.kind, NodeKind::Instance { .. })
+                    {
+                        tracked.push(node.clone());
+                    }
+                    if matches!(c, UngroupNodes { .. }) {
+                        tracked.extend(
+                            node.kind
+                                .children()
+                                .iter()
+                                .map(|key| &self.nodes[key])
+                                .filter(|n| matches!(n.kind, NodeKind::Instance { .. }))
+                                .cloned(),
+                        );
+                    }
+                }
+                return Ok(tracked);
+            }
+            UpdateNode { id, .. }
+            | EditPaint { id, .. }
+            | EditPath { id, .. }
+            | EditText { id, .. } => {
+                if self.owner(id).is_some() {
+                    return Ok(vec![self.nodes[id].clone()]);
+                }
+            }
+            RotateNodes { ids, .. } | AlignNodes { ids, .. } | DistributeNodes { ids, .. } => {
+                return Ok(ids
+                    .iter()
+                    .filter(|id| self.owner(id).is_some())
+                    .map(|id| self.nodes[id].clone())
+                    .collect());
+            }
+            _ => {}
+        }
+        Ok(vec![])
+    }
+    pub(crate) fn track_fields(&mut self, old: Vec<Arc<Node>>, rev: u64) {
+        for n in old {
+            let root = self.owner(&n.id).unwrap();
+            let mut diff = fields(&self.nodes[&n.id], &mut n.props.clone(), None);
+            if root == n.id {
+                diff.remove(&OverrideField::X);
+                diff.remove(&OverrideField::Y);
+            }
+            if diff.is_empty() {
+                continue;
+            }
+            if let NodeKind::Instance {
+                overrides,
+                component,
+                ..
+            } = &mut self.edit(&root, rev).props.kind
+            {
+                overrides
+                    .entry(n.source.clone().unwrap_or_else(|| component.clone()))
+                    .or_default()
+                    .extend(diff);
+            }
+        }
+    }
+    pub(crate) fn create_instance(
+        &mut self,
+        component: NodeId,
+        parent: Option<NodeId>,
+        index: Option<usize>,
+        x: f64,
+        y: f64,
+        id: Option<NodeId>,
+        name: Option<String>,
+        rev: u64,
+        created: &mut Vec<NodeId>,
+    ) -> ResultOf<()> {
+        self.target(parent.as_deref())?;
+        let Some(main) = self.nodes.get(&component).filter(|n| {
+            matches!(
+                n.kind,
+                NodeKind::Frame {
+                    component: Some(_),
+                    ..
+                }
+            )
+        }) else {
+            return Err(DispatchError::invalid("component", "expected a main frame"));
+        };
+        let mut props = main.props.clone();
+        let mut overrides = Overrides::new();
+        if let Some(name) = name {
+            props.name = name;
+            overrides
+                .entry(component.clone())
+                .or_default()
+                .insert(OverrideField::Name);
+        }
+        props.x = x;
+        props.y = y;
+        props.kind = NodeKind::Instance {
+            component,
+            children: vec![],
+            layout: props.layout(),
+            clip_content: matches!(
+                props.kind,
+                NodeKind::Frame {
+                    clip_content: true,
+                    ..
+                }
+            ),
+            overrides,
+        };
+        let id = self.allocate(id)?;
+        let list = self.siblings(parent.as_deref(), rev);
+        let i = index.unwrap_or(list.len());
+        require(i <= list.len(), "index")?;
+        list.insert(i, id.clone());
+        created.push(id.clone());
+        self.nodes.insert(
+            id.clone(),
+            Arc::new(Node {
+                id,
+                rev,
+                parent,
+                props,
+            }),
+        );
+        Ok(())
+    }
+
+    pub(crate) fn reset_instances(
+        &mut self,
+        ids: Vec<NodeId>,
+        filter: Option<Vec<OverrideField>>,
+        rev: u64,
+    ) -> ResultOf<()> {
+        self.check_ids(&ids)?;
+        require(!ids.is_empty(), "ids")?;
+        for id in ids {
+            self.ancestry(Some(&id))?;
+            let root = self
+                .owner(&id)
+                .ok_or_else(|| DispatchError::invalid("ids", "expected instance or descendant"))?;
+            let keys: HashSet<_> = self
+                .subtree(&id)
+                .into_iter()
+                .filter_map(|i| self.nodes[&i].source.clone())
+                .collect();
+            if let NodeKind::Instance { overrides, .. } = &mut self.edit(&root, rev).props.kind {
+                overrides.retain(|key, set| {
+                    if root == id || keys.contains(key) {
+                        set.retain(|f| filter.as_ref().is_some_and(|v| !v.contains(f)));
+                    }
+                    !set.is_empty()
+                });
+            }
+        }
+        Ok(())
+    }
+    fn subtree(&self, id: &str) -> Vec<NodeId> {
+        let mut ids = vec![id.to_owned()];
+        let mut i = 0;
+        while i < ids.len() {
+            let n = &self.nodes[&ids[i]];
+            ids.extend_from_slice(n.kind.children());
+            i += 1;
+        }
+        ids
+    }
+    pub(crate) fn detach_instances(&mut self, mut ids: Vec<NodeId>, rev: u64) -> ResultOf<()> {
+        self.check_ids(&ids)?;
+        require(!ids.is_empty(), "ids")?;
+        ids.sort_by_key(|id| self.depth(id));
+        for id in ids {
+            self.ancestry(Some(&id))?;
+            let n = self.nodes[&id].clone();
+            let NodeKind::Instance {
+                children,
+                layout,
+                clip_content,
+                overrides,
+                ..
+            } = &n.kind
+            else {
+                return Err(DispatchError::invalid("ids", "expected instance"));
+            };
+            require(n.source.is_none(), "instance")?;
+            self.edit(&id, rev).props.kind = NodeKind::Frame {
+                children: children.clone(),
+                layout: *layout,
+                clip_content: *clip_content,
+                component: None,
+            };
+            let mut pending = children.clone();
+            while let Some(child) = pending.pop() {
+                let src = self.edit(&child, rev).props.source.take();
+                if let NodeKind::Instance { component, .. } = &self.nodes[&child].kind {
+                    let mut extra = Overrides::new();
+                    if let Some(mask) = src.as_ref().and_then(|s| overrides.get(s)) {
+                        extra.insert(component.clone(), mask.clone());
+                    }
+                    for key in self.subtree(&child).into_iter().skip(1) {
+                        let src = self.nodes[&key].source.as_ref().unwrap();
+                        let inner = self.get(src)?.source.clone().ok_or_else(|| {
+                            DispatchError::invalid("instance", "missing nested source")
+                        })?;
+                        if let Some(mask) = overrides.get(src) {
+                            extra.insert(inner.clone(), mask.clone());
+                        }
+                        self.edit(&key, rev).props.source = Some(inner);
+                    }
+                    if let NodeKind::Instance { overrides, .. } =
+                        &mut self.edit(&child, rev).props.kind
+                    {
+                        for (k, v) in extra {
+                            overrides.entry(k).or_default().extend(v);
+                        }
+                    }
+                } else {
+                    pending.extend_from_slice(self.nodes[&child].kind.children());
+                }
+            }
+        }
+        Ok(())
+    }
+    // Walk definition edges, never the expanded copies. Reject back edges
+    // before allocating any descendants, including on file import.
+    pub(crate) fn instance_order(&self) -> ResultOf<Vec<NodeId>> {
+        fn visit(
+            doc: &Document,
+            id: &str,
+            active: &mut HashSet<NodeId>,
+            done: &mut HashSet<NodeId>,
+            order: &mut Vec<NodeId>,
+        ) -> ResultOf<()> {
+            if done.contains(id) {
+                return Ok(());
+            }
+            require(
+                active.insert(id.to_owned()) && active.len() <= 48,
+                "component",
+            )?;
+            let NodeKind::Instance { component, .. } = &doc.nodes[id].kind else {
+                unreachable!()
+            };
+            require(
+                doc.nodes.get(component).is_some_and(|n| {
+                    matches!(
+                        n.kind,
+                        NodeKind::Frame {
+                            component: Some(_),
+                            ..
+                        }
+                    ) && n.source.is_none()
+                }),
+                "component",
+            )?;
+            let mut stack = vec![component];
+            while let Some(key) = stack.pop() {
+                let node = &doc.nodes[key];
+                if matches!(node.kind, NodeKind::Instance { .. }) {
+                    visit(doc, key, active, done, order)?;
+                } else {
+                    stack.extend(node.kind.children());
+                }
+            }
+            active.remove(id);
+            done.insert(id.to_owned());
+            order.push(id.to_owned());
+            Ok(())
+        }
+        let mut roots = vec![];
+        for n in self.nodes.values() {
+            if n.source.is_none() && matches!(n.kind, NodeKind::Instance { .. }) {
+                roots.push(&n.id);
+            }
+        }
+        roots.sort();
+        let (mut active, mut done, mut order) = Default::default();
+        for root in roots {
+            visit(self, root, &mut active, &mut done, &mut order)?;
+        }
+        Ok(order)
+    }
+
+    // In the common property-only case walk the trees in parallel. Only
+    // structural changes need a source -> destination map and fresh ids.
+    fn matching_tree(
+        &self,
+        source: &Node,
+        copy: &Node,
+        leaves: &mut HashMap<NodeId, NodeInit>,
+        changed: &mut Vec<(NodeId, NodeId)>,
+    ) -> bool {
+        let a = source.kind.children();
+        let b = copy.kind.children();
+        if a.len() != b.len() {
+            return false;
+        }
+        for (key, dst) in a.iter().zip(b) {
+            let child = &self.nodes[dst];
+            if child.source.as_ref() != Some(key) {
+                return false;
+            }
+            let original = &self.nodes[key];
+            if !original.kind.accepts_child(&NodeKind::Rectangle)
+                && child.kind.children().is_empty()
+            {
+                let expected = if let Some(n) = leaves.get(key) {
+                    n
+                } else {
+                    let mut props = original.props.clone();
+                    props.source = Some(key.clone());
+                    leaves.entry(key.clone()).or_insert(props)
+                };
+                if child.props == *expected {
+                    continue;
+                }
+            } else if !self.matching_tree(original, child, leaves, changed) {
+                return false;
+            }
+            changed.push((key.clone(), dst.clone()));
+        }
+        true
+    }
+
+    pub(crate) fn sync_instances(&mut self, measure: &mut dyn Measure) -> ResultOf<bool> {
+        let order = self.instance_order()?;
+        if order.is_empty() {
+            return Ok(false);
+        }
+        // Layout may resolve copied intrinsic sizes back to their previous
+        // allocated values. Retain the old Arc in that case.
+        let mut originals = HashMap::new();
+        let mut structural = false;
+        let mut pending = false;
+        let mut unsettled = HashSet::new();
+        let mut leaves = HashMap::new();
+        for id in order {
+            if let NodeKind::Instance { component, .. } = &self.nodes[&id].kind
+                && unsettled.contains(component)
+            {
+                self.settle(measure);
+                leaves.clear();
+                unsettled.clear();
+                pending = false;
+            }
+            let root = self.nodes[&id].clone();
+            let NodeKind::Instance {
+                component,
+                overrides,
+                ..
+            } = &root.kind
+            else {
+                unreachable!()
+            };
+            let mut pairs = vec![];
+            let stable = self.matching_tree(&self.nodes[component], &root, &mut leaves, &mut pairs);
+            let mut links = HashMap::new();
+            if stable {
+                pairs.push((component.clone(), id.clone()));
+            } else {
+                pairs.clear();
+                let mut stale = HashMap::new();
+                for child in self.subtree(&id).into_iter().skip(1) {
+                    let src = self.nodes[&child]
+                        .source
+                        .clone()
+                        .ok_or_else(|| DispatchError::invalid("instance", "missing source"))?;
+                    require(stale.insert(src, child).is_none(), "instance")?;
+                }
+                links.insert(component.clone(), id.clone());
+                let sources = self.subtree(component);
+                for key in sources.iter().skip(1) {
+                    let dst = if let Some(old) = stale.remove(key) {
+                        old
+                    } else {
+                        structural = true;
+                        let fresh = self.allocate(None)?;
+                        // Reserve immediately, including when explicit ids use nNN.
+                        self.nodes.insert(fresh.clone(), self.nodes[key].clone());
+                        fresh
+                    };
+                    links.insert(key.clone(), dst);
+                }
+                for dst in stale.into_values() {
+                    self.nodes.remove(&dst);
+                    self.retired.insert(dst);
+                    structural = true;
+                }
+                pairs.extend(sources.into_iter().map(|key| {
+                    let dst = links[&key].clone();
+                    (key, dst)
+                }));
+            }
+            let mut touched = false;
+            for (key, ref dst) in pairs {
+                let source = &self.nodes[&key];
+                let old = &self.nodes[dst];
+                let mut props = source.props.clone();
+                let parent = if key == *component {
+                    props.x = root.x;
+                    props.y = root.y;
+                    let mut retained = overrides.clone();
+                    if !stable {
+                        retained.retain(|s, _| links.contains_key(s));
+                    }
+                    props.kind = NodeKind::Instance {
+                        component: component.clone(),
+                        children: source.kind.children().to_vec(),
+                        clip_content: matches!(
+                            source.kind,
+                            NodeKind::Frame {
+                                clip_content: true,
+                                ..
+                            }
+                        ),
+                        layout: source.layout(),
+                        overrides: retained,
+                    };
+                    root.parent.clone()
+                } else {
+                    props.source = Some(key.clone());
+                    if let NodeKind::Frame { component, .. } = &mut props.kind {
+                        *component = None;
+                    }
+                    if stable {
+                        old.parent.clone()
+                    } else {
+                        Some(links[source.parent.as_ref().unwrap()].clone())
+                    }
+                };
+                if let Some(children) = props.kind.children_mut() {
+                    if stable {
+                        children.clone_from_slice(old.kind.children());
+                    } else {
+                        for child in children {
+                            *child = links[child].clone();
+                        }
+                    }
+                }
+                if let Some(mask) = overrides.get(&key) {
+                    fields(old, &mut props, Some(mask));
+                }
+                if old.props != props || old.parent != parent || old.id != *dst {
+                    if old.id == *dst {
+                        originals.insert(dst.clone(), old.clone());
+                    }
+                    let rev = old.rev.max(source.rev).max(root.rev);
+                    self.nodes.insert(
+                        dst.clone(),
+                        Arc::new(Node {
+                            id: dst.clone(),
+                            parent,
+                            rev,
+                            props,
+                        }),
+                    );
+                    pending = true;
+                    touched = true;
+                }
+            }
+            if touched {
+                let mut ancestor = root.parent.as_ref();
+                while let Some(key) = ancestor {
+                    unsettled.insert(key.clone());
+                    ancestor = self.nodes[key].parent.as_ref();
+                }
+            }
+        }
+        if pending || structural {
+            self.settle(measure);
+        }
+        let mut changed = structural;
+        for (id, old) in originals {
+            if self
+                .nodes
+                .get(&id)
+                .is_some_and(|n| n.parent == old.parent && n.props == old.props)
+            {
+                self.nodes.insert(id, old);
+            } else {
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+}

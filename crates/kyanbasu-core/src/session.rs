@@ -274,7 +274,7 @@ impl Draft {
                         !doc.get(&id)?.kind.children().is_empty()
                             || matches!(
                                 doc.get(&id)?.kind,
-                                NodeKind::Frame { .. } | NodeKind::Group { .. }
+                                NodeKind::Instance { .. } | NodeKind::Frame { .. } | NodeKind::Group { .. }
                             ),
                         "frame",
                     )?;
@@ -791,12 +791,12 @@ impl Session {
             let mut text = self.text.lock();
             let service = text.get_or_insert_with(TextService::new);
             let changed =
-                Arc::make_mut(&mut draft.version.doc).normalize(&Default::default(), service);
+                Arc::make_mut(&mut draft.version.doc).normalize_checked(service)?;
             if changed {
                 draft.version.token = draft.next_token;
                 draft.next_token += 1;
             }
-            changed
+            Ok::<_, DispatchError>(changed)
         };
         let mut needs_fit = false;
         while let Some((i, mut cmd)) = pending.pop_front() {
@@ -854,7 +854,7 @@ impl Session {
                         draft.version = edit.base;
                     } else {
                         if needs_fit {
-                            rebuild |= normalize(&mut draft);
+                            rebuild |= normalize(&mut draft)?;
                         }
                         entries.extend(Entry::between(
                             &edit.base,
@@ -876,7 +876,7 @@ impl Session {
                         return Err(busy(g).at(i));
                     }
                     if needs_fit {
-                        rebuild |= normalize(&mut draft);
+                        rebuild |= normalize(&mut draft)?;
                         needs_fit = false;
                     }
                     let doc = &draft.version.doc;
@@ -971,7 +971,7 @@ impl Session {
                     label: gesture_label,
                 } => {
                     if needs_fit {
-                        rebuild |= normalize(&mut draft);
+                        rebuild |= normalize(&mut draft)?;
                         needs_fit = false;
                     }
                     entries.extend(Entry::between(
@@ -998,7 +998,7 @@ impl Session {
                     let cancel = matches!(cmd, Command::CancelGesture);
                     draft.state.finish_gesture(cancel);
                     if !cancel && draft.version.token != start.token {
-                        rebuild |= normalize(&mut draft);
+                        rebuild |= normalize(&mut draft)?;
                     }
                     needs_fit = false;
                     let entry = Entry::between(&start, &draft.version, g.label, g.origin);
@@ -1073,7 +1073,7 @@ impl Session {
                     draft = Draft::new(doc, draft.meta.generation + 1);
                     let mut text = self.text.lock();
                     let service = text.get_or_insert_with(TextService::new);
-                    Arc::make_mut(&mut draft.version.doc).normalize(&Default::default(), service);
+                    Arc::make_mut(&mut draft.version.doc).normalize_checked(service)?;
                     draft.saved = draft.version.token;
                     draft.state.viewport = viewport;
                     draft.state.control = control;
@@ -1095,6 +1095,10 @@ impl Session {
                 Command::SetDocumentName { name } if name == draft.version.doc.name => {}
                 c if c.editor_only() => draft.edit_view(c, self).map_err(|e| e.at(i))?,
                 c => {
+                    // A detach freezes the result of earlier edits in this batch.
+                    if needs_fit && draft.state.gesture.is_none() && matches!(c, Command::DetachInstance { .. }) {
+                        normalize(&mut draft).map_err(|e| e.at(i))?;
+                    }
                     let fresh = matches!(&c, Command::CreateNode { node, .. } if matches!(&node.kind, NodeKind::Text { content, .. } if content.is_empty()))
                         && draft.version.token == base.token;
                     if let Some(edit) = &mut draft.state.text_edit {
@@ -1112,7 +1116,7 @@ impl Session {
             }
         }
         if needs_fit && draft.state.gesture.is_none() {
-            rebuild |= normalize(&mut draft);
+            rebuild |= normalize(&mut draft).map_err(|e| e.at(count - 1))?;
         }
         if rebuild {
             draft.version.doc.validate().map_err(|e| e.at(count - 1))?;
