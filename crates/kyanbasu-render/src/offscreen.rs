@@ -82,9 +82,8 @@ fn crop(
                 return Err(ExportError::InvalidRegion);
             }
             let r = s
-                .node(&id)
-                .ok_or_else(|| ExportError::NodeNotFound(id.clone()))?
-                .bounds;
+                .visual_bounds(&id)
+                .ok_or_else(|| ExportError::NodeNotFound(id.clone()))?;
             let mut subtree = HashSet::new();
             let mut stack = vec![&id];
             while let Some(key) = stack.pop() {

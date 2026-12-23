@@ -6,6 +6,26 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageScaleMode {
+    #[default]
+    Fill,
+    Fit,
+    Crop,
+    Tile,
+}
+
+fn default_one() -> f32 { 1. }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Blur {
+    pub radius: f32,
+    #[serde(default = "yes")]
+    pub visible: bool,
+}
+
 pub type NodeId = String;
 pub type NodeStore = HashMap<NodeId, Arc<Node>>;
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -41,6 +61,15 @@ pub struct GradientStop {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Paint {
+    Image {
+        image: String,
+        #[serde(default)]
+        scale_mode: ImageScaleMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transform: Option<[f64; 6]>,
+        #[serde(default = "default_one")]
+        opacity: f32,
+    },
     Solid {
         color: String,
     },
@@ -299,6 +328,10 @@ pub struct NodeInit {
     pub fills: Vec<Paint>,
     pub stroke: Option<Stroke>,
     pub shadow: Option<DropShadow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_blur: Option<Blur>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_blur: Option<Blur>,
 }
 impl Default for NodeInit {
     fn default() -> Self {
@@ -319,6 +352,8 @@ impl Default for NodeInit {
             }],
             stroke: None,
             shadow: None,
+            layer_blur: None,
+            background_blur: None,
         }
     }
 }
@@ -376,6 +411,10 @@ pub struct NodePatch {
     pub fill_rule: Option<FillRule>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
     pub shadow: Option<Option<DropShadow>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
+    pub layer_blur: Option<Option<Blur>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
+    pub background_blur: Option<Option<Blur>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip_content: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -461,6 +500,12 @@ impl NodeInit {
         if let Some(value) = p.stroke {
             self.stroke = value;
         }
+        if let Some(value) = p.layer_blur {
+            self.layer_blur = value;
+        }
+        if let Some(value) = p.background_blur {
+            self.background_blur = value;
+        }
         if let Some(value) = p.shadow {
             self.shadow = value;
         }
@@ -544,7 +589,7 @@ impl NodeInit {
         }
         require(self.rotation.is_finite(), "rotation")?;
         if matches!(self.kind, NodeKind::Group { .. }) {
-            require(self.fills.is_empty() && self.stroke.is_none() && self.shadow.is_none() && self.corner_radius == [0.; 4], "group")?;
+            require(self.fills.is_empty() && self.stroke.is_none() && self.shadow.is_none() && self.background_blur.is_none() && self.corner_radius == [0.; 4], "group")?;
         }
         require(unit(self.opacity), "opacity")?;
         require(
@@ -564,10 +609,12 @@ impl NodeInit {
             require(s.miter_limit.is_finite() && s.miter_limit > 0., "stroke.miter_limit")?;
             s.paint.validate()?;
         }
+        for (path, blur) in [("layer_blur", self.layer_blur), ("background_blur", self.background_blur)] {
+            require(blur.is_none_or(|b| (0. ..=256.).contains(&b.radius)), path)?;
+        }
         if let Some(s) = &self.shadow {
             require(
-                !matches!(self.kind, NodeKind::Text { .. })
-                    && [s.x, s.y, s.blur, s.spread].into_iter().all(f32::is_finite)
+                [s.x, s.y, s.blur, s.spread].into_iter().all(f32::is_finite)
                     && s.blur >= 0.
                     && color(&s.color),
                 "shadow",
@@ -614,6 +661,13 @@ fn color(s: &str) -> bool {
 impl Paint {
     fn validate(&self) -> ResultOf<()> {
         match self {
+            Self::Image { image, transform, opacity, .. } => {
+                require(image.strip_prefix("sha256:").is_some_and(|hex| {
+                    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                }), "image")?;
+                require(unit(*opacity), "image.opacity")?;
+                require(transform.iter().flatten().all(|v| v.is_finite()), "image.transform")
+            }
             Self::Solid { color: c } => require(color(c), "color"),
             Self::LinearGradient { from, to, stops } | Self::RadialGradient { from, to, stops } => {
                 require(

@@ -13,6 +13,8 @@ mod document;
 mod file;
 mod geometry;
 mod history;
+mod image;
+pub use image::*;
 mod inline;
 pub use inline::*;
 mod model;

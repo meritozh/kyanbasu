@@ -176,6 +176,7 @@ struct Geometry {
     transform: Affine,
     size: (f64, f64),
     aabb: Rect,
+    visual_bounds: Rect,
     text: Option<Arc<TextMetrics>>,
     visible: bool,
     locked: bool,
@@ -198,6 +199,36 @@ struct Ancestors {
     visible: bool,
     locked: bool,
 }
+fn expand(r: Rect, x: f64, y: f64) -> Rect {
+    Rect { x: r.x - x, y: r.y - y, width: r.width + 2. * x, height: r.height + 2. * y }
+}
+
+fn layer_bounds(n: &Node, r: Rect) -> Rect {
+    let pad = n.layer_blur.filter(|b| b.visible).map_or(0., |b| 1.5 * f64::from(b.radius));
+    expand(r, pad, pad)
+}
+
+fn effect_bounds(n: &Node, transform: Affine, r: Rect) -> Rect {
+    let stroke = n.stroke.as_ref().map_or(0., |s| {
+        let half = f64::from(s.width) * 0.5;
+        let extent = match s.align {
+            StrokeAlign::Inside => 0.,
+            StrokeAlign::Center => half,
+            StrokeAlign::Outside => half * 2.,
+        };
+        if s.join == StrokeJoin::Miter && matches!(n.kind, NodeKind::Path { .. }) {
+            extent * f64::from(s.miter_limit.max(1.))
+        } else {
+            extent
+        }
+    });
+    let r = expand(r, stroke, stroke);
+    let Some(s) = n.shadow.as_ref().filter(|s| s.visible) else { return r };
+    let offset = transform.linear_apply(Vec2 { x: s.x.into(), y: s.y.into() });
+    let pad = 1.5 * f64::from(s.blur) + f64::from(s.spread);
+    expand(r, (offset.x.abs() + pad).max(0.), (offset.y.abs() + pad).max(0.))
+}
+
 impl Scene {
     pub fn build(doc: &Document, text: &mut Option<TextService>, fonts: &FontRegistry) -> Self {
         let mut list = Vec::with_capacity(doc.nodes.len());
@@ -212,7 +243,7 @@ impl Scene {
             visible: true,
             locked: false,
         };
-        let mut group_ids = Vec::new();
+        let mut containers = Vec::new();
         let mut stack: Vec<_> = doc.roots.iter().rev().map(|id| (id, root)).collect();
         while let Some((id, a)) = stack.pop() {
             let n = &doc.nodes[id];
@@ -276,6 +307,12 @@ impl Scene {
                 width,
                 height,
             };
+            let mut visual_bounds = effect_bounds(n, transform, aabb);
+            if n.kind.children().is_empty() {
+                visual_bounds = layer_bounds(n, visual_bounds);
+            } else {
+                containers.push(id);
+            }
             geometry.insert(
                 id.clone(),
                 Geometry {
@@ -283,6 +320,7 @@ impl Scene {
                     transform,
                     size: (width, height),
                     aabb,
+                    visual_bounds,
                     text: layout.as_ref().map(|l| l.metrics.clone()),
                     visible,
                     locked,
@@ -290,9 +328,7 @@ impl Scene {
                     clip_aabb: a.clip_aabb,
                 },
             );
-            if matches!(n.kind, NodeKind::Group { .. }) {
-                group_ids.push(id);
-            } else if visible {
+            if visible && !matches!(n.kind, NodeKind::Group { .. }) {
                 list.push(DisplayItem {
                     node: n.clone(),
                     transform,
@@ -337,11 +373,23 @@ impl Scene {
             }
         }
         // Reverse traversal ensures nested groups have their child bounds first.
-        for id in group_ids.into_iter().rev() {
-            let children = doc.nodes[id].kind.children();
-            if let Some(r) = children.iter().filter_map(|c| geometry.get(c).map(|g| g.aabb)).reduce(Rect::union) {
-                if let Some(g) = geometry.get_mut(id) { g.aabb = r; }
+        for id in containers.into_iter().rev() {
+            let n = &doc.nodes[id];
+            let children = n.kind.children();
+            let group = matches!(n.kind, NodeKind::Group { .. });
+            let bounds = children.iter().map(|c| geometry[c].aabb).reduce(Rect::union);
+            let content = children.iter().map(|c| &geometry[c]).filter(|g| g.visible)
+                .map(|g| g.visual_bounds).reduce(Rect::union);
+            let g = geometry.get_mut(id).unwrap();
+            if group {
+                g.aabb = bounds.unwrap_or(g.aabb);
+                g.visual_bounds = content.unwrap_or(g.aabb);
+            } else if let Some(r) = content
+                && !matches!(n.kind, NodeKind::Frame { clip_content: true, .. })
+            {
+                g.visual_bounds = g.visual_bounds.union(r);
             }
+            g.visual_bounds = layer_bounds(n, g.visual_bounds);
         }
         Self {
             list: Arc::new(list),
@@ -534,6 +582,10 @@ impl Scene {
     }
 }
 impl RenderSnapshot {
+    pub fn visual_bounds(&self, id: &str) -> Option<Rect> {
+        self.geometry.get(id).map(|g| g.visual_bounds)
+    }
+
     pub(crate) fn scene(&self) -> Scene {
         Scene {
             list: self.display_list.clone(),

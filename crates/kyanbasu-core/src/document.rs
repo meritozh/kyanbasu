@@ -484,7 +484,7 @@ impl Document {
                 let list = self.siblings(parent.as_deref(), rev);
                 let index = list.iter().position(|x| x == front).unwrap();
                 let gid = self.allocate(id)?;
-                let g = Node { id: gid.clone(), parent: parent.clone(), rev, props: NodeInit { kind: NodeKind::Group { children: vec![] }, name: name.unwrap_or_else(|| "Group".into()), x: 0., y: 0., width: 0.01, height: 0.01, rotation: 0., corner_radius: [0.;4], opacity: 1., visible: true, locked: false, fills: vec![], stroke: None, shadow: None } };
+                let g = Node { id: gid.clone(), parent: parent.clone(), rev, props: NodeInit { kind: NodeKind::Group { children: vec![] }, name: name.unwrap_or_else(|| "Group".into()), x: 0., y: 0., width: 0.01, height: 0.01, rotation: 0., corner_radius: [0.;4], opacity: 1., visible: true, locked: false, fills: vec![], stroke: None, shadow: None, layer_blur: None, background_blur: None } };
                 // Insert before the front member while it still occupies its slot.
                 // Moving the members out then shifts that slot by exactly the right amount.
                 self.nodes.insert(gid.clone(), Arc::new(g));

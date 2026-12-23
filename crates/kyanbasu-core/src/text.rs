@@ -184,7 +184,7 @@ impl TextService {
             Some(Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. }) => {
                 color_bytes(&stops[0].color)
             }
-            None => [0; 4],
+            Some(Paint::Image { .. }) | None => [0; 4],
         };
         for line in layout.lines() {
             let m = line.metrics();

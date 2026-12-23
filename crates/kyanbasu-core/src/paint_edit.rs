@@ -47,7 +47,7 @@ impl Paint {
     fn endpoint(&mut self, end: bool) -> ResultOf<&mut String> {
         match self {
             Self::Solid { color } if !end => Ok(color),
-            Self::Solid { .. } => Err(DispatchError::invalid("paint", "expected a gradient")),
+            Self::Image { .. } | Self::Solid { .. } => Err(DispatchError::invalid("paint", "expected a gradient")),
             Self::LinearGradient { stops, .. } | Self::RadialGradient { stops, .. } => {
                 // Validated gradients always have at least two stops.
                 let index = if end { stops.len() - 1 } else { 0 };
@@ -72,6 +72,7 @@ impl NodeInit {
         }
         let paint = &mut self.fills[index];
         let stops = match &*paint {
+            Paint::Image { .. } => return Err(DispatchError::invalid("fills", "replace image paint first")),
             Paint::Solid { color } => vec![
                 GradientStop {
                     offset: 0.,

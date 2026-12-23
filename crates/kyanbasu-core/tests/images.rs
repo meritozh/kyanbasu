@@ -1,0 +1,214 @@
+use kyanbasu_core::*;
+use serde_json::{Value, json};
+use std::{fs, sync::Arc};
+
+fn run(s: &Session, cmd: Value) -> Result<DispatchOk, DispatchError> {
+    s.dispatch(Origin::Ui, vec![serde_json::from_value(cmd).unwrap()], None)
+}
+
+fn png(width: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[255, 100, 42, 128].repeat(width as usize))
+        .unwrap();
+    bytes
+}
+const JPEG: &[u8] = include_bytes!("fixtures/red.jpg");
+
+#[test]
+fn v3_ring_survives_migration_and_roundtrip() {
+    let s = Session::new();
+    let path = "tests/fixtures/m1b-v3.kyan";
+    let old: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(old["version"], 3);
+    run(&s, json!({"type":"open","path":path})).unwrap();
+    let before = s.snapshot();
+    assert_eq!(before.document.version, 4);
+    let ring = &before.document.nodes["ring"];
+    assert!(matches!(
+        ring.kind,
+        NodeKind::Path {
+            fill_rule: FillRule::EvenOdd,
+            ..
+        }
+    ));
+    assert!(matches!(ring.fills[0], Paint::RadialGradient { .. }));
+    assert_eq!(ring.stroke.as_ref().unwrap().dash, [5., 3.]);
+    assert!(ring.layer_blur.is_none() && ring.background_blur.is_none());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v4.kyan");
+    run(&s, json!({"type":"save","path":path})).unwrap();
+    let new: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(new.get("images").is_none());
+    assert_eq!(new["document"], old["document"]);
+    run(&s, json!({"type":"open","path":path})).unwrap();
+    assert_eq!(before.document, s.snapshot().document);
+}
+
+#[test]
+fn codecs_and_limits() {
+    let store = ImageStore::default();
+    let hash = store.insert(png(1)).unwrap();
+    let data = store.get(&hash).unwrap();
+    assert_eq!(data.rgba, [128, 50, 21, 128]);
+    assert!(Arc::ptr_eq(
+        &data,
+        &store.get(&store.insert(png(1)).unwrap()).unwrap()
+    ));
+    let jpg = store.get(&store.insert(JPEG.to_vec()).unwrap()).unwrap();
+    assert_eq!((jpg.width, jpg.height), (2, 1));
+    assert!(
+        jpg.rgba
+            .chunks_exact(4)
+            .all(|p| p[0] > 240 && p[1] < 10 && p[2] < 10 && p[3] == 255)
+    );
+    assert_eq!(
+        store.insert(b"GIF89a".to_vec()).unwrap_err().kind,
+        ErrorKind::Validation {
+            path: "image.format".into()
+        }
+    );
+    assert!(store.insert(vec![0; MAX_IMAGE_BYTES + 1]).is_err());
+    assert!(store.insert(png(8192)).is_ok());
+    assert!(store.insert(png(8193)).is_err());
+    for bytes in [JPEG[..30].to_vec(), png(1)[..40].to_vec()] {
+        assert!(store.insert(bytes).is_err());
+    }
+}
+
+#[test]
+fn embedded_images_are_file_local_and_history_reachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("embedded.kyan");
+    let s = Session::new();
+    let h = s.images().insert(png(1)).unwrap();
+    let unused = s.images().insert(JPEG.to_vec()).unwrap();
+    let paint = json!({"type":"image","image":h});
+    let create =
+        json!({"type":"create_node","id":"r","node":{"kind":"rectangle","fills":[paint,paint]}});
+    assert!(run(&Session::new(), create.clone()).is_err());
+    run(&s, create).unwrap();
+    let save = || {
+        run(&s, json!({"type":"save","path":path})).unwrap();
+        let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["images"].as_object().unwrap().len(), 1);
+        assert!(file["images"].get(&unused).is_none());
+        assert!(file["images"][&h].is_string());
+        file
+    };
+    run(&s, json!({"type":"undo"})).unwrap();
+    save();
+    run(&s, json!({"type":"redo"})).unwrap();
+    let file = save();
+    let reopened = Session::new();
+    let open = json!({"type":"open","path":path});
+    run(&reopened, open.clone()).unwrap();
+    assert_eq!(reopened.snapshot().document, s.snapshot().document);
+    assert_eq!(reopened.images().get(&h).unwrap().encoded, png(1));
+    run(&s, json!({"type":"delete_nodes","ids":["r"]})).unwrap();
+    save();
+    let before = reopened.snapshot();
+    for table in [
+        json!({}),
+        json!({h.clone():"!"}),
+        json!({h.clone():"YWJj"}),
+        json!({unused:file["images"][&h]}),
+    ] {
+        let mut bad = file.clone();
+        bad["images"] = table;
+        fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(run(&reopened, open.clone()).is_err());
+        assert_eq!(before.document, reopened.snapshot().document);
+    }
+}
+
+#[test]
+fn effects_patch_and_rotated_visual_bounds() {
+    let s = Session::new();
+    let shadow = json!({"color":"#000000ff","x":4,"y":2,"blur":6,"spread":1});
+    run(&s,json!({"type":"create_node","id":"t","node":{"kind":"text","content":"abc","shadow":shadow}})).unwrap();
+    run(&s,json!({"type":"create_node","id":"r","node":{"kind":"rectangle","rotation":90,"stroke":Stroke::default(),"shadow":shadow,"layer_blur":{"radius":4},"background_blur":{"radius":256}}})).unwrap();
+    let snap = s.snapshot();
+    let r = snap.node("r").unwrap().bounds;
+    let v = snap.visual_bounds("r").unwrap();
+    assert_eq!((v.width - r.width, v.height - r.height), (37., 41.));
+    let patch = |p: Value| run(&s, json!({"type":"update_node","id":"r","patch":p}));
+    for key in ["background_blur", "layer_blur"] {
+        for radius in [-1, 257] {
+            assert_eq!(
+                patch(json!({key:{"radius":radius}})).unwrap_err().kind,
+                ErrorKind::Validation { path: key.into() }
+            );
+        }
+    }
+    patch(json!({"layer_blur":null,"background_blur":null,"shadow":null,"stroke":null})).unwrap();
+    assert_eq!(s.snapshot().visual_bounds("r"), Some(r));
+}
+
+#[test]
+fn paint_and_group_validation() {
+    let hash = format!("sha256:{}", "a".repeat(64));
+    let mut n = NodeInit::default();
+    for (image, opacity, transform) in [
+        (hash.to_uppercase(), 1., None),
+        (hash[..70].to_string(), 1., None),
+        (hash.clone(), 1.1, None),
+        (hash.clone(), 1., Some([f64::NAN; 6])),
+    ] {
+        n.fills = vec![Paint::Image {
+            image,
+            opacity,
+            transform,
+            scale_mode: ImageScaleMode::Crop,
+        }];
+        assert!(n.validate().is_err());
+    }
+    n.fills.clear();
+    n.kind = NodeKind::Group { children: vec![] };
+    n.layer_blur = Some(Blur {
+        radius: 1.,
+        visible: true,
+    });
+    assert!(n.validate().is_ok());
+    n.background_blur = n.layer_blur;
+    assert!(n.validate().is_err());
+    n.background_blur = None;
+    n.shadow = Some(
+        serde_json::from_value(json!({"x":0,"y":0,"blur":1,"spread":0,"color":"#000000ff"}))
+            .unwrap(),
+    );
+    assert!(n.validate().is_err());
+}
+
+#[test]
+fn visual_bounds_include_path_miter_and_group_blur() {
+    let s = Session::new();
+    run(
+        &s,
+        json!({"type":"open","path":"tests/fixtures/m1b-v3.kyan"}),
+    )
+    .unwrap();
+    let snap = s.snapshot();
+    let ring = snap.visual_bounds("ring").unwrap();
+    assert_eq!(ring.width, snap.node("ring").unwrap().bounds.width + 3.);
+    run(&s, json!({"type":"group_nodes","ids":["ring"],"id":"g"})).unwrap();
+    run(
+        &s,
+        json!({"type":"update_node","id":"g","patch":{"layer_blur":{"radius":10}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        s.snapshot().visual_bounds("g").unwrap().width,
+        ring.width + 30.
+    );
+    run(
+        &s,
+        json!({"type":"update_node","id":"g","patch":{"layer_blur":{"radius":10,"visible":false}}}),
+    )
+    .unwrap();
+    assert_eq!(s.snapshot().visual_bounds("g").unwrap(), ring);
+}

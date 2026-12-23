@@ -511,12 +511,12 @@ fn m0_v1_fixture_opens_node_by_node() {
     s.dispatch(Origin::Ui, vec![Command::Open { path: path.clone() }], None)
         .unwrap();
     let snapshot = s.snapshot();
-    assert_eq!(snapshot.document.version, 3);
+    assert_eq!(snapshot.document.version, 4);
     let dir = tempfile::tempdir().unwrap();
-    let migrated = dir.path().join("v3.kyan");
+    let migrated = dir.path().join("v4.kyan");
     apply(&s, Command::Save { path: Some(migrated.clone()) });
     let bytes = fs::read(&migrated).unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 3);
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 4);
     apply(&s, Command::Open { path: migrated.clone() });
     assert_eq!(snapshot.document, s.snapshot().document);
     apply(&s, Command::Save { path: None });
@@ -893,7 +893,7 @@ fn validation_and_ownership() {
         json!({"kind":"ellipse","corner_radius":[1,2,3,4]}),
         json!({"kind":"text","font_size":0}),
         json!({"kind":"frame","children":["missing"]}),
-        json!({"kind":"text","shadow":{"x":0,"y":0,"blur":1,"spread":0,"color":"#000000ff"}}),
+        json!({"kind":"text","shadow":{"x":0,"y":0,"blur":-1,"spread":0,"color":"#000000ff"}}),
         json!({"kind":"rectangle","fills":[{"type":"solid","color":"#fff"}]}),
         json!({"kind":"rectangle","fills":[{"type":"linear_gradient","from":[0,0],"to":[1,1],"stops":[{"offset":1,"color":"#000000ff"},{"offset":0,"color":"#ffffffff"}]}]}),
     ] {

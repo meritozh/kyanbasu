@@ -1,0 +1,439 @@
+{
+  "format": "kyanbasu",
+  "version": 3,
+  "document": {
+    "id": "15fcac6a-6c1d-4527-96fc-ca0a0c2341e7",
+    "name": "Untitled",
+    "next_id": 1,
+    "retired": [
+      "retired"
+    ],
+    "children": [
+      {
+        "children": [
+          {
+            "corner_radius": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "fills": [
+              {
+                "color": "#ff6b6bff",
+                "type": "solid"
+              }
+            ],
+            "height": 70.0,
+            "id": "overflow-child",
+            "kind": "rectangle",
+            "locked": false,
+            "name": "Overflow child",
+            "opacity": 1.0,
+            "rev": 6,
+            "rotation": 5.0,
+            "shadow": null,
+            "stroke": null,
+            "visible": true,
+            "width": 80.0,
+            "x": 210.0,
+            "y": 130.0
+          }
+        ],
+        "clip_content": true,
+        "corner_radius": [
+          18.0,
+          12.0,
+          8.0,
+          4.0
+        ],
+        "fills": [
+          {
+            "color": "#18243fff",
+            "type": "solid"
+          }
+        ],
+        "height": 160.0,
+        "id": "clip-frame",
+        "kind": "frame",
+        "locked": false,
+        "name": "Clip frame",
+        "opacity": 1.0,
+        "rev": 2,
+        "rotation": 20.0,
+        "shadow": null,
+        "stroke": null,
+        "visible": true,
+        "width": 240.0,
+        "x": 12.0,
+        "y": 18.0
+      },
+      {
+        "children": [
+          {
+            "corner_radius": [
+              14.0,
+              14.0,
+              14.0,
+              14.0
+            ],
+            "fills": [
+              {
+                "from": [
+                  0.0,
+                  0.0
+                ],
+                "stops": [
+                  {
+                    "color": "#2f80edff",
+                    "offset": 0.0
+                  },
+                  {
+                    "color": "#9b51e0ff",
+                    "offset": 1.0
+                  }
+                ],
+                "to": [
+                  1.0,
+                  1.0
+                ],
+                "type": "linear_gradient"
+              }
+            ],
+            "height": 110.0,
+            "id": "gradient-box",
+            "kind": "rectangle",
+            "locked": false,
+            "name": "Gradient box",
+            "opacity": 1.0,
+            "rev": 7,
+            "rotation": 29.999999999999996,
+            "shadow": {
+              "blur": 18.0,
+              "color": "#10182866",
+              "spread": 2.0,
+              "visible": true,
+              "x": 0.0,
+              "y": 8.0
+            },
+            "stroke": null,
+            "visible": true,
+            "width": 180.0,
+            "x": 15.44228634059948,
+            "y": 37.63139720814412
+          },
+          {
+            "corner_radius": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "fills": [
+              {
+                "color": "#ffffff00",
+                "type": "solid"
+              }
+            ],
+            "height": 74.0,
+            "id": "stroked-ellipse",
+            "kind": "ellipse",
+            "locked": false,
+            "name": "Stroked ellipse",
+            "opacity": 1.0,
+            "rev": 7,
+            "rotation": -15.0,
+            "shadow": null,
+            "stroke": {
+              "align": "center",
+              "cap": "butt",
+              "dash": [],
+              "dash_offset": 0.0,
+              "join": "miter",
+              "miter_limit": 4.0,
+              "paint": {
+                "color": "#f2c94cff",
+                "type": "solid"
+              },
+              "width": 3.5
+            },
+            "visible": true,
+            "width": 96.0,
+            "x": 223.44228634059948,
+            "y": 43.63139720814412
+          }
+        ],
+        "corner_radius": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fills": [],
+        "height": 185.26279441628822,
+        "id": "pair",
+        "kind": "group",
+        "locked": false,
+        "name": "Group",
+        "opacity": 1.0,
+        "rev": 7,
+        "rotation": 0.0,
+        "shadow": null,
+        "stroke": null,
+        "visible": true,
+        "width": 327.383030671268,
+        "x": 264.5577136594005,
+        "y": -13.631397208144122
+      },
+      {
+        "align": "left",
+        "content": "Hello Kyanbasu",
+        "corner_radius": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fills": [
+          {
+            "color": "#172033ff",
+            "type": "solid"
+          }
+        ],
+        "font_family": "Inter",
+        "font_size": 20.0,
+        "font_weight": 500,
+        "height": 24.204545974731445,
+        "id": "latin-text",
+        "kind": "text",
+        "letter_spacing": 0.0,
+        "line_height": null,
+        "locked": false,
+        "name": "Latin text",
+        "opacity": 1.0,
+        "rev": 1,
+        "rotation": 0.0,
+        "shadow": null,
+        "sizing": "auto_width",
+        "stroke": null,
+        "visible": true,
+        "width": 145.2841033935547,
+        "x": 24.0,
+        "y": 220.0
+      },
+      {
+        "align": "center",
+        "content": "こんにちは世界",
+        "corner_radius": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fills": [
+          {
+            "color": "#253b53ff",
+            "type": "solid"
+          }
+        ],
+        "font_family": "PingFang SC",
+        "font_size": 18.0,
+        "font_weight": 400,
+        "height": 64.0,
+        "id": "cjk-text",
+        "kind": "text",
+        "letter_spacing": 0.5,
+        "line_height": 24.0,
+        "locked": false,
+        "name": "CJK text",
+        "opacity": 1.0,
+        "rev": 5,
+        "rotation": 60.0,
+        "shadow": null,
+        "sizing": "fixed",
+        "stroke": null,
+        "visible": true,
+        "width": 190.0,
+        "x": 240.0,
+        "y": 210.0
+      },
+      {
+        "corner_radius": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fills": [
+          {
+            "color": "#95a3b8ff",
+            "type": "solid"
+          }
+        ],
+        "height": 48.0,
+        "id": "locked-node",
+        "kind": "rectangle",
+        "locked": true,
+        "name": "Locked node",
+        "opacity": 1.0,
+        "rev": 1,
+        "rotation": 0.0,
+        "shadow": null,
+        "stroke": null,
+        "visible": true,
+        "width": 70.0,
+        "x": 462.0,
+        "y": 160.0
+      },
+      {
+        "corner_radius": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fills": [
+          {
+            "color": "#c084fcff",
+            "type": "solid"
+          }
+        ],
+        "height": 48.0,
+        "id": "hidden-node",
+        "kind": "rectangle",
+        "locked": false,
+        "name": "Hidden node",
+        "opacity": 1.0,
+        "rev": 1,
+        "rotation": 0.0,
+        "shadow": null,
+        "stroke": null,
+        "visible": false,
+        "width": 70.0,
+        "x": 548.0,
+        "y": 160.0
+      },
+      {
+        "children": [
+          {
+            "corner_radius": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "fills": [
+              {
+                "color": "#4f8cffcc",
+                "type": "solid"
+              }
+            ],
+            "height": 50.0,
+            "id": "nested-child",
+            "kind": "rectangle",
+            "locked": false,
+            "name": "Nested child",
+            "opacity": 1.0,
+            "rev": 1,
+            "rotation": 0.0,
+            "shadow": null,
+            "stroke": null,
+            "visible": true,
+            "width": 80.0,
+            "x": 20.0,
+            "y": 18.0
+          }
+        ],
+        "clip_content": false,
+        "corner_radius": [
+          6.0,
+          6.0,
+          6.0,
+          6.0
+        ],
+        "fills": [
+          {
+            "color": "#e6edf5ff",
+            "type": "solid"
+          }
+        ],
+        "height": 120.0,
+        "id": "nested-frame",
+        "kind": "frame",
+        "locked": false,
+        "name": "Nested frame",
+        "opacity": 1.0,
+        "rev": 1,
+        "rotation": 0.0,
+        "shadow": null,
+        "stroke": null,
+        "visible": true,
+        "width": 220.0,
+        "x": 24.0,
+        "y": 320.0
+      },
+      {
+        "corner_radius": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fill_rule": "evenodd",
+        "fills": [
+          {
+            "from": [
+              0.5,
+              0.5
+            ],
+            "stops": [
+              {
+                "color": "#ffffffff",
+                "offset": 0.0
+              },
+              {
+                "color": "#ff0000ff",
+                "offset": 1.0
+              }
+            ],
+            "to": [
+              1.0,
+              1.0
+            ],
+            "type": "radial_gradient"
+          }
+        ],
+        "height": 100.0,
+        "id": "ring",
+        "kind": "path",
+        "locked": false,
+        "name": "",
+        "opacity": 1.0,
+        "path": "M0,0 L100,0 L100,100 L0,100 Z M20,20 L80,20 L80,80 L20,80 Z",
+        "rev": 3,
+        "rotation": 0.0,
+        "shadow": null,
+        "stroke": {
+          "align": "center",
+          "cap": "square",
+          "dash": [
+            5.0,
+            3.0
+          ],
+          "dash_offset": 0.0,
+          "join": "miter",
+          "miter_limit": 3.0,
+          "paint": {
+            "color": "#222233ff",
+            "type": "solid"
+          },
+          "width": 1.0
+        },
+        "visible": true,
+        "width": 100.0,
+        "x": 400.0,
+        "y": 0.0
+      }
+    ]
+  }
+}

@@ -72,6 +72,7 @@ pub(crate) fn refit(node: &NodeInit) -> Option<NodeInit> {
 
 fn visible(paint: &Paint) -> bool {
     match paint {
+        Paint::Image { opacity, .. } => *opacity > 0.,
         Paint::Solid { color } => !color.ends_with("00"),
         Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. } => stops.iter().any(|s| !s.color.ends_with("00")),
     }

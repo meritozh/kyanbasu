@@ -1,8 +1,9 @@
+use base64::prelude::*;
 use crate::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{BufReader, BufWriter, Write},
     path::Path,
@@ -10,13 +11,15 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub const CURRENT_VERSION: u32 = 3;
+pub const CURRENT_VERSION: u32 = 4;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileData {
     format: String,
     version: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    images: BTreeMap<String, String>,
     document: Tree,
 }
 #[derive(Serialize, Deserialize)]
@@ -48,12 +51,17 @@ fn v2_to_v3(value: &mut Value) -> ResultOf<()> {
     value["version"] = Value::from(3);
     Ok(())
 }
+fn v3_to_v4(value: &mut Value) -> ResultOf<()> {
+    value["version"] = Value::from(4);
+    Ok(())
+}
 fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
     let mut version = from;
     while version < CURRENT_VERSION {
         match version {
             1 => v1_to_v2(value)?,
             2 => v2_to_v3(value)?,
+            3 => v3_to_v4(value)?,
             _ => return Err(DispatchError::invalid("version", "unsupported migration")),
         }
         version += 1;
@@ -78,12 +86,19 @@ impl Document {
             })
             .collect()
     }
-    pub(crate) fn save(&self, path: &Path) -> ResultOf<()> {
+    pub(crate) fn save(&self, path: &Path, store: &ImageStore, mut refs: BTreeSet<String>) -> ResultOf<()> {
         require(
             path.extension().is_some_and(|ext| ext == "kyan"),
             "path.extension",
         )?;
+        refs.extend(self.nodes.values().flat_map(|n| n.image_refs()).cloned());
+        let mut images = BTreeMap::new();
+        for hash in refs {
+            let data = store.get(&hash).ok_or_else(|| DispatchError::invalid("image", "missing blob"))?;
+            images.insert(hash, BASE64_STANDARD.encode(&data.encoded));
+        }
         let data = FileData {
+            images,
             format: "kyanbasu".into(),
             version: self.version,
             document: Tree {
@@ -105,7 +120,7 @@ impl Document {
         temp.persist(path).map_err(io)?;
         Ok(())
     }
-    pub(crate) fn open(path: &Path) -> ResultOf<Self> {
+    pub(crate) fn open(path: &Path) -> ResultOf<(Self, ImageStore)> {
         let mut value: Value =
             serde_json::from_reader(BufReader::new(File::open(path).map_err(io)?))
                 .map_err(parse)?;
@@ -142,7 +157,15 @@ impl Document {
             doc.roots.push(id);
         }
         doc.validate()?;
-        Ok(doc)
+        let images = ImageStore::default();
+        for (hash, text) in data.images {
+            require(text.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4, "image.size")?;
+            let bytes = BASE64_STANDARD.decode(text)
+                .map_err(|_| DispatchError::invalid("image.data", "invalid base64"))?;
+            require(images.insert(bytes)? == hash, "image.hash")?;
+        }
+        images.validate(&doc)?;
+        Ok((doc, images))
     }
     fn import(&mut self, mut value: Value, parent: Option<NodeId>) -> ResultOf<NodeId> {
         let obj = value

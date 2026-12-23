@@ -41,6 +41,11 @@ pub(crate) fn changed(before: &Document, after: &Document) -> Vec<NodeId> {
     ids
 }
 impl Entry {
+    pub(crate) fn image_refs(&self) -> impl Iterator<Item = &String> {
+        self.swaps.iter().flat_map(|s| s.before.iter().chain(&s.after))
+            .flat_map(|n| n.image_refs())
+    }
+
     pub fn between(a: &Version, b: &Version, label: String, origin: Origin) -> Option<Self> {
         Self::with_pen(a, b, label, origin, None)
     }

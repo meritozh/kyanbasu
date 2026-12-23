@@ -94,6 +94,7 @@ impl Brush {
 impl Stream {
     fn paint(&mut self, paint: &Paint) {
         let brush = match paint {
+            Paint::Image { .. } => Brush::solid("#00000000"),
             Paint::Solid { color } => Brush::solid(color),
             Paint::LinearGradient { from, to, stops }
             | Paint::RadialGradient { from, to, stops } => {

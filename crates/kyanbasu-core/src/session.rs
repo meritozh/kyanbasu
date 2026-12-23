@@ -56,6 +56,7 @@ pub struct Session {
     wakers: Mutex<HashMap<u64, Arc<Waker>>>,
     text: Mutex<Option<TextService>>,
     fonts: Arc<FontRegistry>,
+    images: Arc<ImageStore>,
 }
 enum PreparedFile {
     Open {
@@ -327,6 +328,7 @@ impl Session {
             wakers: Mutex::default(),
             text: Mutex::new(None),
             fonts: Arc::default(),
+            images: Arc::default(),
         }
     }
 
@@ -356,6 +358,9 @@ impl Session {
     }
     pub fn snapshot(&self) -> Arc<RenderSnapshot> {
         self.published.load_full()
+    }
+    pub fn images(&self) -> Arc<ImageStore> {
+        self.images.clone()
     }
     pub fn fonts(&self) -> Arc<FontRegistry> {
         self.fonts.clone()
@@ -417,9 +422,11 @@ impl Session {
         if cmds.len() == 1 {
             match cmds[0].clone() {
                 Command::Open { path } => {
-                    let doc = Document::open(&path)?;
+                    self.check_gate(&mut self.editor.lock(), &origin, &cmds)?;
+                    let (doc, images) = Document::open(&path)?;
                     return self.with_editor(|editor| {
                         self.check_gate(editor, &origin, &cmds)?;
+                        self.images.merge(images);
                         self.apply_locked_prepared(
                             editor,
                             origin,
@@ -434,15 +441,17 @@ impl Session {
                     });
                 }
                 Command::Save { path } => {
-                    let (path, document) = {
+                    let (path, document, refs) = {
                         let mut editor = self.editor.lock();
                         self.check_gate(&mut editor, &origin, &cmds)?;
                         let path = path
                             .or_else(|| editor.current.meta.path.clone())
                             .ok_or_else(|| DispatchError::invalid("path", "save needs a path"))?;
-                        (path, editor.current.save_document(&origin))
+                        let refs = editor.undo.iter().chain(&editor.redo)
+                            .flat_map(Entry::image_refs).cloned().collect();
+                        (path, editor.current.save_document(&origin), refs)
                     };
-                    document.save(&path)?;
+                    document.save(&path, &self.images, refs)?;
                     return self.with_editor(|editor| {
                         self.check_gate(editor, &origin, &cmds)?;
                         if !Arc::ptr_eq(&editor.current.save_document(&origin), &document) {
@@ -1014,6 +1023,7 @@ impl Session {
         }
         if rebuild {
             draft.version.doc.validate().map_err(|e| e.at(count - 1))?;
+            self.images.validate(&draft.version.doc).map_err(|e| e.at(count - 1))?;
             draft.prune();
         }
         draft

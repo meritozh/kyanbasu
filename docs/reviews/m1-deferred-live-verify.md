@@ -55,7 +55,12 @@ Headless baseline: **passed at `fe73904`** (`2e27a83..fe73904`; `../acp-universe
 
 ## M1c — Effects (layer blur, background blur, text/path shadows, isolated opacity), images, schema v4
 
-_Pending M1c headless implementation and QA; live checks will be populated by the M1c docs node._
+Deferred until the combined live pass after M1d (display locked).
+
+- [ ] Open scratch copies of v1, v2 and v3 fixtures, save as the current version and reopen. Check the v3 ring hole, dashes, radial fill, rotations and rounded clip.
+- [ ] Insert PNG and JPEG files, exercise all image modes, undo/redo and reopen after moving the originals. Verify unsupported files leave the canvas unchanged.
+- [ ] Check Effects controls, text/path/image shadows, layer and background blur, isolated overlapping children in translucent frames and groups, and node export edges.
+- [ ] Check disabled editing during agent control and restored access after Stop.
 
 ---
 
