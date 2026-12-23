@@ -227,7 +227,12 @@ async fn serve(listener: UnixListener, server: Arc<Server>, acp_id: Option<Strin
         };
         let agent = tools::Agent::new(server.session.clone(), server.exporter.clone(), id, kind);
         connections.spawn(async move {
-            if let Ok(Ok(service)) = timeout(Duration::from_secs(30), agent.serve(socket)).await {
+            // Room for a 32 MiB image encoded as base64 plus the JSON envelope.
+            let (read, write) = socket.into_split();
+            let transport = rmcp::transport::async_rw::AsyncRwTransport::new(read, write)
+                .with_max_line_length(44 * 1024 * 1024);
+            if let Ok(Ok(service)) = timeout(Duration::from_secs(30), agent.serve(transport)).await
+            {
                 let _ = service.waiting().await;
             }
         });

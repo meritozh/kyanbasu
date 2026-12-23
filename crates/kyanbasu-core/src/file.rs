@@ -159,9 +159,7 @@ impl Document {
         doc.validate()?;
         let images = ImageStore::default();
         for (hash, text) in data.images {
-            require(text.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4, "image.size")?;
-            let bytes = BASE64_STANDARD.decode(text)
-                .map_err(|_| DispatchError::invalid("image.data", "invalid base64"))?;
+            let bytes = image_bytes(&text)?;
             require(images.insert(bytes)? == hash, "image.hash")?;
         }
         images.validate(&doc)?;

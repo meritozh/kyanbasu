@@ -1,6 +1,6 @@
 # Kyanbasu agent API
 
-The running app serves 15 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
+The running app serves 16 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/tools.rs`,
 `crates/kyanbasu-core/src/{command,model,snapshot,session}.rs`. The tool list and the example flows below are
@@ -121,7 +121,7 @@ releases control and cancels unfinished gestures, so send the entire gesture in 
 
 The user starts in control. External MCP clients call `begin_work` before writing and `end_work` when
 finished, on the same connection. Only one agent can hold control. All dispatches require control,
-including selection and camera changes, simulated input, undo, redo, file operations and PNG exports
+including selection and camera changes, simulated input, undo, redo, image imports, file operations and PNG exports
 to a path. Reads and inline PNG exports remain available to everyone.
 
 While an agent works, the user can inspect nodes, expand layers, hover, click to select (Shift toggles),
@@ -143,7 +143,7 @@ the reply arrives or the session is torn down (10 s cancellation timeout). A nor
 Stop also preserves the conversation. Send another message to resume. If the panel reports lost
 context, the next message starts a fresh session.
 
-On `kyanbasu_panel`, `save`, `open`, `export_png` with a path and any `dispatch` batch containing
+On `kyanbasu_panel`, `save`, `open`, `export_png` or `import_image` with a path and any `dispatch` batch containing
 `save`, `open` or `new_document` fail with `error.kind = "user_only"`. Ask the user to perform the
 action. Inline PNG export remains available.
 
@@ -188,7 +188,7 @@ Document tree with nested `children`. `depth: 1` returns root nodes only.
 {"depth": 1}
 ```
 ```json
-{"id":"<uuid>","name":"Untitled","version":3,"rev":4,"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
+{"id":"<uuid>","name":"Untitled","version":4,"rev":4,"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
 ```
 
 ### `query_nodes { ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit? }`
@@ -306,6 +306,38 @@ For a selected card, a rotate drag starts in the top-left corner zone and can us
 
 Prefer `dispatch` for deterministic edits. Use `simulate_input` to test what a user's gesture does.
 
+### `import_image { data?, path?, name?, parent?, x?, y? }`
+
+Call `begin_work` first. Supply exactly one of standard base64 `data` (without a data URL prefix)
+or a local `path` on the app host. Use absolute paths with the CLI. Panel agents can send data.
+A panel path returns `user_only` before any file access, even when data is also present.
+
+```sh
+Kyanbasu --cli call import_image '{"path":"/Users/me/photo.jpg","name":"Photo","x":24,"y":16}'
+```
+
+The result is `{image, width, height, node_id}`. Import creates one undoable rectangle with
+one point per pixel and a single image fill. Coordinates default to (0, 0) relative to the
+parent or document root. Each v4 `.kyan` JSON file embeds original PNG or JPEG bytes as
+base64 in an `images` table keyed by `sha256:<hex>`. Repeated paints share the same entry.
+Opening the document needs no access to the original paths. Older v1–v3 files migrate on open.
+
+Validation paths include `image` for neither or both sources, `image.format` for unsupported
+formats, `image.size` above 32 MiB of file bytes, `image.data` for bad base64 or corrupt
+data, and `image.dimensions` for dimensions outside 1–8192 pixels per side. File read errors
+return `io`. Control errors follow the same rules as `dispatch`.
+
+To reuse the image, substitute the returned hash and node ID in this subsequent `dispatch` batch.
+
+```json
+{"commands":[
+  {"type":"update_node","id":"<node_id>","patch":{"layer_blur":{"radius":4}}},
+  {"type":"create_node","node":{"kind":"rectangle","x":320,"width":240,"height":180,
+    "fills":[{"type":"image","image":"sha256:<hex>","scale_mode":"fit","opacity":1}],
+    "background_blur":{"radius":8},"opacity":0.8}}
+]}
+```
+
 ### `export_png { region, scale, background?, path? }`
 
 Renders on a private offscreen GPU device; editor overlays are not drawn.
@@ -359,8 +391,7 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 
 **`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true) |
 `group` (read back only, create with `group_nodes`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
-`[tl,tr,br,bl]` (frames and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `shadow`
-(not on text).
+`[tl,tr,br,bl]` (frames and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `shadow`, `layer_blur`, `background_blur`.
 
 Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font_weight` (400), `line_height`
 (absolute points; omit for the font default), `letter_spacing`, `align` (`left|center|right|justify`),
@@ -370,13 +401,20 @@ Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font
 `{"type":"linear_gradient","from":[x,y],"to":[x,y],"stops":[{"offset":0..1,"color":"#rrggbbaa"}, ...]}`.
 Use `radial_gradient` with the same fields for a radial fill.
 Gradient endpoints are node-relative 0..1 and must differ; at least 2 stops with non-decreasing offsets.
+Image paints use `{"type":"image","image":"sha256:<hex>","scale_mode":"fill","opacity":1}`.
+Choose `fill` (default), `fit`, `crop` or `tile`. Optional `transform` takes six affine coefficients.
+Use `edit_paint.append_fill` to append an image or replace `fills` via `update_node` to change its mode.
+`get_node` and `query_nodes` return the hash and paint settings alongside the node effects.
+
 **Stroke**: `{paint, width, align: inside|center|outside}`. Optional stroke fields are `dash` (solid by default, or up to 16 nonnegative lengths totalling at least 0.1 point),
 `dash_offset` (0), `cap` (`butt` by default, `round` or `square`), `join` (`miter` by default, `round` or `bevel`)
 and positive `miter_limit` (4, clamped to at least 1 during tessellation). Round and square caps consume gaps up to the stroke width.
 Solid strokes on frames, rectangles and ellipses render on the analytic SDF path (`inside`, `center` or `outside` alignment);
 all path strokes and dashed strokes on frames, rectangles and ellipses tessellate centered on the outline (keeping the SDF fill on primitives).
 
-**Shadow**: `{color, x, y, blur, spread, visible?}` (rejected on text; stored on paths, with path and text shadow rendering scheduled for M1c).
+**Shadow**: `{color, x, y, blur, spread, visible?}` is supported on text, paths and image-filled rectangles too.
+`layer_blur` and `background_blur` each accept `{radius, visible?}` with radius 0–256 and visibility
+defaulting to true. Set either to `null` to clear it. Groups cannot have background blur.
 
 **`patch`**: any subset of the node fields above, plus `clip_content` (frames), `fill_rule` (paths) and the text fields (text nodes).
 Use `stroke_patch` to update individual fields on an existing stroke (fails with `validation` at `path: "stroke"` if the node has no stroke, or `path: "stroke_patch"` if `stroke` is also present).

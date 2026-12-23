@@ -399,6 +399,76 @@ impl Session {
             Scene::build(doc, &mut self.text.lock(), &self.fonts)
         }
     }
+    pub fn import_image(&self, origin: Origin, input: ImportImage) -> ResultOf<ImportedImage> {
+        use std::io::Read;
+        {
+            let mut editor = self.editor.lock();
+            if let Origin::Agent { client } = &origin {
+                editor.check_agent(client)?;
+                if input.path.is_some()
+                    && let Controller::Agent(agent) = &editor.current.state.control
+                    && agent.kind == AgentKind::Acp
+                {
+                    return Err(DispatchError::new(
+                        ErrorKind::UserOnly,
+                        "Panel imports require data",
+                    ));
+                }
+            } else if let Controller::Agent(agent) = &editor.current.state.control {
+                return Err(agent_working(agent));
+            }
+        }
+        // Bound the read even if the file grows. Dispatch rechecks control after decoding.
+        let bytes = match (input.data, input.path) {
+            (Some(text), None) => image_bytes(&text)?,
+            (None, Some(path)) => {
+                let mut bytes = Vec::new();
+                std::fs::File::open(path)
+                    .and_then(|file| {
+                        file.take(MAX_IMAGE_BYTES as u64 + 1)
+                            .read_to_end(&mut bytes)
+                    })
+                    .map_err(|e| DispatchError::new(ErrorKind::Io, e.to_string()))?;
+                bytes
+            }
+            _ => {
+                return Err(DispatchError::invalid(
+                    "image",
+                    "supply exactly one of data or path",
+                ));
+            }
+        };
+        let image = self.images.insert(bytes)?;
+        let data = self.images.get(&image).expect("just inserted");
+        let (width, height) = (data.width, data.height);
+        let create = Command::CreateNode {
+            id: None,
+            parent: input.parent,
+            index: None,
+            node: NodeInit {
+                name: input.name.unwrap_or_default(),
+                x: input.x.unwrap_or_default(),
+                y: input.y.unwrap_or_default(),
+                width: width.into(),
+                height: height.into(),
+                fills: vec![Paint::Image {
+                    image: image.clone(),
+                    scale_mode: ImageScaleMode::Fill,
+                    transform: None,
+                    opacity: 1.,
+                }],
+                ..Default::default()
+            },
+        };
+        let result = self.dispatch(origin, vec![create], None)?;
+        Ok(ImportedImage {
+            image,
+            width,
+            height,
+            node_id: result.created_ids[0].clone(),
+        })
+    }
+
     /// Applies an atomic batch. The optional revision checks the published
     /// revision for every batch, including editor-only changes.
     /// Only observable changes advance seq, including view-only changes.

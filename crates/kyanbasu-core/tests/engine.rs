@@ -1687,3 +1687,82 @@ fn arrange_reads_locked_children_but_rejects_locked_targets() {
     let rotate = cmd(json!({"type":"rotate_nodes","ids":["a"],"by":90}));
     assert_eq!(s.dispatch(Origin::Ui, vec![rotate], None).unwrap_err().kind, ErrorKind::Locked);
 }
+
+#[test]
+fn import_image_checks_control_before_io_and_undo_reuses_the_node() {
+    use base64::prelude::*;
+    let s = Session::new();
+    let origin = Origin::Agent {
+        client: "panel".into(),
+    };
+    let path = || ImportImage {
+        path: Some("nonexistent.jpg".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        s.import_image(origin.clone(), path()).unwrap_err().kind,
+        ErrorKind::NotInControl
+    );
+    s.acquire(AgentRef {
+        kind: AgentKind::Acp,
+        ..external("panel")
+    })
+    .unwrap();
+    assert!(matches!(
+        s.import_image(Origin::Ui, path()).unwrap_err().kind,
+        ErrorKind::AgentWorking { .. }
+    ));
+    assert_eq!(
+        s.import_image(origin.clone(), path()).unwrap_err().kind,
+        ErrorKind::UserOnly
+    );
+    let imported = s
+        .import_image(
+            origin.clone(),
+            ImportImage {
+                data: Some(BASE64_STANDARD.encode(include_bytes!("fixtures/red.jpg"))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!((imported.width, imported.height), (2, 1));
+    s.revoke().unwrap();
+    assert_eq!(
+        s.import_image(origin, path()).unwrap_err().kind,
+        ErrorKind::StoppedByUser
+    );
+    let node = s.node(&imported.node_id).unwrap().node;
+    apply(&s, Command::Undo);
+    assert!(s.node(&imported.node_id).is_none());
+    apply(&s, Command::Redo);
+    assert!(Arc::ptr_eq(&node, &s.node(&imported.node_id).unwrap().node));
+    for (input, field) in [
+        (ImportImage::default(), "image"),
+        (
+            ImportImage {
+                data: Some("".into()),
+                ..path()
+            },
+            "image",
+        ),
+        (
+            ImportImage {
+                data: Some("!".into()),
+                ..Default::default()
+            },
+            "image.data",
+        ),
+        (
+            ImportImage {
+                data: Some(BASE64_STANDARD.encode(b"GIF89a")),
+                ..Default::default()
+            },
+            "image.format",
+        ),
+    ] {
+        assert_eq!(
+            s.import_image(Origin::Ui, input).unwrap_err().kind,
+            ErrorKind::Validation { path: field.into() }
+        );
+    }
+}

@@ -58,6 +58,7 @@ Headless baseline: **passed at `fe73904`** (`2e27a83..fe73904`; `../acp-universe
 Deferred until the combined live pass after M1d (display locked).
 
 - [ ] Open scratch copies of v1, v2 and v3 fixtures, save as the current version and reopen. Check the v3 ring hole, dashes, radial fill, rotations and rounded clip.
+- [ ] With the running app, import a local file via `--cli call import_image`, inspect the rectangle and undo it. Check that the panel accepts inline data and rejects a local path.
 - [ ] Insert PNG and JPEG files, exercise all image modes, undo/redo and reopen after moving the originals. Verify unsupported files leave the canvas unchanged.
 - [ ] Check Effects controls, text/path/image shadows, layer and background blur, isolated overlapping children in translucent frames and groups, and node export edges.
 - [ ] Check disabled editing during agent control and restored access after Stop.

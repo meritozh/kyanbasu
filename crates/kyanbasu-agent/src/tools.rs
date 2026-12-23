@@ -2,7 +2,7 @@ use base64::prelude::*;
 use kyanbasu_core::{
     AgentKind, AgentRef, Changes, Command, Controller, DispatchError, DispatchOk, DocMeta,
     EditorState, ErrorKind, History, Hit, InputEvent, NodeFilter, NodeInfo, Origin, Point, Session,
-    Space,
+    ImportImage, ImportedImage, Space,
 };
 use kyanbasu_render::{Offscreen, Region};
 use rmcp::{
@@ -313,6 +313,23 @@ impl Agent {
     #[tool(output_schema = schema_for_output::<DispatchOk>())]
     async fn dispatch(&self, Parameters(p): Parameters<Batch>) -> CallToolResult {
         self.apply(p.commands, p.expected_rev, p.label).await
+    }
+
+    /// Call begin_work first. Create a rectangle from PNG or JPEG data or a local path.
+    #[tool(output_schema = schema_for_output::<ImportedImage>())]
+    async fn import_image(&self, Parameters(p): Parameters<ImportImage>) -> CallToolResult {
+        if self.connection.kind == AgentKind::Acp && p.path.is_some() {
+            return user_only(0);
+        }
+        self.run(move |c| {
+            c.session.import_image(
+                Origin::Agent {
+                    client: c.client.clone(),
+                },
+                p,
+            )
+        })
+        .await
     }
 
     /// Call begin_work first. Undo the most recent document edit.

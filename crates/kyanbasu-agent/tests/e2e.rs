@@ -121,7 +121,11 @@ fn card() -> Value {
 async fn exercise(path: &Path, session: &Session) {
     let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
     let tools = service.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 16);
+    let import = tools.iter().find(|t| t.name == "import_image").unwrap();
+    for key in ["data", "path", "name", "parent", "x", "y"] {
+        assert!(import.input_schema["properties"][key].is_object());
+    }
     let schemas = tools
         .iter()
         .map(|tool| {
@@ -136,6 +140,10 @@ async fn exercise(path: &Path, session: &Session) {
         peer: &service,
         schemas: &schemas,
     };
+    assert_eq!(
+        error(&client, "import_image", json!({"path":"missing"})).await["kind"],
+        "not_in_control"
+    );
     let dispatch = tools.iter().find(|t| t.name == "dispatch").unwrap();
     let schema = serde_json::to_string(&dispatch.input_schema).unwrap();
     for command in [
@@ -369,7 +377,8 @@ async fn exercise(path: &Path, session: &Session) {
     let stroke = json!({"paint":{"type":"solid","color":"#222233ff"},"width":2,"align":"center",
         "dash":[4,3],"dash_offset":1,"cap":"round","join":"bevel","miter_limit":5});
     ok(&client, "dispatch", json!({"commands":[
-        {"type":"create_node","id":"tri","node":{"kind":"path","x":800,"path":"m0 0h40v40z","stroke":stroke}},
+        {"type":"create_node","id":"tri","node":{"kind":"path","x":800,"path":"m0 0h40v40z","stroke":stroke,
+            "shadow":{"color":"#000000ff","x":1,"y":2,"blur":3,"spread":0}}},
         {"type":"edit_path","id":"tri","ops":[{"op":"move","subpath":0,"index":1,"point":{"x":50,"y":0}}]},
         {"type":"create_node","id":"disc","node":{"kind":"ellipse","x":800}},
         {"type":"flatten_nodes","ids":["disc"]}
@@ -377,6 +386,7 @@ async fn exercise(path: &Path, session: &Session) {
     let tri = ok(&client, "get_node", json!({"id":"tri"})).await;
     assert_eq!(tri["fill_rule"], "nonzero");
     assert_eq!(tri["width"], 50.);
+    assert_eq!(tri["shadow"]["blur"], 3.);
     assert!(tri["path"].as_str().unwrap().starts_with('M'));
     assert_eq!(tri["stroke"]["cap"], "round");
     assert_eq!(tri["stroke"]["join"], "bevel");
@@ -454,6 +464,53 @@ async fn exercise(path: &Path, session: &Session) {
         ));
     }
     ok(&client, "undo", json!({})).await;
+
+    let photo = ok(
+        &client,
+        "import_image",
+        json!({
+            "data":image.data,"parent":"card","name":"Photo","x":7,"y":9
+        }),
+    )
+    .await;
+    assert_eq!(
+        (photo["width"].as_u64(), photo["height"].as_u64()),
+        (Some(220), Some(140))
+    );
+    assert!(photo["image"].as_str().unwrap().starts_with("sha256:"));
+    let id = &photo["node_id"];
+    let node = ok(&client, "get_node", json!({"id":id})).await;
+    assert_eq!(node["name"], "Photo");
+    assert_eq!(node["parent"], "card");
+    assert_eq!(node["x"], 7.);
+    assert_eq!(node["y"], 9.);
+    assert_eq!(
+        node["fills"],
+        json!([{"type":"image","image":photo["image"],"scale_mode":"fill","opacity":1.0}])
+    );
+    ok(&client, "undo", json!({})).await;
+    assert_eq!(
+        error(&client, "get_node", json!({"id":id})).await["kind"],
+        "not_found"
+    );
+    ok(&client, "redo", json!({})).await;
+    let copy = ok(&client, "import_image", json!({"path":png})).await;
+    assert_eq!(copy["image"], photo["image"]);
+    ok(&client, "dispatch", json!({"commands":[
+        {"type":"update_node","id":id,"patch":{"layer_blur":{"radius":4},"background_blur":{"radius":2}}},
+        {"type":"update_node","id":"title","patch":{"shadow":{"color":"#000000ff","x":1,"y":2,"blur":3,"spread":0}}}
+    ]})).await;
+    let query = ok(&client, "query_nodes", json!({"ids":[id]})).await;
+    let row = &query["nodes"][0];
+    assert_eq!(row["layer_blur"]["radius"], 4.);
+    assert_eq!(row["background_blur"]["radius"], 2.);
+    assert_eq!(row["fills"], node["fills"]);
+    assert_eq!(
+        ok(&client, "get_node", json!({"id":"title"})).await["shadow"]["blur"],
+        3.
+    );
+    let bad = error(&client, "import_image", json!({"data":"R0lGODlh"})).await;
+    assert_eq!(bad["kind"]["validation"]["path"], "image.format");
 
     let (stdin, input) = duplex(256);
     let (output, stdout) = duplex(256);
@@ -572,6 +629,8 @@ async fn private_listener(main: &Path, session: &Session, external: &Client<'_>)
     let file = main.with_extension("private.kyan");
     let region = json!({"type":"node","id":"card"});
     for (tool, args) in [
+        ("import_image", json!({"path":file})),
+        ("import_image", json!({"path":file,"data":"!"})),
         ("save", json!({})),
         ("save", json!({"path":file})),
         ("open", json!({"path":file})),
@@ -598,6 +657,11 @@ async fn private_listener(main: &Path, session: &Session, external: &Client<'_>)
     assert!(!file.exists());
     let inline = call(&client, "export_png", json!({"region":region,"scale":1})).await;
     assert!(inline.content.iter().any(|c| c.as_image().is_some()));
+
+    let jpg = BASE64_STANDARD.encode(include_bytes!("../../kyanbasu-core/tests/fixtures/red.jpg"));
+    let imported = ok(&client, "import_image", json!({"data":jpg})).await;
+    assert_eq!(imported["width"], 2);
+    assert_eq!(imported["height"], 1);
 
     let mut second = ().serve(UnixStream::connect(&path).await.unwrap()).await.unwrap();
     let other = Client {

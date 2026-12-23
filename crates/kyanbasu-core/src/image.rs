@@ -8,6 +8,34 @@ use zune_jpeg::{
 };
 
 pub const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
+pub struct ImportImage {
+    /// Standard base64 PNG or JPEG. Supply exactly one of data or path.
+    pub data: Option<String>,
+    /// Local file on the app host. Unavailable to panel agents.
+    pub path: Option<std::path::PathBuf>,
+    pub name: Option<String>,
+    pub parent: Option<NodeId>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct ImportedImage {
+    pub image: String,
+    pub width: u32,
+    pub height: u32,
+    pub node_id: NodeId,
+}
+
+pub(crate) fn image_bytes(text: &str) -> ResultOf<Vec<u8>> {
+    use base64::prelude::*;
+    require(text.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4, "image.size")?;
+    BASE64_STANDARD
+        .decode(text)
+        .map_err(|_| DispatchError::invalid("image.data", "invalid base64"))
+}
+
 const MAX_SIDE: u32 = 8192;
 
 pub struct ImageData {

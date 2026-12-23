@@ -198,6 +198,11 @@ async fn cli_acquires_only_for_writes_and_never_retries_stop() {
         .await
         .unwrap();
     assert_eq!(read.structured_content.unwrap()["control"]["type"], "user");
+    let image = CallToolRequestParams::new("import_image").with_arguments(
+        serde_json::from_value(json!({"path":concat!(env!("CARGO_MANIFEST_DIR"), "/../kyanbasu-core/tests/fixtures/red.jpg")})).unwrap(),
+    );
+    let imported = cli_call(&client, image).await.unwrap();
+    assert_eq!(imported.structured_content.unwrap()["width"], 2);
     let request = CallToolRequestParams::new("dispatch").with_arguments(
         serde_json::from_value(json!({"commands":[{"type":"set_tool","tool":"rectangle"}]}))
             .unwrap(),
