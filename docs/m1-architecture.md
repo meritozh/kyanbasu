@@ -3,6 +3,8 @@
 Date 2026-12-20. Baseline: `main` at `213d550`, clean. This record merges the three council proposals into one set of
 decisions for M1 (all four runs) and specifies M1a in enough detail to implement.
 
+**M1a status (2026-12-23):** M1a implementation and 3-round headless QA are complete and approved at `2e27a83` (`../acp-universe` at `06f8428`; 86 workspace tests, 3 native tests, `nsh check` clean, `nsh test` 12/12, both `Cargo.lock` files byte-identical after the `ffda8f5` `nsh 0.10.1` upgrade). The §5.4.6 clarification that a group counts as *entered* only when a **strict descendant** is selected (`2e27a83`) is accepted as part of the spec. Live desktop GUI smoke and verification (`apple-ship dev` / `cua-driver`) were blocked by the locked host display ([reviews/m1a-smoke.md](reviews/m1a-smoke.md)) and are deferred to the combined post-M1d live verification pass tracked in [reviews/m1-deferred-live-verify.md](reviews/m1-deferred-live-verify.md). See [architecture.md §8](architecture.md#8-m1a-as-built-2e27a83) for M1a as built.
+
 **Sources** (copied into the repo by the first M1a node):
 - `docs/research/m1/explore-opus.md`
 - `docs/research/m1/explore-astra.md`
@@ -555,7 +557,7 @@ These are not new commands:
      keeps click-select and Shift-toggle.
 6. **Group hit promotion** (`Scene::hit`).
    - A click hits the deepest item, then promotes it to the outermost group ancestor that is not *entered*. A group
-     is entered only when a strict descendant is selected. Selecting the group itself keeps it draggable as a unit.
+     is entered only when a strict descendant is selected (`2e27a83`, accepted clarification so §5.4.6 and §5.4.7 agree). Selecting the group itself keeps it draggable as a unit.
    - A double-click (clicks == 2) enters one level.
    - Cmd+click selects the deepest node.
    - Frames are not promoted (the M0 behaviour).
@@ -838,7 +840,7 @@ These are still open in `docs/architecture.md` §7 and `docs/reviews/m0-review.m
 
 | Phase | Scope | Depends on | Acceptance |
 |---|---|---|---|
-| **M1a** (this run) | §5 in full: rotation on all kinds, own `Affine`, normalize (passes 0 and 2), clip chain, oriented selection and rotate zones, rotated resize, Group, group/ungroup/align/distribute, marquee, group promotion, Arrange UI, schema v2, migration chain, M0 fixture, plus the M0 debt in §5.9 | M0 leftovers N3/N4/N7/N8 and the Codex posture fix (done, `3de74c2`, `213d550`) | All §5.8 tests. Four gates green. Lockfiles byte-identical. `docs/agent-api.md` and `docs/architecture.md` updated. Live smoke (`docs/reviews/m1a-smoke.md`) with real pointer drags: rotate, rotated resize, marquee, group/ungroup, align, an M0 file opened, and the user read-only for the new commands under agent control, then Stop. |
+| **M1a** (code + headless QA complete at `2e27a83`; live GUI deferred) | §5 in full: rotation on all kinds, own `Affine`, normalize (passes 0 and 2), clip chain, oriented selection and rotate zones, rotated resize, Group, group/ungroup/align/distribute, marquee, group promotion, Arrange UI, schema v2, migration chain, M0 fixture, plus the M0 debt in §5.9 | M0 leftovers N3/N4/N7/N8 and the Codex posture fix (done, `3de74c2`, `213d550`) | All §5.8 headless tests and four gates passed at `2e27a83`. Lockfiles byte-identical to `ffda8f5`. `docs/agent-api.md` and `docs/architecture.md` updated. Live GUI smoke (`docs/reviews/m1a-smoke.md`, blocked by host display lock) is deferred to the combined post-M1d pass in `docs/reviews/m1-deferred-live-verify.md`. |
 | **M1b** | §6. The IME spike comes first. Then paths, pen, point edit, dashes/caps/joins on all kinds, destructive booleans, lyon + MSAA, inline text editing, schema v3 | M1a transform, normalize, clip chain; U3 and U4 answered | §6 acceptance |
 | **M1c** | §7: layer graph, layer and background blur, shadows on text and paths, opacity isolation (U5), images, `import_image`, schema v4 | M1b path pipeline (masks for path shadows and backdrops); U1, U2, U5 answered | §7 acceptance |
 | **M1d** | §8: auto layout and components, schema v5 | M1a normalize; M1b inline text (editing text in instances); M1c images (overridable fills) | §8 acceptance |
@@ -864,7 +866,7 @@ four gates green and commits.
 | C `m1a-rotation-interaction` | Rotate zones and `Handle::Rotate`; Rotate gesture with Shift snap; rotated resize; multi-node rotate and resize policy for plain nodes; `frame_at` on the oriented box; cursors | §5.4.1–5.4.4 |
 | D1 `m1a-groups-arrange` | Containers API; Group kind; group fit pass 2 and empty-group deletion; `group_nodes`, `ungroup_nodes`, `align_nodes`, `distribute_nodes`; Arrange menu and Inspector row; Layers group rows | §4.3, §5.1, §5.3, §5.6 |
 | D2 `m1a-marquee-selection` | Marquee "Select" gesture; Select All and Alt shortcuts; group hit promotion and `hit_test deep`; multi-node move, resize and rotate including groups | §5.4.5–5.4.8 |
-| E `m1a-live-smoke` | `apple-ship dev` and cua-driver with real drags; fix defects found (each with a test); write `docs/reviews/m1a-smoke.md` | §9 M1a acceptance |
+| E `m1a-live-smoke` | `apple-ship dev` and cua-driver with real drags; fix defects found (each with a test); write `docs/reviews/m1a-smoke.md` (blocked by host display lock; deferred to `docs/reviews/m1-deferred-live-verify.md` after M1d) | §9 M1a acceptance |
 
 The 120-minute budget per node is the reason for splitting rotation into four nodes (B1, B1b, B2, C) and selection
 into two (D1, D2).

@@ -1,6 +1,6 @@
-# Kyanbasu (キャンバス) — Architecture decision record, M0
+# Kyanbasu (キャンバス) — Architecture decision record, M0 and M1a
 
-Status: M0 as built (HEAD `9be75f5`). Sections 0–2 record decisions; §3 is updated to the code, and §7 lists where the code differs from the plan and the open review findings. Agent tool reference: [agent-api.md](agent-api.md). Run and layout: [../README.md](../README.md).
+Status: M0 as built (`9be75f5`) and M1a as built (`2e27a83`, headless QA complete; live GUI checks deferred to [reviews/m1-deferred-live-verify.md](reviews/m1-deferred-live-verify.md)). Sections 0–7 record the M0 design and findings; §8 documents M1a as built against the [M1 architecture decision record](m1-architecture.md). Agent tool reference: [agent-api.md](agent-api.md). Run and layout: [../README.md](../README.md).
 
 Original status: accepted for M0. Sources: three council proposals (`docs/research/explore-opus.md`, `explore-astra.md`,
 `explore-carbon.md`). Each claim below that rests on nsh internals is cited in those files against the installed
@@ -525,8 +525,62 @@ Fixed in M1a
 - **N8** PointerDown filters locked nodes from a multi-selection. Unlocked selected nodes remain
   movable and locked nodes no longer reject the whole press.
 
-Coverage gaps: the undo property test omits
-move/reparent, duplicate and gesture cancel, and nothing tests live format change or atlas trim.
+Remaining M0 render test gaps: live target format change and glyph atlas trim lack dedicated unit tests.
 
-### M1a rotated rendering
-M1a renders node boxes through their world affine in point space. Frame `clip_content` now uses an analytic rounded clip chain, so children of a rounded frame are clipped at its corners. Scissor rectangles remain conservative culling bounds. Shadow offsets are evaluated in node-local space and rotate with the node. Node exports use the rotated node's axis-aligned bounding box. Translation-only text preserves the four horizontal atlas subpixel bins while snapping its pixel origin, and rotated text samples bin zero without snapping. Translation-only outlines and handles snap to device pixels for crisp overlays. Offscreen coverage tests run at Rgba and Bgra formats and at 1×, 1.6× and 2× scales.
+## 8. M1a as built (`2e27a83`)
+
+**Verification status.** M1a implementation and three rounds of adversarial headless QA passed at `2e27a83` (with `../acp-universe` at `06f8428`) on `nsh 0.10.1` and `rustc 1.100.1`:
+- `cargo test --workspace`: 86 passed (core engine 35, core input 28, render 16 including offscreen Metal pixel tests at `Rgba8Unorm`/`Bgra8Unorm` and 1×/1.6×/2× scales, agent unit 2, agent e2e 1, acp 3 + `client` integration binary), 1 ignored (`snapshot::rebuild_10k` release timing probe).
+- `cargo test --manifest-path ext/kyanbasu-native/Cargo.toml`: 3 passed.
+- `nsh check`: clean.
+- `nsh test`: 12/12 passed (9 `App.test.tsx` tests including `MenuProbe` read-only assertions + 3 bridge tests).
+- Lockfiles: upgraded to `nsh 0.10.1` (`nsh-core`, `nsh-gpu`, and `cfg(any())` `nsh-dev =0.10.1`) in `ffda8f5`. Both `Cargo.lock` and `ext/kyanbasu-native/Cargo.lock` are byte-identical from `ffda8f5` through `2e27a83` with a single `wgpu 30.0.2` and zero new external crates.
+- Live desktop GUI verification (`apple-ship dev` / `cua-driver`) was blocked by the locked macOS host display ([reviews/m1a-smoke.md](reviews/m1a-smoke.md)) and is deferred to the combined post-M1d pass tracked in [reviews/m1-deferred-live-verify.md](reviews/m1-deferred-live-verify.md).
+
+**Transform model (`crates/kyanbasu-core/src/geometry.rs`).**
+- Core defines an own 6-element `Affine { a, b, c, d, e, f }` mapping `(u, v) -> (a*u + c*v + e, b*u + d*v + f)` (matching kurbo's `[f64; 6]` coefficient order for M1b).
+- `NodeInit` and `NodePatch` add `rotation: f64` in clockwise degrees (y-down) around the node's unrotated box centre, normalized on write and import to `(-180, 180]` with `-0.0` stored as `0.0`. Non-finite angles fail with `Validation { path: "rotation" }`.
+- `x, y, width, height` remain the unrotated box relative to the parent's unrotated origin. `local(n) = T(x + w/2, y + h/2) * R(theta) * T(-w/2, -h/2)` and `world(n) = world(parent) * local(n)` stay rigid (`SE(2)`), preserving SDF distances, corner radii, stroke widths and font sizes.
+- `move_nodes { preserve_world: true }`, `rotate_nodes { ids, by, pivot? }`, `group_nodes` and `ungroup_nodes` invert the destination parent's world transform so world corners stay invariant across rotated containers.
+- Selection boxes (`Overlay.selection`) are oriented when all top-level selected nodes share a world rotation and fall back to the union world AABB otherwise. Four quarter-annulus corner zones (4–16 view px outside the selection corners) report `Handle::Rotate` (`Cursor::Grab` / `Grabbing`); `Shift` snaps a single node's local rotation or a multi-selection delta to 15°.
+- Single-node rotated resize projects pointer motion onto local axes and keeps the opposite handle (or centre with `Alt`) fixed. Multi-node resize (and group resize, which scales leaf descendants) is exact for uniform scaling and 90°-multiple relative angles, and uses the skew-free approximation `w' = w * hypot(sx * cos phi, sy * sin phi)`, `h' = h * hypot(sx * sin phi, sy * cos phi)` otherwise.
+
+**Schema v2 and migration (`crates/kyanbasu-core/src/file.rs`).**
+- `CURRENT_VERSION` is `2`. Schema v2 adds `rotation` (default `0.0`) and `NodeKind::Group { children }`.
+- `Document::open` parses raw `serde_json::Value`, rejects version `0` or versions above `CURRENT_VERSION` with `Validation { path: "version" }`, runs the `migrate` chain (`v1_to_v2`), and deserializes with `deny_unknown_fields`.
+- `Document::save` writes `version: 2` via temp sibling + `sync_all` + atomic rename.
+- `crates/kyanbasu-core/tests/fixtures/m0-v1.kyan` (captured before any v2 schema change) opens node-by-node through `v1_to_v2`.
+
+**Normalize passes 0 and 2 (`crates/kyanbasu-core/src/document.rs`).**
+- `Document::normalize` runs inside the writer transaction at the end of every non-gesture batch and at `CommitGesture` before history diffing (never mid-gesture), so undo entries capture normalized node snapshots automatically. It also runs once during `open` before recording the saved token so host font differences do not mark opened files dirty.
+- **Pass 0 (auto-sized text):** measures `Text` nodes through `Measure` (`TextService`) and writes laid-out `(width, height)` into `AutoWidth` nodes and `height` into `AutoHeight` nodes (clamped to `>= 0.01`). `Scene::build` retains its laid-out size fallback while a gesture is open.
+- **Pass 2 (group fit and empty-group retirement):** visits groups bottom-up by depth. Empty groups are removed from their parent and added to `retired` in the same transaction. Non-empty groups fit to the local AABB `U` of their direct children's oriented corners, shifting children by `-U.min` and relocating the group's parent-space centre so world positions do not move.
+
+**Analytic clip chain and rotated rendering (`crates/kyanbasu-core/src/snapshot.rs`, `crates/kyanbasu-render/src/{stream.rs,scene.rs,scene.wgsl}`).**
+- Each `Frame` with `clip_content: true` appends a `Clip { inv, size, radii, parent }` entry (radii clamped to `min(w, h) / 2`) uploaded to storage buffer binding 4 (`clips`). `DisplayItem` carries `clip: Option<u32>` (1-based index) plus `clip_aabb: Option<Rect>` for scissor culling.
+- CPU hit-testing (`clip_contains`) walks the full clip chain; the WGSL fragment shader (`clipCoverage`) multiplies analytic rounded-box SDF coverage across up to 8 ancestor clips (deeper chains fall back to the `clip_aabb` scissor for remaining levels).
+- Shapes, analytic drop shadows, glyphs and overlays carry `xform: [f32; 6]`. Translation-only text passes its world origin into `GlyphFrame::run` so the 4 horizontal atlas subpixel bins reflect world x and snaps glyph quad origins to device pixels in the vertex shader; rotated text passes `[0, 0]` (binning by node-local `glyph.x` without pixel-origin snapping) and samples the linear atlas mask under the node's affine transform. Translation-only selection outlines and handles also snap to device pixels.
+- `Region::Node` PNG export crops to the rotated node's world AABB.
+
+**Groups and arrange (`crates/kyanbasu-core/src/{model.rs,document.rs,snapshot.rs}`, `src/panels/{Inspector,Layers}.tsx`, `src/store/{editor,menu}.ts`).**
+- `NodeKind::Group` shares the container interface (`children()`, `children_mut()`, `accepts_child()`) with `Frame` across reparenting, duplication, layer expansion, scene traversal and `.kyan` serialization, while `frame_at`, `clip_content` and `corner_radius` remain frame-only.
+- Groups emit no render instances; children inherit group transform, multiplied opacity, visibility and lock. `NodeInit::validate` rejects fills, stroke, shadow and nonzero radii on groups (`Validation { path: "group" }`), and `create_node` rejects `kind: "group"` (`Validation { path: "children" }`).
+- World geometry (`Document::world_aabb`, and `Scene::build` resolving group bounds in reverse DFS preorder) derives group bounds from descendants so mid-batch commands never observe stale stored boxes. `world_transform` reads through locked descendants so a locked child moves rigidly with an unlocked ancestor group, while `top_level` and `ancestry` still reject locked targets or locked ancestors.
+- Commands: `group_nodes` (inserts at the frontmost member's slot in painter order), `ungroup_nodes` (composes group transform, opacity and visibility into children and retires the group ID), `align_nodes` (`left|center|right|top|middle|bottom` against `selection` or `parent` world AABBs) and `distribute_nodes` (`horizontal|vertical` with equal AABB gaps or explicit `spacing`).
+- Group hit promotion (`Scene::promote`): pointer hits and `hit_test` (when `deep` is false) promote to the outermost unentered group ancestor. `entered` is seeded only from **strict ancestors** of the current selection (`2e27a83`), so clicking and dragging an already-selected group moves it as a unit. Double-click enters one level; `Cmd+click` or `hit_test { deep: true }` hits the deepest leaf.
+- UI surfaces: Inspector `Rotation °` field and `Arrange` section, the `Arrange` application menu (Group `Cmd+G`, Ungroup `Shift+Cmd+G`, Align ×6, Distribute ×2, Rotate 90° CW/CCW), `Edit -> Select All`, expandable group rows in `Layers`, and canvas-only `Cmd+A`, `Alt+A/H/D/W/V/S` and `Alt+Shift+H/V` shortcuts (`canvas.rs` `capture_keys`). Every new UI control and menu item is disabled when `!canEdit()`.
+
+**Marquee selection (`crates/kyanbasu-core/src/tools.rs`).**
+- A Select-tool press on empty canvas, or a drag of `>= 2` view points starting on the body of an unselected root frame that has children, opens a `"Select"` gesture (`Action::Marquee`) and renders the `MARQUEE` overlay (1 px accent outline + 10% fill).
+- Candidates exclude hidden and locked nodes; groups participate as units; a root frame matches as a unit only when the marquee contains its entire AABB, otherwise its direct children are tested. Hits use 4-axis SAT between the marquee world AABB and each candidate's oriented box.
+- `Shift` adds to the press-time selection; `Escape`, `PointerCancel` or lost pointer-up cancels the gesture and restores the press-time selection; `acquire` returns `busy { gesture_label: "Select" }` while active; committing produces no undo entry. Viewer input while an agent controls keeps click and `Shift`-toggle selection without marquee.
+
+**Visible changes for M0 documents (`docs/m1-architecture.md` §12 U6, accepted).**
+1. Rounded frames with `clip_content: true` clip child shapes and glyphs at the rounded corners rather than at the axis-aligned bounding rectangle.
+2. Dragging `>= 2` view points on the body of an unselected root frame with children starts a marquee selection instead of moving the frame (a click without a drag still selects the frame, and dragging a selected frame moves it).
+3. Drop shadow `(x, y)` offsets live in node-local coordinates and rotate with the node.
+4. Opening an M0 v1 file runs normalize pass 0 on auto-sized text (without marking the document dirty), and saving writes schema `version: 2`.
+
+**M0 findings fixed before and during M1a.**
+- **N3–N9 and undo proptest coverage:** all seven remaining M0 review items (N3 opacity-scrub control protection, N4 transient zoom glyph reuse, N5 clean initial `"Dusk"` demo state, N6 `expected_rev` doc comment, N7 lock-free file I/O with post-read control/generation check, N8 locked-node filtering on multi-selection drag, N9 shape batching independent of glyph atlas pages) and the undo proptest coverage for move/reparent, duplicate, gesture cancel, rotate, group, ungroup and align are resolved as listed in §7 (`3de74c2`, `fd77369`, `732847a`).
+- **Codex strict config origin (`../acp-universe` `fcfe1d0` and `06f8428`, `kyanbasu` `9e57281` and `213d550`):** `acp-codex` dropped the CLI `0.178.0` version pin in strict mode while hardening `check_config` so every disabled direct-tool flag in `config/read` must originate exclusively from the `sessionFlags` layer (rejecting tool overrides from managed or user layers). `kyanbasu-acp` (`213d550`) added test coverage confirming that a mid-session posture violation cancels pending permission requests and closes the session.

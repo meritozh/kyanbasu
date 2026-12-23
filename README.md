@@ -4,21 +4,24 @@ Kyanbasu is a macOS design tool in the spirit of Figma. You draw frames, rectang
 canvas. Ask Claude or Codex to edit the open document from the Agent panel, or connect an external MCP client.
 The UI and agents share one Rust command layer and undo history. Only one controller can edit at a time.
 
-Status: M0. Axis-aligned shapes, solid and gradient fills, one stroke, corner radius, opacity, one drop shadow,
-text (parley layout, own glyph atlas), selection, move, resize, reorder, pan, zoom, undo/redo, `.kyan` save and
-open, PNG export. See [docs/architecture.md](docs/architecture.md) for scope and non-goals.
+Status: M1a (headless QA complete at `2e27a83`; live GUI verification deferred to [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)).
+Shapes and frames with rotation and analytic rounded clipping, groups, solid and gradient fills, one stroke, corner
+radius, opacity, one drop shadow, text (parley layout, own glyph atlas), single and multi-selection, marquee
+selection, move, rotated resize, reorder, align and distribute, pan, zoom, undo/redo, `.kyan` v2 save and open
+(with M0 v1 migration), PNG export. See [docs/architecture.md](docs/architecture.md) and
+[docs/m1-architecture.md](docs/m1-architecture.md) for scope and non-goals.
 
-- App shell (toolbar, layers panel, inspector): TSX with [nsh](https://nsh.dev) 0.10.
+- App shell (toolbar, layers panel, inspector): TSX with [nsh](https://nsh.dev) 0.10.1.
 - Core, renderer, agent server: Rust. The canvas is an nsh `gpuView` drawn with wgpu 30 over Metal.
 - Agent interface: [docs/agent-api.md](docs/agent-api.md).
 
 ## Prerequisites
 
 - macOS with a Metal GPU.
-- `nsh` 0.10.x (the repo pins `>=0.10, <0.11`; tested with 0.10.1).
+- `nsh` 0.10.1 (`nsh.json` specifies `>=0.10, <0.11`; `nsh-core`, `nsh-gpu` and `nsh-dev` use 0.10.1).
 - Rust 1.96 or newer (parley 0.14 requires it; tested with 1.100.1).
 - A sibling [acp-universe](https://github.com/meritozh/acp-universe) checkout at `../acp-universe`
-  containing `7de71667d3d2d924fb0b7096090cf04c55cafa51` or later for the Rust path dependencies.
+  containing `06f8428` or later for the Rust path dependencies.
 - `apple-ship` for running, signing and packaging.
 - An Apple signing identity for `deploy` and `ship`. Check with `apple-ship account`.
 
@@ -101,7 +104,7 @@ crates/kyanbasu-render/   wgpu scene renderer, glyph atlas (swash + etagere), of
 crates/kyanbasu-agent/    MCP server on a Unix socket, stdio bridge, CLI client
 crates/kyanbasu-acp/      agent panel client, SDK connection lifecycle, permissions and transcript
 ext/kyanbasu-native/      nsh native module: Canvas component, `Kyanbasu` TSX module, --mcp / --cli entry
-docs/                     architecture.md, agent-api.md, research/ (design proposals)
+docs/                     architecture.md, m1-architecture.md, agent-api.md, agent-panel.md, reviews/, research/
 ```
 
 `crates/*` is one Cargo workspace; `ext/kyanbasu-native` has its own workspace and lockfile and links the crates by
@@ -109,9 +112,13 @@ path. `crates/kyanbasu-core` has no nsh or wgpu dependency.
 
 ## Using the app
 
-Tools: `V` select, `F` frame, `R` rectangle, `O` ellipse, `T` text, `H` hand. `Delete` removes the selection, arrows
-nudge 1 pt (10 with Shift), `Esc` cancels a drag, hold `Space` to pan. Scroll pans; Cmd + scroll or pinch zooms. Undo,
-redo, open and save are in the File and Edit menus. Edit text content in the inspector (on-canvas text editing is
-not in M0).
+Tools: `V` select, `F` frame, `R` rectangle, `O` ellipse, `T` text, `H` hand. Drag empty canvas (or ≥ 2 pt on an
+unselected root frame with children) to marquee-select (`Shift` adds). Drag outside a selection corner to rotate
+(`Shift` snaps to 15°). `Cmd+G` groups, `Shift+Cmd+G` ungroups, double-click enters a group one level and `Cmd+click`
+selects the deepest node. On the canvas, `Cmd+A` selects siblings or roots, `Alt+A/H/D/W/V/S` aligns
+left/center/right/top/middle/bottom, and `Alt+Shift+H/V` distributes horizontally or vertically. `Delete` removes the
+selection, arrows nudge 1 pt (10 with Shift), `Esc` cancels a drag, hold `Space` to pan. Scroll pans; Cmd + scroll or
+pinch zooms. Undo, redo, open, save and arrange actions are in the File, Edit and Arrange menus. Edit text content in
+the inspector (inline on-canvas text editing lands in M1b).
 
 The app opens with a demo frame, "Dusk".

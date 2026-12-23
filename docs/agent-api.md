@@ -471,6 +471,7 @@ For validation failures, inspect `error.kind.validation.path`.
 | `version` | Unsupported file version. For “saved by a newer Kyanbasu”, open with a newer build. |
 | `group` | Groups cannot have fills, stroke, shadow or nonzero corner radii. |
 | `children` | Direct `create_node` of a group or with populated children. Use `group_nodes` or create children separately. |
+| `id` | Node ID (in `create_node` or `group_nodes`) must be 1–64 ASCII alphanumeric, `_` or `-` characters. |
 | `ids` | Invalid selection, including non-groups for ungroup or fewer than three nodes for automatic distribution (two with explicit spacing). |
 | `to` | Parent alignment requested for a root. |
 | `by`, `pivot` | Rotation angle and world pivot coordinates must be finite. |
@@ -489,7 +490,7 @@ layout failures, `io` for PNG write failures and `internal` for a failed worker 
 
 ### M1a rotation and export notes
 
-Dragging a `rotate` handle opens one `Rotate` gesture and creates one undo entry. Rotation is clockwise degrees in y-down space around the oriented box centre. Shift snaps a single node's absolute angle, or a multi-selection delta, to 15 degrees. A rotated single-node resize projects the pointer into local axes and keeps the opposite handle fixed. Multi-node resize keeps uniform and 90-degree-relative members exact. Other relative angles use the approximation `w' = w·hypot(sx·cosφ, sy·sinφ)` and `h' = h·hypot(sx·sinφ, sy·cosφ)` with rotation unchanged, so no skew is introduced.
+Dragging a `rotate` handle opens one `Rotate` gesture and creates one undo entry. Rotation is clockwise degrees in y-down space around the oriented box centre. Shift snaps a single node's local rotation angle, or a multi-selection delta, to 15 degrees. A rotated single-node resize projects the pointer into local axes and keeps the opposite handle fixed. Multi-node resize keeps uniform and 90-degree-relative members exact. Other relative angles use the approximation `w' = w·hypot(sx·cosφ, sy·sinφ)` and `h' = h·hypot(sx·sinφ, sy·cosφ)` with rotation unchanged, so no skew is introduced.
 Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. `export_png` for a rotated node uses the axis-aligned bounds of its four transformed corners.
 
 ### Groups and arrange
@@ -516,7 +517,7 @@ For example, a deterministic agent batch is
 ```
 
 The same JSON is accepted by the CLI as `Kyanbasu --cli call dispatch '<json>'`.
-Translation-only text keeps the four horizontal atlas subpixel bins and snaps its pixel origin. Rotated text uses bin zero with linear mask sampling. Selection outlines and handles also snap in pixel space when their transform is translation-only, while rotated outlines retain their oriented geometry.
+Translation-only text computes the four horizontal atlas subpixel bins from world x and snaps glyph quad origins to device pixels. Rotated text computes horizontal subpixel bins from node-local glyph x without pixel-origin snapping and samples the atlas mask bilinearly. Selection outlines and handles also snap in pixel space when their transform is translation-only, while rotated outlines retain their oriented geometry.
 
 ### Marquee selection and group promotion
 
@@ -531,5 +532,5 @@ recovery cancel it and restore the press-time selection. Marquee changes never c
 surface keeps click and Shift-toggle selection and does not open a marquee.
 
 `hit_test` accepts optional `deep: true`. The default canvas hit promotes a child hit to the outermost group
-with no selected descendant. Selecting the group itself keeps it draggable as a unit. Handle hits retain their selected target. A
+with no selected strict descendant (so without `deep: true`, `hit_test` depends on the current selection). Selecting the group itself keeps it draggable as a unit. Handle hits retain their selected target. A
 double-click enters one level and Cmd-click (or `deep: true`) returns the deepest hit. Shift toggles the promoted id.
