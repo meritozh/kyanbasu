@@ -38,6 +38,7 @@ pub(crate) fn image_bytes(text: &str) -> ResultOf<Vec<u8>> {
 
 const MAX_SIDE: u32 = 8192;
 
+#[derive(Debug)]
 pub struct ImageData {
     pub width: u32,
     pub height: u32,

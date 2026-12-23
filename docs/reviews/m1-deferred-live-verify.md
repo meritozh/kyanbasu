@@ -74,3 +74,8 @@ _Pending M1d headless implementation and QA; live checks will be populated by th
 - [ ] On the live Metal canvas, scrub layer and background blur while panning and zooming. Inspect rounded rotated masks, path holes, text, and clipped descendants. Verify sharp selection handles, caret and pen overlays throughout.
 - [ ] Adjust opacity on frames and groups with overlapping opaque children. Check that overlaps stay uniform, including after undo/redo.
 - [ ] Rotate shadowed text and paths, change spread and offset, then compare the exported node PNG with the canvas for complete blur and shadow tails.
+
+## M1c — Image rendering (deferred until after M1d)
+
+- [ ] Import PNG and JPEG photos. Compare fill, fit, transformed crop and tile on the live canvas at different zoom levels and display densities. Check tile seams and minification while panning.
+- [ ] Compare canvas and PNG export for a rotated rounded photo with stroke and shadow, an image-filled path clipped by a rotated frame, and stacked fills with blur and isolated opacity. Save, reopen and compare again.

@@ -1,4 +1,5 @@
 mod effects;
+mod images;
 use crate::atlas::Atlas;
 use crate::stream::{self, Batch, Brush, Instance, Stop, Stream};
 use bytemuck::Pod;
@@ -246,6 +247,7 @@ pub struct SceneRenderer {
     batches: Vec<Batch>,
     ops: Vec<stream::Op>,
     effects: effects::Effects,
+    images: images::Images,
     rev: Option<u64>,
     list: Weak<Vec<DisplayItem>>,
     overlay: Vec<Instance>,
@@ -277,6 +279,7 @@ impl SceneRenderer {
             batches: vec![],
             ops: vec![],
             effects: Default::default(),
+            images: Default::default(),
             rev: None,
             list: Weak::new(),
             overlay: vec![],
@@ -353,7 +356,16 @@ impl SceneRenderer {
             || self.instances.size() < ((end + overlay.len()) * size_of::<Instance>()) as u64;
         if changed {
             let mut frame = self.atlas.frame(device, queue, density, reuse);
-            let stream = Stream::build(device, &mut self.meshes, snapshot, projection, &mut frame);
+            let mut stream =
+                Stream::build(device, &mut self.meshes, snapshot, projection, &mut frame);
+            self.images.prepare(
+                device,
+                queue,
+                encoder,
+                &self.pipelines.single.get_bind_group_layout(1),
+                snapshot,
+                &mut stream,
+            );
             self.text_view = stream.has_text.then_some(text_view);
             self.atlas.trim();
             self.ops = stream.ops;
@@ -517,7 +529,10 @@ fn draw_batches(
         }
         // The pipeline requires a binding even for an initial shape-only draw.
         let required = batch.page.or(page).unwrap_or(0);
-        if page != Some(required) {
+        if let Some(image) = &batch.image {
+            scene.set_bind_group(1, image, &[]);
+            page = None;
+        } else if page != Some(required) {
             scene.set_bind_group(1, atlas.binding(required), &[]);
             page = Some(required);
         }

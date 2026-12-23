@@ -396,7 +396,7 @@ impl Session {
         if Arc::ptr_eq(&previous.document, doc) {
             previous.scene()
         } else {
-            Scene::build(doc, &mut self.text.lock(), &self.fonts)
+            Scene::build(doc, &mut self.text.lock(), &self.fonts, &self.images)
         }
     }
     pub fn import_image(&self, origin: Origin, input: ImportImage) -> ResultOf<ImportedImage> {

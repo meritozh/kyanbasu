@@ -67,10 +67,11 @@ const _: () = assert!(std::mem::size_of::<Instance>() == 112);
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Brush {
     axis: [f32; 4],
+    pub image: [f32; 4],
     first: u32,
     count: u32,
     color: u32,
-    radial: u32,
+    mode: u32,
 }
 
 #[repr(C)]
@@ -80,7 +81,15 @@ pub(super) struct Stop {
     color: u32,
 }
 
+pub(super) struct ImageDraw {
+    pub batch: usize,
+    pub brush: usize,
+    pub hash: String,
+    pub tile: bool,
+}
+
 pub(super) struct Batch {
+    pub image: Option<nsh_gpu::wgpu::BindGroup>,
     pub mesh: Option<Mesh>,
     pub page: Option<usize>,
     pub clip: Option<Rect>,
@@ -89,6 +98,7 @@ pub(super) struct Batch {
 
 #[derive(Default)]
 pub(super) struct Stream {
+    pub images: Vec<ImageDraw>,
     pub instances: Vec<Instance>,
     pub brushes: Vec<Brush>,
     pub stops: Vec<Stop>,
@@ -111,11 +121,12 @@ fn rgba(hex: &str) -> u32 {
 impl Brush {
     fn solid(color: &str) -> Self {
         Self {
+            image: [0.; 4],
             axis: [0.; 4],
             first: 0,
             count: 0,
             color: rgba(color),
-            radial: 0,
+            mode: 0,
         }
     }
 }
@@ -123,7 +134,37 @@ impl Brush {
 impl Stream {
     fn paint(&mut self, paint: &Paint) {
         let brush = match paint {
-            Paint::Image { .. } => Brush::solid("#00000000"),
+            Paint::Image {
+                image,
+                scale_mode,
+                transform,
+                opacity,
+            } => {
+                use kyanbasu_core::ImageScaleMode::*;
+                let [a, b, c, d, e, f] = transform
+                    .unwrap_or([1., 0., 0., 1., 0., 0.])
+                    .map(|n| n as f32);
+                self.images.push(ImageDraw {
+                    batch: self.batches.len(),
+                    brush: self.brushes.len(),
+                    hash: image.clone(),
+                    tile: *scale_mode == Tile,
+                });
+                self.barrier = true;
+                Brush {
+                    axis: [a, b, c, d],
+                    image: [e, f, 0., 0.],
+                    mode: match scale_mode {
+                        Fill => 2,
+                        Fit => 3,
+                        Crop => 4,
+                        Tile => 5,
+                    },
+                    color: opacity.to_bits(),
+                    first: 0,
+                    count: 0,
+                }
+            }
             Paint::Solid { color } => Brush::solid(color),
             Paint::LinearGradient { from, to, stops }
             | Paint::RadialGradient { from, to, stops } => {
@@ -133,11 +174,12 @@ impl Stream {
                     color: rgba(&s.color),
                 }));
                 Brush {
+                    image: [0.; 4],
                     axis: [from[0], from[1], to[0], to[1]],
                     first,
                     count: stops.len() as u32,
                     color: 0,
-                    radial: matches!(paint, Paint::RadialGradient { .. }) as u32,
+                    mode: matches!(paint, Paint::RadialGradient { .. }) as u32,
                 }
             }
         };
@@ -159,19 +201,24 @@ impl Stream {
             batch.range.end += 1;
         } else {
             self.batches.push(Batch {
+                image: None,
                 mesh: None,
                 page,
                 clip,
                 range: start..start + 1,
             });
         }
-        self.barrier = false;
+        self.barrier = self
+            .images
+            .last()
+            .is_some_and(|draw| draw.batch + 1 == self.batches.len());
     }
 
     fn path(&mut self, instance: Instance, clip: Option<Rect>, mesh: &Mesh) {
         let start = self.instances.len() as u32;
         self.instances.push(instance);
         self.batches.push(Batch {
+            image: None,
             mesh: Some(mesh.clone()),
             page: None,
             clip,
@@ -197,7 +244,14 @@ impl Stream {
             let mut cursor = Some(node);
             while let Some(n) = cursor {
                 if radius(n.layer_blur) > 0.
-                    || (matches!(n.kind, NodeKind::Group { .. } | NodeKind::Frame { .. })
+                    || ((matches!(n.kind, NodeKind::Group { .. } | NodeKind::Frame { .. })
+                        || n.fills
+                            .iter()
+                            .chain(n.stroke.iter().map(|s| &s.paint))
+                            .filter(|p| matches!(p, Paint::Image { .. }))
+                            .take(2)
+                            .count()
+                            > 1)
                         && n.opacity < 1.)
                 {
                     chain.push(n);
@@ -407,20 +461,41 @@ impl Stream {
             stream.push(shadow, item.clip_aabb);
         }
         shape.first = stream.brushes.len() as u32;
-        shape.count = node.fills.len() as u32;
         shape.xform = item.transform.coefficients().map(|v| v as f32);
         shape.clip = item.clip.unwrap_or(0);
-        for fill in &node.fills {
-            stream.paint(fill);
-        }
-        if path || node.stroke.as_ref().is_some_and(|s| !s.dash.is_empty()) {
-            let meshes = current.take_or_build(cache, device, node);
-            if shape.count > 0 {
-                if !path {
-                    stream.push(shape, item.clip_aabb);
-                } else if let Some(fill) = &meshes.fill {
-                    stream.path(shape, item.clip_aabb, fill);
+        let meshes = (path || node.stroke.as_ref().is_some_and(|s| !s.dash.is_empty()))
+            .then(|| current.take_or_build(cache, device, node));
+        let path_fill = meshes
+            .as_ref()
+            .filter(|_| path)
+            .and_then(|m| m.fill.as_ref());
+        let emit = |stream: &mut Stream, shape: Instance| {
+            if let Some(fill) = path_fill {
+                stream.path(shape, item.clip_aabb, fill);
+            } else {
+                stream.push(shape, item.clip_aabb);
+            }
+        };
+        // Each draw binds one texture. Preserve paint order and group opacity
+        // when a second image requires another draw.
+        let mut has_image = false;
+        if !path || path_fill.is_some() {
+            for fill in &node.fills {
+                if matches!(fill, Paint::Image { .. }) {
+                    if has_image {
+                        emit(stream, shape);
+                        shape.first = stream.brushes.len() as u32;
+                        shape.count = 0;
+                    }
+                    has_image = true;
                 }
+                stream.paint(fill);
+                shape.count += 1;
+            }
+        }
+        if let Some(meshes) = meshes {
+            if shape.count > 0 {
+                emit(stream, shape);
             }
             if let (Some(s), Some(stroke)) = (&node.stroke, &meshes.stroke) {
                 shape.first = stream.brushes.len() as u32;
@@ -430,7 +505,12 @@ impl Stream {
             }
             return;
         }
-        if let Some(s) = &node.stroke {
+        if let Some(s) = node.stroke.as_ref().filter(|s| s.width > 0.) {
+            if has_image && matches!(s.paint, Paint::Image { .. }) {
+                emit(stream, shape);
+                shape.first = stream.brushes.len() as u32;
+                shape.count = 0;
+            }
             shape.stroke = s.width;
             shape.outer = match s.align {
                 StrokeAlign::Inside => 0.,

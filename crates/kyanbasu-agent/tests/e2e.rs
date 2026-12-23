@@ -512,6 +512,8 @@ async fn exercise(path: &Path, session: &Session) {
     let bad = error(&client, "import_image", json!({"data":"R0lGODlh"})).await;
     assert_eq!(bad["kind"]["validation"]["path"], "image.format");
 
+    image_roundtrip(&client, path.with_extension("images.kyan")).await;
+
     let (stdin, input) = duplex(256);
     let (output, stdout) = duplex(256);
     let socket = UnixStream::connect(path).await.unwrap();
@@ -722,4 +724,50 @@ fn probe(bytes: Vec<u8>) {
         (80..110).any(|y| (30..190).any(|x| pixel(x, y)[1] > 150)),
         "no Japanese text ink"
     );
+}
+
+async fn image_roundtrip(client: &Client<'_>, file: PathBuf) {
+    use kyanbasu_render::{Offscreen, Region};
+    let mut exports = Vec::new();
+    for bytes in [
+        include_bytes!("../../kyanbasu-core/tests/fixtures/quadrants.png").as_slice(),
+        include_bytes!("../../kyanbasu-core/tests/fixtures/quadrants.jpeg").as_slice(),
+    ] {
+        let photo = ok(
+            client,
+            "import_image",
+            json!({"data":BASE64_STANDARD.encode(bytes)}),
+        )
+        .await;
+        let id = photo["node_id"].as_str().unwrap().to_owned();
+        let result = call(
+            client,
+            "export_png",
+            json!({"region":{"type":"node","id":id},"scale":1}),
+        )
+        .await;
+        let image = result.content.iter().find_map(|c| c.as_image()).unwrap();
+        let png = BASE64_STANDARD.decode(&image.data).unwrap();
+        let mut reader = png::Decoder::new(Cursor::new(&png)).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((info.width, info.height), (64, 32));
+        let red = &pixels[(8 * 64 + 8) * 4..][..4];
+        assert!(red[0] > 245 && red[1] < 10 && red[2] < 10 && red[3] == 255);
+        exports.push((id, png));
+    }
+    ok(client, "save", json!({"path":file})).await;
+    let fresh = Session::new();
+    fresh
+        .dispatch(Origin::Ui, vec![Command::Open { path: file }], None)
+        .unwrap();
+    let snapshot = fresh.snapshot();
+    assert_eq!(snapshot.document.version, 4);
+    let mut exporter = Offscreen::new(fresh.fonts());
+    for (id, original) in exports {
+        let reopened = exporter
+            .render_png(&snapshot, Region::Node { id, padding: 0. }, 1., None)
+            .unwrap();
+        assert_eq!(original, reopened.bytes);
+    }
 }

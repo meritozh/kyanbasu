@@ -164,6 +164,8 @@ pub struct RenderSnapshot {
     pub state: EditorState,
     pub meta: DocMeta,
     pub history: History,
+    /// Pin decoded data until outstanding renders finish, even across save-time GC.
+    pub images: Arc<HashMap<String, Arc<ImageData>>>,
     pub display_list: Arc<Vec<DisplayItem>>,
     pub clips: Arc<Vec<Clip>>,
     pub overlay: Overlay,
@@ -185,6 +187,7 @@ struct Geometry {
 }
 #[derive(Default)]
 pub(crate) struct Scene {
+    images: Arc<HashMap<String, Arc<ImageData>>>,
     list: Arc<Vec<DisplayItem>>,
     geometry: Arc<HashMap<NodeId, Geometry>>,
     clips: Arc<Vec<Clip>>,
@@ -230,7 +233,12 @@ fn effect_bounds(n: &Node, transform: Affine, r: Rect) -> Rect {
 }
 
 impl Scene {
-    pub fn build(doc: &Document, text: &mut Option<TextService>, fonts: &FontRegistry) -> Self {
+    pub fn build(
+        doc: &Document,
+        text: &mut Option<TextService>,
+        fonts: &FontRegistry,
+        store: &ImageStore,
+    ) -> Self {
         let mut list = Vec::with_capacity(doc.nodes.len());
         let mut geometry = HashMap::with_capacity(doc.nodes.len());
         let mut clips = Vec::new();
@@ -392,6 +400,12 @@ impl Scene {
             g.visual_bounds = layer_bounds(n, g.visual_bounds);
         }
         Self {
+            images: Arc::new(
+                list.iter()
+                    .flat_map(|item| item.node.image_refs())
+                    .filter_map(|hash| store.get(hash).map(|data| (hash.clone(), data)))
+                    .collect(),
+            ),
             list: Arc::new(list),
             geometry: Arc::new(geometry),
             clips: Arc::new(clips),
@@ -574,6 +588,7 @@ impl Scene {
             state,
             meta,
             history,
+            images: self.images.clone(),
             display_list: self.list.clone(),
             clips: self.clips.clone(),
             geometry: self.geometry.clone(),
@@ -588,6 +603,7 @@ impl RenderSnapshot {
 
     pub(crate) fn scene(&self) -> Scene {
         Scene {
+            images: self.images.clone(),
             list: self.display_list.clone(),
             geometry: self.geometry.clone(),
             clips: self.clips.clone(),
@@ -967,7 +983,7 @@ fn rebuild_10k() {
     let mut samples = vec![];
     for _ in 0..51 {
         let start = Instant::now();
-        let scene = black_box(Scene::build(doc, &mut text, &fonts));
+        let scene = black_box(Scene::build(doc, &mut text, &fonts, &ImageStore::default()));
         samples.push(start.elapsed());
         assert_eq!(scene.list.len(), 10000);
     }

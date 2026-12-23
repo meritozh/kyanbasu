@@ -27,10 +27,11 @@ struct Instance {
 struct Clip { inv0: vec4f, inv1: vec4f, size: vec2f, size_pad: vec2f, radii: vec4f, parent: u32, pad0: u32, pad1: u32, pad2: u32 }
 struct Brush {
     axis: vec4f,
+    image: vec4f,
     first: u32,
     count: u32,
     color: u32,
-    radial: u32,
+    mode: u32, // solid/linear, radial, fill, fit, crop, tile
 }
 struct Stop { offset: f32, color: u32 }
 
@@ -182,12 +183,32 @@ fn premul(color: u32) -> vec4f {
 
 fn paint(index: u32, p: vec2f, size: vec2f) -> vec4f {
     let b = brushes[index];
+    if b.mode >= 2u {
+        let natural = b.image.zw;
+        let ratio = size / natural;
+        var extent = size;
+        var matrix = mat2x2f(1.,0.,0.,1.);
+        var offset = vec2f(0.);
+        if b.mode <= 3u {
+            extent = natural * select(min(ratio.x,ratio.y),max(ratio.x,ratio.y),b.mode == 2u);
+            offset = 0.5*(1.-size/extent);
+        } else {
+            if b.mode == 5u { extent = natural*camera.zoom; }
+            matrix = mat2x2f(b.axis.xy,b.axis.zw);
+            offset = b.image.xy;
+        }
+        let uv = matrix*(p/extent)+offset;
+        if b.mode != 5u && (any(uv < vec2f(0.)) || any(uv > vec2f(1.))) { return vec4f(0.); }
+        // Explicit gradients remain valid inside a variable-length fill loop.
+        let step = 1./extent;
+        return textureSampleGrad(atlas,atlasSampler,uv,matrix[0]*step.x,matrix[1]*step.y)*bitcast<f32>(b.color);
+    }
     if b.count == 0u { return premul(b.color); }
     let axis = (b.axis.zw-b.axis.xy)*size;
     let delta = p-b.axis.xy*size;
     let denom = max(dot(axis,axis),1e-20);
     var t = dot(delta,axis)/denom;
-    if b.radial != 0u { t = length(delta)/sqrt(denom); }
+    if b.mode != 0u { t = length(delta)/sqrt(denom); }
     var prev = stops[b.first];
     for(var j=1u; j<b.count; j++) {
         let next = stops[b.first+j];
