@@ -17,6 +17,7 @@ mod image;
 pub use image::*;
 mod inline;
 pub use inline::*;
+mod layout;
 mod model;
 mod paint_edit;
 mod path;

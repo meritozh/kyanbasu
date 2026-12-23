@@ -75,4 +75,6 @@ Headless baseline: **passed at `bc56356`** (`5b24e3c..bc56356`; `../acp-universe
 
 ## M1d — Auto layout, components, schema v5
 
-_Pending M1d headless implementation and QA; live checks will be populated by the M1d docs node prior to the combined live verification pass._
+- [ ] Open scratch copies of all four v1–v4 fixtures, save as v5 and reopen. Check the v4 ring hole and dashes, rotated rounded clip, isolated opacity, text shadow, both blurs and all four image modes.
+- [ ] Resize a nested layout frame with fill-width text and hug height. Check wrapping, padding, rotated child bounds, hidden and absolute children, and min/max constraints against agent reads after gesture commit. Undo and redo, then save and reopen.
+- [ ] With an external agent in control, verify layout editing is disabled. Stop the agent and verify local editing resumes.

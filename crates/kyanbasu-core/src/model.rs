@@ -222,6 +222,66 @@ pub enum Kind {
     Path,
     Text,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutDirection {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrimaryAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CounterAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SizingMode {
+    #[default]
+    Fixed,
+    Hug,
+    Fill,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutPositioning {
+    #[default]
+    Auto,
+    Absolute,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutoLayout {
+    pub direction: LayoutDirection,
+    pub gap: f64,
+    pub padding: [f64; 4],
+    pub primary_align: PrimaryAlign,
+    pub counter_align: CounterAlign,
+    pub wrap: bool,
+    pub counter_gap: f64,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct LayoutSizing {
+    pub horizontal: SizingMode,
+    pub vertical: SizingMode,
+}
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 fn yes() -> bool {
     true
 }
@@ -243,6 +303,8 @@ pub enum NodeKind {
         fill_rule: FillRule,
     },
     Frame {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<AutoLayout>,
         #[serde(default)]
         children: Vec<NodeId>,
         #[serde(default = "yes")]
@@ -312,6 +374,18 @@ impl NodeKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct NodeInit {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub layout_sizing: LayoutSizing,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub layout_positioning: LayoutPositioning,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub min_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub max_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub min_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub max_height: Option<f64>,
     #[serde(flatten)]
     pub kind: NodeKind,
     pub name: String,
@@ -336,6 +410,12 @@ pub struct NodeInit {
 impl Default for NodeInit {
     fn default() -> Self {
         Self {
+            layout_sizing: Default::default(),
+            layout_positioning: Default::default(),
+            min_width: Default::default(),
+            max_width: Default::default(),
+            min_height: Default::default(),
+            max_height: Default::default(),
             kind: NodeKind::Rectangle,
             name: String::new(),
             x: 0.,
@@ -381,6 +461,20 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct NodePatch {
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
+    pub layout: Option<Option<AutoLayout>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout_sizing: Option<LayoutSizing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout_positioning: Option<LayoutPositioning>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
+    pub min_width: Option<Option<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
+    pub max_width: Option<Option<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
+    pub min_height: Option<Option<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
+    pub max_height: Option<Option<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -435,6 +529,13 @@ pub struct NodePatch {
     pub sizing: Option<TextSizing>,
 }
 impl NodeInit {
+    pub fn layout(&self) -> Option<AutoLayout> {
+        match self.kind {
+            NodeKind::Frame { layout, .. } => layout,
+            _ => None,
+        }
+    }
+
     pub(crate) fn normalize_rotation(&mut self) -> ResultOf<()> {
         self.rotation = normalize_rotation(self.rotation)?;
         Ok(())
@@ -450,6 +551,31 @@ impl NodeInit {
                 crate::ErrorKind::Locked,
                 "unlock the node first",
             ));
+        }
+        if let Some(value) = p.layout_sizing { self.layout_sizing = value; }
+        if let Some(value) = p.layout_positioning { self.layout_positioning = value; }
+        if let Some(value) = p.min_width { self.min_width = value; }
+        if let Some(value) = p.max_width { self.max_width = value; }
+        if let Some(value) = p.min_height { self.min_height = value; }
+        if let Some(value) = p.max_height { self.max_height = value; }
+        if let Some(value) = p.layout {
+            if let NodeKind::Frame { layout, .. } = &mut self.kind {
+                *layout = value;
+            } else {
+                require(value.is_none(), "layout")?;
+            }
+        }
+        if p.width.is_some() && self.layout_sizing.horizontal != SizingMode::Fixed {
+            self.layout_sizing.horizontal = SizingMode::Fixed;
+            if let NodeKind::Text { sizing: sizing @ TextSizing::AutoWidth, .. } = &mut self.kind {
+                *sizing = TextSizing::AutoHeight;
+            }
+        }
+        if p.height.is_some() && self.layout_sizing.vertical != SizingMode::Fixed {
+            self.layout_sizing.vertical = SizingMode::Fixed;
+            if let NodeKind::Text { sizing, .. } = &mut self.kind {
+                *sizing = TextSizing::Fixed;
+            }
         }
         if let Some(value) = p.name {
             self.name = value;
@@ -572,6 +698,20 @@ impl NodeInit {
         self.validate()
     }
     pub fn validate(&self) -> ResultOf<()> {
+        let valid = |v: f64| v.is_finite() && v >= 0.;
+        if let Some(l) = self.layout() {
+            require(valid(l.gap) && valid(l.counter_gap) && l.padding.into_iter().all(valid), "layout")?;
+        }
+        if [self.layout_sizing.horizontal, self.layout_sizing.vertical].contains(&SizingMode::Hug) {
+            require(self.layout().is_some() || matches!(self.kind, NodeKind::Text { .. }), "layout_sizing")?;
+        }
+        for (min, max, lo, hi) in [
+            (self.min_width, self.max_width, "min_width", "max_width"),
+            (self.min_height, self.max_height, "min_height", "max_height"),
+        ] {
+            require(min.is_none_or(valid), lo)?;
+            require(max.is_none_or(valid) && min.zip(max).is_none_or(|(a,b)| a <= b), hi)?;
+        }
         for (path, value) in [
             ("x", self.x),
             ("y", self.y),

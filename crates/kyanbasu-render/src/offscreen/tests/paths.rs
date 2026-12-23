@@ -121,6 +121,7 @@ fn dashed_primitives_caps_and_joins() {
     for (i, kind) in [
         NodeKind::Rectangle,
         NodeKind::Frame {
+            layout: None,
             children: vec![],
             clip_content: true,
         },
@@ -221,6 +222,7 @@ fn rotated_clip_and_painter_order() {
             None,
             NodeInit {
                 kind: NodeKind::Frame {
+                    layout: None,
                     children: vec![],
                     clip_content: true,
                 },

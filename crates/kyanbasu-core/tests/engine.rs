@@ -511,12 +511,12 @@ fn m0_v1_fixture_opens_node_by_node() {
     s.dispatch(Origin::Ui, vec![Command::Open { path: path.clone() }], None)
         .unwrap();
     let snapshot = s.snapshot();
-    assert_eq!(snapshot.document.version, 4);
+    assert_eq!(snapshot.document.version, 5);
     let dir = tempfile::tempdir().unwrap();
-    let migrated = dir.path().join("v4.kyan");
+    let migrated = dir.path().join("v5.kyan");
     apply(&s, Command::Save { path: Some(migrated.clone()) });
     let bytes = fs::read(&migrated).unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 4);
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 5);
     apply(&s, Command::Open { path: migrated.clone() });
     assert_eq!(snapshot.document, s.snapshot().document);
     apply(&s, Command::Save { path: None });
@@ -557,6 +557,7 @@ fn m0_v1_fixture_opens_node_by_node() {
         None,
         NodeInit {
             kind: NodeKind::Frame {
+                layout: None,
                 children: vec!["overflow-child".into()],
                 clip_content: true,
             },
@@ -737,6 +738,7 @@ fn m0_v1_fixture_opens_node_by_node() {
         None,
         NodeInit {
             kind: NodeKind::Frame {
+                layout: None,
                 children: vec!["nested-child".into()],
                 clip_content: false,
             },

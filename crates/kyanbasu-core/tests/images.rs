@@ -27,7 +27,7 @@ fn v3_ring_survives_migration_and_roundtrip() {
     assert_eq!(old["version"], 3);
     run(&s, json!({"type":"open","path":path})).unwrap();
     let before = s.snapshot();
-    assert_eq!(before.document.version, 4);
+    assert_eq!(before.document.version, 5);
     let ring = &before.document.nodes["ring"];
     assert!(matches!(
         ring.kind,
@@ -40,7 +40,7 @@ fn v3_ring_survives_migration_and_roundtrip() {
     assert_eq!(ring.stroke.as_ref().unwrap().dash, [5., 3.]);
     assert!(ring.layer_blur.is_none() && ring.background_blur.is_none());
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v4.kyan");
+    let path = dir.path().join("v5.kyan");
     run(&s, json!({"type":"save","path":path})).unwrap();
     let new: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert!(new.get("images").is_none());

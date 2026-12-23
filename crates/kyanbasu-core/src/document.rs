@@ -115,7 +115,7 @@ impl Document {
         }
         self.ancestry(parent)
     }
-    fn edit(&mut self, id: &str, rev: u64) -> &mut Node {
+    pub(crate) fn edit(&mut self, id: &str, rev: u64) -> &mut Node {
         let n = Arc::make_mut(self.nodes.get_mut(id).expect("checked node"));
         n.rev = rev;
         n
@@ -163,24 +163,7 @@ impl Document {
     }
 
     pub fn normalize(&mut self, _dirty: &BTreeSet<NodeId>, measure: &mut dyn Measure) -> bool {
-        let mut updates = vec![];
-        for (id, node) in &self.nodes {
-            let Some((width, height)) = measure.text_size(node) else { continue };
-            let NodeKind::Text { sizing, .. } = &node.kind else { continue };
-            let width = (*sizing == TextSizing::AutoWidth).then_some(width.max(0.01));
-            let height = (*sizing != TextSizing::Fixed).then_some(height.max(0.01));
-            if width.is_some_and(|v| (node.width - v).abs() > 0.000_001)
-                || height.is_some_and(|v| (node.height - v).abs() > 0.000_001)
-            {
-                updates.push((id.clone(), width, height));
-            }
-        }
-        for (id, width, height) in updates.iter().cloned() {
-            let n = Arc::make_mut(self.nodes.get_mut(&id).expect("measured node"));
-            if let Some(width) = width { n.props.width = width; }
-            if let Some(height) = height { n.props.height = height; }
-        }
-        let mut changed = !updates.is_empty();
+        let mut changed = false;
         // Pass 3 runs on leaves before their enclosing groups fit (pass 2).
         let paths: Vec<_> = self.nodes.iter().filter_map(|(id, node)| {
             crate::path::refit(node).map(|props| (id.clone(), node.rev, props))
@@ -189,6 +172,20 @@ impl Document {
             self.edit(&id, rev).props = props;
             changed = true;
         }
+        // Clamp against refitted path geometry and measure text before pass 1.
+        changed |= layout::measure_leaves(self, measure);
+        // A group in flow may change its intrinsic size after a descendant
+        // settles. Propagate that change through enclosing layout frames.
+        for _ in 0..=MAX_DEPTH {
+            changed |= layout::run(self, measure);
+            if !self.fit_groups() { break; }
+            changed = true;
+        }
+        changed
+    }
+
+    fn fit_groups(&mut self) -> bool {
+        let mut changed = false;
         // Fit groups bottom-up. Children are shifted in group-local space and
         // the group's centre is moved in its parent space, preserving world corners.
         let mut groups: Vec<_> = self.nodes.iter().filter_map(|(id, n)| matches!(n.kind, NodeKind::Group { .. }).then_some(id.clone())).collect();
@@ -213,8 +210,11 @@ impl Document {
                 let r = Rect { x: ps.iter().map(|p|p.x).fold(f64::INFINITY,f64::min), y: ps.iter().map(|p|p.y).fold(f64::INFINITY,f64::min), width: ps.iter().map(|p|p.x).fold(f64::NEG_INFINITY,f64::max)-ps.iter().map(|p|p.x).fold(f64::INFINITY,f64::min), height: ps.iter().map(|p|p.y).fold(f64::NEG_INFINITY,f64::max)-ps.iter().map(|p|p.y).fold(f64::INFINITY,f64::min) };
                 bounds = Some(bounds.map_or(r, |b| b.union(r)));
             }
-            let u = bounds.unwrap();
+            let mut u = bounds.unwrap();
             let g = self.nodes[&id].clone();
+            // Fit intrinsic axes only. A managed fill axis owns its allocated
+            // box even when the children's union is smaller.
+            [u.width, u.height] = layout::group_size(self, &g, [u.width, u.height]);
             if u.x.abs() > 1e-9 || u.y.abs() > 1e-9 || (g.width-u.width).abs() > 1e-9 || (g.height-u.height).abs() > 1e-9 {
                 for child in &children { let n = self.edit(child, g.rev); n.props.x -= u.x; n.props.y -= u.y; }
                 let centre = Affine::translate(g.x + g.width/2., g.y + g.height/2.).mul(Affine::rotate_deg(g.rotation))
@@ -227,7 +227,7 @@ impl Document {
         changed
     }
 
-    fn depth(&self, id: &str) -> usize { let mut d=0; let mut p=self.nodes[id].parent.as_deref(); while let Some(x)=p { d+=1; p=self.nodes[x].parent.as_deref(); } d }
+    pub(crate) fn depth(&self, id: &str) -> usize { let mut d=0; let mut p=self.nodes[id].parent.as_deref(); while let Some(x)=p { d+=1; p=self.nodes[x].parent.as_deref(); } d }
 
     // Geometry reads include locked descendants. top_level checks edit targets and ancestors.
     fn world_transform(&self, id: &str) -> ResultOf<Affine> {
@@ -330,6 +330,13 @@ impl Document {
             }
             Command::UpdateNode { id, patch } => {
                 self.ancestry(self.get(&id)?.parent.as_deref())?;
+                let node = self.get(&id)?;
+                if patch.layout_positioning.unwrap_or(node.layout_positioning) == LayoutPositioning::Auto
+                    && node.parent.as_ref().is_some_and(|p| self.nodes[p].layout().is_some())
+                    && (patch.x.is_some() || patch.y.is_some())
+                {
+                    return Err(DispatchError::invalid(if patch.x.is_some() { "x" } else { "y" }, "managed by auto layout"));
+                }
                 self.edit(&id, rev).props.patch(patch)?;
             }
             Command::EditPaint { id, edit } => {
@@ -484,7 +491,7 @@ impl Document {
                 let list = self.siblings(parent.as_deref(), rev);
                 let index = list.iter().position(|x| x == front).unwrap();
                 let gid = self.allocate(id)?;
-                let g = Node { id: gid.clone(), parent: parent.clone(), rev, props: NodeInit { kind: NodeKind::Group { children: vec![] }, name: name.unwrap_or_else(|| "Group".into()), x: 0., y: 0., width: 0.01, height: 0.01, rotation: 0., corner_radius: [0.;4], opacity: 1., visible: true, locked: false, fills: vec![], stroke: None, shadow: None, layer_blur: None, background_blur: None } };
+                let g = Node { id: gid.clone(), parent: parent.clone(), rev, props: NodeInit { kind: NodeKind::Group { children: vec![] }, name: name.unwrap_or_else(|| "Group".into()), x: 0., y: 0., width: 0.01, height: 0.01, rotation: 0., corner_radius: [0.;4], opacity: 1., visible: true, locked: false, fills: vec![], stroke: None, shadow: None, layer_blur: None, background_blur: None, ..Default::default() } };
                 // Insert before the front member while it still occupies its slot.
                 // Moving the members out then shifts that slot by exactly the right amount.
                 self.nodes.insert(gid.clone(), Arc::new(g));

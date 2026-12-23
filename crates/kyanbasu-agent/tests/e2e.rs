@@ -762,7 +762,7 @@ async fn image_roundtrip(client: &Client<'_>, file: PathBuf) {
         .dispatch(Origin::Ui, vec![Command::Open { path: file }], None)
         .unwrap();
     let snapshot = fresh.snapshot();
-    assert_eq!(snapshot.document.version, 4);
+    assert_eq!(snapshot.document.version, 5);
     let mut exporter = Offscreen::new(fresh.fonts());
     for (id, original) in exports {
         let reopened = exporter

@@ -80,6 +80,7 @@ fn fixture() -> Arc<Session> {
             None,
             NodeInit {
                 kind: NodeKind::Frame {
+                    layout: None,
                     children: vec![],
                     clip_content: true,
                 },
@@ -504,6 +505,7 @@ fn clip_chain_reads_every_frame_and_clips_rotated_frames() {
             None,
             NodeInit {
                 kind: NodeKind::Frame {
+                    layout: None,
                     children: vec![],
                     clip_content: true,
                 },
@@ -652,6 +654,7 @@ fn rounded_rotated_frame_clips_child_at_corner() {
                     None,
                     NodeInit {
                         kind: NodeKind::Frame {
+                            layout: None,
                             children: vec![],
                             clip_content: true,
                         },

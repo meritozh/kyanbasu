@@ -84,6 +84,7 @@ fn opacity_isolates_frame_and_group() {
                 None,
                 NodeInit {
                     kind: NodeKind::Frame {
+                        layout: None,
                         children: vec![],
                         clip_content: true,
                     },
@@ -331,6 +332,7 @@ fn oversized_glass_keeps_native_mask_across_tile_boundary() {
 fn nested_layer_blur_respects_ancestor_clip() {
     let frame = NodeInit {
         kind: NodeKind::Frame {
+            layout: None,
             children: vec![],
             clip_content: true,
         },
