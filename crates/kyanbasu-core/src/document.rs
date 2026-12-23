@@ -336,6 +336,46 @@ impl Document {
                 self.ancestry(Some(&id))?;
                 self.edit(&id, rev).props.edit_paint(edit)?;
             }
+            Command::EditPath { id, ops } => {
+                self.ancestry(Some(&id))?;
+                let NodeKind::Path { path, .. } = &mut self.edit(&id, rev).props.kind else {
+                    return Err(DispatchError::invalid("ops", "expected a path"));
+                };
+                *path = path::edited(path, ops)?;
+            }
+            Command::FlattenNodes { ids } => {
+                for id in self.top_level(&ids)? {
+                    let n = &mut self.edit(&id, rev).props;
+                    require(matches!(n.kind, NodeKind::Rectangle | NodeKind::Ellipse), "ids")?;
+                    n.kind = NodeKind::Path { path: path::outline(n)?.to_svg(), fill_rule: FillRule::NonZero };
+                    n.corner_radius = [0.; 4];
+                }
+            }
+            Command::BooleanNodes { ids, op, id, name } => {
+                require(ids.len() >= 2, "boolean")?;
+                let ids = self.painter_order(&ids)?;
+                require(ids.len() >= 2, "boolean")?;
+                let front = ids.last().unwrap();
+                let parent = self.nodes[front].parent.clone();
+                let inverse = self.target(parent.as_deref())?.0.inverse()
+                    .ok_or_else(|| DispatchError::invalid("boolean", "invalid parent transform"))?;
+                let operands = ids.iter().map(|key| {
+                    Ok((&self.nodes[key].props, inverse.mul(self.world_transform(key)?)))
+                }).collect::<ResultOf<Vec<_>>>()?;
+                let path = path::combine(operands, op)?;
+                let primary = if op == BooleanOp::Subtract { &ids[0] } else { front };
+                let mut node = self.nodes[primary].props.clone();
+                node.kind = NodeKind::Path { path, fill_rule: FillRule::EvenOdd };
+                node.name = name.unwrap_or(node.name);
+                node.corner_radius = [0.; 4];
+                node.x = 0.;
+                node.y = 0.;
+                node.rotation = 0.;
+                // Insert before the front operand, then retire all selected subtrees.
+                let index = self.siblings(parent.as_deref(), rev).iter().position(|x| x == front);
+                self.apply(Command::CreateNode { id, parent, index, node }, rev, created)?;
+                self.apply(Command::DeleteNodes { ids }, rev, created)?;
+            }
             Command::DeleteNodes { ids } => {
                 let mut stack = self.top_level(&ids)?;
                 self.detach(&stack, rev);

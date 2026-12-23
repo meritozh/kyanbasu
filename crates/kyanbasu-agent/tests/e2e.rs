@@ -140,7 +140,7 @@ async fn exercise(path: &Path, session: &Session) {
     let schema = serde_json::to_string(&dispatch.input_schema).unwrap();
     for command in [
         "create_node", "rotate_nodes", "group_nodes", "ungroup_nodes", "align_nodes",
-        "distribute_nodes",
+        "distribute_nodes", "edit_path", "boolean_nodes", "flatten_nodes",
     ] {
         assert!(schema.contains(&format!("\"{command}\"")), "{command}");
     }
@@ -364,6 +364,34 @@ async fn exercise(path: &Path, session: &Session) {
     assert_eq!(group["children"], json!(["card-a", "card-b"]));
     let groups = ok(&client, "query_nodes", json!({"kind":"group"})).await;
     assert_eq!(groups["nodes"], json!([group]));
+
+    let stroke = json!({"paint":{"type":"solid","color":"#222233ff"},"width":2,"align":"center",
+        "dash":[4,3],"dash_offset":1,"cap":"round","join":"bevel","miter_limit":5});
+    ok(&client, "dispatch", json!({"commands":[
+        {"type":"create_node","id":"tri","node":{"kind":"path","x":800,"path":"m0 0h40v40z","stroke":stroke}},
+        {"type":"edit_path","id":"tri","ops":[{"op":"move","subpath":0,"index":1,"point":{"x":50,"y":0}}]},
+        {"type":"create_node","id":"disc","node":{"kind":"ellipse","x":800}},
+        {"type":"flatten_nodes","ids":["disc"]}
+    ]})).await;
+    let tri = ok(&client, "get_node", json!({"id":"tri"})).await;
+    assert_eq!(tri["fill_rule"], "nonzero");
+    assert_eq!(tri["width"], 50.);
+    assert!(tri["path"].as_str().unwrap().starts_with('M'));
+    assert_eq!(tri["stroke"]["cap"], "round");
+    assert_eq!(tri["stroke"]["join"], "bevel");
+    assert_eq!(tri["stroke"]["dash"], json!([4.,3.]));
+    assert_eq!(tri["stroke"]["dash_offset"], 1.);
+    assert_eq!(tri["stroke"]["miter_limit"], 5.);
+    let paths = ok(&client, "query_nodes", json!({"kind":"path"})).await;
+    assert_eq!(paths["nodes"][0], tri);
+    assert_eq!(paths["nodes"][1]["id"], "disc");
+    ok(&client, "dispatch", json!({"commands":[
+        {"type":"boolean_nodes","ids":["tri","disc"],"op":"union","id":"combined"}
+    ]})).await;
+    let paths = ok(&client, "query_nodes", json!({"kind":"path"})).await;
+    assert_eq!(paths["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(paths["nodes"][0]["id"], "combined");
+    assert_eq!(paths["nodes"][0]["fill_rule"], "evenodd");
 
     // Both cards started at y=0. The aligned group centres them at y=150.
     let rotated = ok(&client, "get_node", json!({"id":"card-a"})).await;

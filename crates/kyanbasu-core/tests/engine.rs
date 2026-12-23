@@ -63,8 +63,12 @@ fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
 }
 
 #[test]
-fn group_commands_keep_the_default_exclusive_control_gate() {
+fn document_commands_keep_the_default_exclusive_control_gate() {
     for c in [
+        cmd(json!({"type":"create_node","node":{"kind":"path","path":"M0 0L1 1"}})),
+        cmd(json!({"type":"edit_path","id":"a","ops":[{"op":"close","subpath":0}]})),
+        cmd(json!({"type":"flatten_nodes","ids":["a"]})),
+        cmd(json!({"type":"boolean_nodes","op":"union","ids":["a","b"]})),
         cmd(json!({"type":"group_nodes","ids":["a"]})),
         cmd(json!({"type":"ungroup_nodes","ids":["a"]})),
         cmd(json!({"type":"align_nodes","align":"top","ids":["a"]})),

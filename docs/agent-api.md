@@ -188,12 +188,12 @@ Document tree with nested `children`. `depth: 1` returns root nodes only.
 {"depth": 1}
 ```
 ```json
-{"id":"<uuid>","name":"Untitled","version":2,"rev":4,"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
+{"id":"<uuid>","name":"Untitled","version":3,"rev":4,"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
 ```
 
 ### `query_nodes { ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit? }`
 
-Search in document order. All filters are ANDed. `kind` is `frame | group | rectangle | ellipse | text`. `intersects` is a world
+Search in document order. All filters are ANDed. `kind` is `frame | group | rectangle | ellipse | path | text`. `intersects` is a world
 `{x,y,width,height}`. Returns `{"nodes":[NodeInfo]}`, where `NodeInfo` is the node's fields plus `bounds` (world rect)
 and `text_metrics` (null for non-text; `{width, height, lines:[{baseline, height, advance, offset}]}` for text). It also
 contains `world_transform`, `world_rotation`, and `corners` in clockwise TL, TR, BR, BL order.
@@ -341,6 +341,9 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `edit_paint` | `id`, `edit` (one operation below) |
 | `move_nodes` | `ids`, `parent?`, `index?`, `preserve_world` (reparent and reorder, preserving rotated world geometry) |
 | `rotate_nodes` | `ids`, `by`, `pivot?` (clockwise degrees in y-down space; default is the union world AABB centre) |
+| `edit_path` | `id`, `ops` (see below) |
+| `boolean_nodes` | `ids`, `op`, `id?`, `name?` |
+| `flatten_nodes` | `ids` (rectangles and ellipses) |
 | `group_nodes` | `ids`, `id?`, `name?` |
 | `ungroup_nodes` | `ids` (groups only) |
 | `align_nodes` | `ids`, `align`, `to?` (`selection` or `parent`) |
@@ -349,7 +352,7 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `set_document_name` | `name` |
 
 **`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true) |
-`group` (read back only, create with `group_nodes`) | `rectangle` | `ellipse` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
+`group` (read back only, create with `group_nodes`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
 `[tl,tr,br,bl]` (frames and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `shadow`
 (not on text).
 
@@ -360,7 +363,11 @@ Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font
 **Paint**: `{"type":"solid","color":"#rrggbbaa"}` or
 `{"type":"linear_gradient","from":[x,y],"to":[x,y],"stops":[{"offset":0..1,"color":"#rrggbbaa"}, ...]}`.
 Gradient endpoints are node-relative 0..1 and must differ; at least 2 stops with non-decreasing offsets.
-**Stroke**: `{paint, width, align: inside|center|outside}`. **Shadow**: `{color, x, y, blur, spread, visible?}`.
+**Stroke**: `{paint, width, align: inside|center|outside}`. Optional stroke fields are `dash` (solid by default, or up to 16 nonnegative lengths totalling at least 0.1 point),
+`dash_offset` (0), `cap` (`butt` by default, `round` or `square`), `join` (`miter` by default, `round` or `bevel`)
+and positive `miter_limit` (4). Round and square caps consume gaps up to the stroke width.
+
+**Shadow**: `{color, x, y, blur, spread, visible?}`.
 
 **`patch`**: any subset of the node fields above, plus `clip_content` (frames) and the text fields (text nodes).
 A missing key leaves the value unchanged. `stroke`, `shadow` and `line_height` accept explicit `null` to remove them.
@@ -394,6 +401,52 @@ without reading and replacing the whole style. The inspector uses these same ope
 Editing a missing color, width, alignment or shadow field fails with `validation` and rolls back the batch.
 For whole-style replacements with `update_node` or edits that depend on a particular fill ordering,
 send `expected_rev` to guard the read.
+
+### Paths and destructive booleans
+
+MCP and CLI use the same `dispatch` commands. A `path` node requires finite, non-degenerate SVG
+`path` data in local points. Its `fill_rule` is `nonzero` (default) or `evenodd`. At commit the engine
+refits the box and rebases the curve without moving it in world space. Resizing scales the curve.
+Read the canonical absolute M/L/Q/C/Z string, fill rule and stroke fields with `get_node` or
+`query_nodes {"kind":"path"}` before addressing points.
+
+`edit_path.ops` is a nonempty sequence. Each operation uses zero-based `subpath` and (except for
+`close`) `index` in the preceding operation's result. M starts anchor zero. Z and a repeated closing
+endpoint add no anchor. All points are absolute local `{"x":10,"y":20}` coordinates before refitting.
+
+- `insert` takes `point` and inserts before the index. The anchor count appends.
+- `move` takes `point` and translates attached handles along with the anchor.
+- `set_handles` replaces both controls using `incoming` and `outgoing`. Null or omitted clears that
+  side. Open endpoints only accept controls on existing segments. Editing converts Q to equivalent C.
+- `delete` removes an anchor. `close` closes the subpath.
+
+`flatten_nodes` converts rectangles (including individual corner radii) and ellipses in place,
+preserving IDs, stacking, transform and style. Undo restores their original kinds.
+
+`boolean_nodes` uses document paint order regardless of ID order. Select at least two top-level
+operands from rectangles, ellipses, frames and paths. The engine closes open contours and combines
+outlines in the frontmost operand's parent space. A frame contributes its outline only. The
+result is one evenodd path in the frontmost operand's slot. It inherits that operand's style
+and default name for `union`, `intersect` and `exclude` (XOR). For `subtract`, it inherits the
+bottom operand's style and default name and removes the union of all other operands from it.
+The command retires the operands and their subtrees. Undo restores them and retires the result ID.
+
+Locked targets or ancestors return `locked`. Validation paths include `path` for invalid SVG,
+`ops` for invalid edits, `ids` for invalid flatten targets or duplicate IDs, and `boolean` for
+insufficient operands, unsupported kinds, degenerate geometry, disjoint subtraction, empty results
+or solver failures. A failure rolls back the batch.
+
+Example dispatch batch
+
+```json
+{"commands":[
+  {"type":"create_node","id":"base","node":{"kind":"rectangle","width":100,"height":80}},
+  {"type":"flatten_nodes","ids":["base"]},
+  {"type":"create_node","id":"cut","node":{"kind":"path","path":"M20 20H60V60Z"}},
+  {"type":"edit_path","id":"cut","ops":[{"op":"move","subpath":0,"index":1,"point":{"x":70,"y":20}}]},
+  {"type":"boolean_nodes","op":"subtract","ids":["base","cut"],"id":"badge","name":"Badge"}
+]}
+```
 
 ### Editor state (not undoable)
 

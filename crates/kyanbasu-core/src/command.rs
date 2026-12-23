@@ -139,6 +139,20 @@ pub enum InputEvent {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PathOp {
+    Insert { subpath: usize, index: usize, point: Point },
+    Move { subpath: usize, index: usize, point: Point },
+    SetHandles { subpath: usize, index: usize, incoming: Option<Point>, outgoing: Option<Point> },
+    Delete { subpath: usize, index: usize },
+    Close { subpath: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BooleanOp { Union, Subtract, Intersect, Exclude }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -152,6 +166,9 @@ pub enum Command {
         index: Option<usize>,
         node: NodeInit,
     },
+    EditPath { id: NodeId, ops: Vec<PathOp> },
+    FlattenNodes { ids: Vec<NodeId> },
+    BooleanNodes { ids: Vec<NodeId>, op: BooleanOp, id: Option<NodeId>, name: Option<String> },
     DeleteNodes {
         ids: Vec<NodeId>,
     },

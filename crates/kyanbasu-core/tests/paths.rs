@@ -211,3 +211,252 @@ fn winding_and_visible_stroke_use_local_coordinates_and_view_tolerance() {
     assert!(!hit(&s, 50., 0.));
     assert!(!hit(&s, 50., -1.));
 }
+
+fn combine_cmd(op: &str) -> Value {
+    json!({"type":"boolean_nodes","ids":["b","p"],"op":op,"id":"result"})
+}
+
+fn rejected(s: &Session, v: Value, expected: ErrorKind) {
+    let before = s.snapshot();
+    let e = s
+        .dispatch(Origin::Ui, vec![serde_json::from_value(v).unwrap()], None)
+        .unwrap_err();
+    assert_eq!(e.kind, expected);
+    assert_eq!(s.snapshot().document, before.document);
+}
+
+#[test]
+fn invalid_path_operations_are_atomic() {
+    let s = Session::new();
+    create(&s, json!({"kind":"path","path":"M0 0H10"}));
+    for op in [
+        json!({"op":"delete","subpath":0,"index":1}),
+        json!({"op":"close","subpath":1}),
+        json!({"op":"insert","subpath":0,"index":3,"point":{"x":0,"y":1}}),
+        json!({"op":"move","subpath":0,"index":1,"point":{"x":1e100,"y":1}}),
+    ] {
+        rejected(
+            &s,
+            json!({"type":"edit_path","id":"p","ops":[op]}),
+            ErrorKind::Validation { path: "ops".into() },
+        );
+    }
+    send(
+        &s,
+        json!({"type":"create_node","id":"b","node":{"kind":"rectangle","x":120}}),
+    );
+    let bad = ErrorKind::Validation {
+        path: "boolean".into(),
+    };
+    rejected(&s, combine_cmd("union"), bad.clone());
+    rejected(
+        &s,
+        json!({"type":"boolean_nodes","ids":["p"],"op":"union"}),
+        bad.clone(),
+    );
+    send(
+        &s,
+        json!({"type":"edit_path","id":"p","ops":[{"op":"insert","subpath":0,"index":2,"point":{"x":10,"y":10}}]}),
+    );
+    for op in ["subtract", "intersect"] {
+        rejected(&s, combine_cmd(op), bad.clone());
+    }
+    send(
+        &s,
+        json!({"type":"update_node","id":"p","patch":{"locked":true}}),
+    );
+    rejected(&s, combine_cmd("union"), ErrorKind::Locked);
+    rejected(
+        &s,
+        json!({"type":"edit_path","id":"p","ops":[]}),
+        ErrorKind::Locked,
+    );
+}
+
+#[test]
+fn crescent_uses_bottom_style_and_front_parent() {
+    let s = Session::new();
+    create(&s, json!({"kind":"ellipse","opacity":0.5}));
+    send(
+        &s,
+        json!({"type":"create_node","id":"f","node":{"kind":"frame","rotation":90,"x":40}}),
+    );
+    for id in ["left", "b", "right"] {
+        send(
+            &s,
+            json!({"type":"create_node","parent":"f","id":id,"node":{"kind":"ellipse"}}),
+        );
+    }
+    send(&s, combine_cmd("subtract"));
+    let n = s.node("result").unwrap();
+    assert_eq!(n.node.opacity, 0.5);
+    assert_eq!(
+        s.node("f").unwrap().node.kind.children(),
+        ["left", "result", "right"]
+    );
+    assert!(
+        n.bounds.x.abs() < 0.02 && (n.bounds.width - 70.).abs() < 0.1,
+        "{:?}",
+        n.bounds
+    );
+    send(&s, json!({"type":"undo"}));
+    assert!(s.node("p").is_some() && s.node("b").is_some());
+    send(
+        &s,
+        json!({"type":"update_node","id":"f","patch":{"locked":true}}),
+    );
+    rejected(&s, combine_cmd("union"), ErrorKind::Locked);
+}
+
+#[test]
+fn edit_handles_and_multiple_subpaths() {
+    let s = Session::new();
+    create(
+        &s,
+        json!({"kind":"path","path":"M0 0Q4 5 10 0 M20 0L30 10L20 10"}),
+    );
+    send(
+        &s,
+        json!({"type":"edit_path","id":"p","ops":[
+            {"op":"delete","subpath":1,"index":1},
+            {"op":"insert","subpath":1,"index":1,"point":{"x":30,"y":0}},
+            {"op":"set_handles","subpath":1,"index":1,"incoming":{"x":29,"y":0},"outgoing":{"x":30,"y":1}},
+            {"op":"move","subpath":1,"index":1,"point":{"x":31,"y":0}},
+            {"op":"close","subpath":1}
+        ]}),
+    );
+    let n = s.node("p").unwrap();
+    let NodeKind::Path { path, .. } = &n.node.kind else {
+        panic!()
+    };
+    assert!(path.ends_with('Z') && path.contains("31,1"), "{path}");
+}
+
+use proptest::prelude::*;
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+    #[test]
+    fn path_history_and_boolean_area(dx in 1..99i32, op in prop::sample::select(vec!["union","subtract","intersect","exclude"])) {
+        use kurbo::Shape;
+        let s=Session::new();
+        create(&s,json!({"kind":"path","path":"m0 0h99v100h-99z"}));
+        send(&s,json!({"type":"undo"}));
+        assert!(s.node("p").is_none());
+        send(&s,json!({"type":"redo"}));
+        let p=s.node("p").unwrap().node;
+        send(&s,json!({"type":"edit_path","id":"p","ops":[
+            {"op":"move","subpath":0,"index":1,"point":{"x":100,"y":0}},
+            {"op":"move","subpath":0,"index":2,"point":{"x":100,"y":100}}
+        ]}));
+        assert_eq!(s.node("p").unwrap().node.width,100.);
+        send(&s,json!({"type":"undo"}));
+        assert_eq!(s.node("p").unwrap().node.kind,p.kind);
+        send(&s,json!({"type":"redo"}));
+        send(&s,json!({"type":"create_node","id":"b","node":{"kind":"rectangle","x":dx}}));
+        send(&s,json!({"type":"flatten_nodes","ids":["b"]}));
+        send(&s,json!({"type":"undo"}));
+        assert_eq!(s.node("b").unwrap().node.kind,NodeKind::Rectangle);
+        send(&s,json!({"type":"redo"}));
+        let b=s.node("b").unwrap().node;
+        assert!(matches!(b.kind,NodeKind::Path{..}));
+        send(&s,combine_cmd(op));
+        let n=s.node("result").unwrap().node;
+        let NodeKind::Path{path,..}=&n.kind else {panic!()};
+        let expected=match op {"union"=>100+dx,"intersect"=>100-dx,"subtract"=>dx,_=>2*dx};
+        let area=kurbo::BezPath::from_svg(path).unwrap().area().abs();
+        prop_assert!((area-f64::from(expected*100)).abs()<0.01,"{} {}",op,area);
+        assert!(s.node("b").is_none() && s.node("p").is_none());
+        send(&s,json!({"type":"undo"}));
+        assert!(s.node("result").is_none() && s.node("p").is_some());
+        assert_eq!(s.node("b").unwrap().node.kind,b.kind);
+        send(&s,json!({"type":"redo"}));
+        assert_eq!(s.node("result").unwrap().node.kind,n.kind);
+    }
+}
+
+#[test]
+fn flatten_preserves_transform_style_and_order() {
+    let s = Session::new();
+    create(
+        &s,
+        json!({"kind":"rectangle","corner_radius":[10,15,20,25],"rotation":31,"stroke":Stroke::default()}),
+    );
+    send(
+        &s,
+        json!({"type":"create_node","id":"b","node":{"kind":"ellipse","width":47,"height":129,"rotation":-43}}),
+    );
+    let before = s.snapshot();
+    send(&s, json!({"type":"flatten_nodes","ids":["b","p"]}));
+    assert_eq!(s.snapshot().document.roots, before.document.roots);
+    for id in ["p", "b"] {
+        let n = s.node(id).unwrap();
+        let old = before.node(id).unwrap();
+        assert_eq!(n.world_transform, old.world_transform);
+        assert_eq!(n.node.stroke, old.node.stroke);
+        let NodeKind::Path { path, .. } = &n.node.kind else {
+            panic!()
+        };
+        assert!(path.contains('C') && path.ends_with('Z'));
+    }
+    send(&s, json!({"type":"undo"}));
+    assert_eq!(s.node("b").unwrap().node.kind, NodeKind::Ellipse);
+    assert_eq!(
+        s.node("p").unwrap().node.corner_radius,
+        [10., 15., 20., 25.]
+    );
+}
+
+#[test]
+fn subtract_unions_cutters_and_retires_frame_subtrees() {
+    let s = Session::new();
+    create(&s, json!({"kind":"frame"}));
+    send(
+        &s,
+        json!({"type":"create_node","parent":"p","id":"child","node":{"kind":"rectangle"}}),
+    );
+    for (id, x) in [("a", 40), ("b", 50)] {
+        send(
+            &s,
+            json!({"type":"create_node","id":id,"node":{"kind":"rectangle","x":x}}),
+        );
+    }
+    send(
+        &s,
+        json!({"type":"boolean_nodes","op":"subtract","id":"slice","ids":["b","child","a","p"]}),
+    );
+    assert_eq!(s.node("slice").unwrap().node.width, 40.);
+    assert!(s.node("child").is_none());
+    send(&s, json!({"type":"undo"}));
+    assert!(s.node("child").is_some());
+    rejected(
+        &s,
+        json!({"type":"create_node","id":"slice","node":{"kind":"rectangle"}}),
+        ErrorKind::DuplicateId,
+    );
+}
+
+#[test]
+fn mixed_winding_and_empty_results() {
+    let s = Session::new();
+    create(
+        &s,
+        json!({"kind":"path","fill_rule":"evenodd","path":"M0 0H100V100H0Z M20 20H80V80H20Z"}),
+    );
+    send(
+        &s,
+        json!({"type":"create_node","id":"b","node":{"kind":"rectangle","x":30,"y":30,"width":20,"height":20}}),
+    );
+    let bad = ErrorKind::Validation {
+        path: "boolean".into(),
+    };
+    rejected(&s, combine_cmd("intersect"), bad.clone());
+    send(
+        &s,
+        json!({"type":"update_node","id":"b","patch":{"x":0,"y":0,"width":100,"height":100}}),
+    );
+    rejected(&s, combine_cmd("subtract"), bad);
+    send(&s, combine_cmd("exclude"));
+    let n = s.node("result").unwrap();
+    assert_eq!(n.node.width, 60.);
+    assert_eq!(n.node.x, 20.);
+}
