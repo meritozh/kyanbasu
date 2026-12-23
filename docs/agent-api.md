@@ -3,7 +3,7 @@
 The running app serves 16 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/tools.rs`,
-`crates/kyanbasu-core/src/{command,image,model,snapshot,session}.rs`. The tool list and the example flows below are
+`crates/kyanbasu-core/src/{command,components,image,layout,model,snapshot,session}.rs`. The tool list and the example flows below are
 exercised by `crates/kyanbasu-agent/tests/e2e.rs`.
 
 ## Connect
@@ -188,7 +188,7 @@ Document tree with nested `children`. `depth: 1` returns root nodes only.
 {"depth": 1}
 ```
 ```json
-{"id":"<uuid>","name":"Untitled","version":4,"rev":4,"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
+{"id":"<uuid>","name":"Untitled","version":5,"rev":4,"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
 ```
 
 ### `query_nodes { ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit? }`
@@ -318,11 +318,11 @@ Kyanbasu --cli call import_image '{"path":"/Users/me/photo.jpg","name":"Photo","
 
 The result is `{image, width, height, node_id}`. Import creates one undoable rectangle with
 one point per pixel and a single image fill. Coordinates default to (0, 0) relative to the
-parent or document root. Each v4 `.kyan` JSON file embeds only the original PNG or JPEG bytes
+parent or document root. Each v5 `.kyan` JSON file embeds only the original PNG or JPEG bytes
 referenced by the saved document as base64 in an `images` table keyed by `sha256:<hex>`.
 Repeated paints share the same entry, while deleted images remain in memory only while
 undo/redo or an active edit references them. Opening the document needs no access to the
-original paths. Older v1–v3 files migrate on open.
+original paths. Older v1–v4 files migrate on open.
 
 Validation paths include `image` for neither or both sources (or an unknown/malformed hash),
 `image.format` for unsupported formats, `image.size` above 32 MiB of file bytes, `image.data`
@@ -396,9 +396,9 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `duplicate_nodes` | `ids` |
 | `set_document_name` | `name` |
 
-**`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true) |
-`group` (read back only, create with `group_nodes`) | `instance` (create with `create_instance`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
-`[tl,tr,br,bl]` (frames, instances and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `shadow`, `layer_blur`, `background_blur`.
+**`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true, optional `layout`; `component` is read back on mains and created with `create_component`) |
+`group` (read back only, create with `group_nodes`) | `instance` (read back only, create with `create_instance`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
+`[tl,tr,br,bl]` (frames, instances and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `shadow`, `layer_blur`, `background_blur`, `layout_sizing`, `layout_positioning`, `min_width`, `max_width`, `min_height`, `max_height` (plus read-only `source` on materialized instance descendants).
 
 Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font_weight` (400), `line_height`
 (absolute points; omit for the font default), `letter_spacing`, `align` (`left|center|right|justify`),
@@ -424,9 +424,9 @@ all path strokes and dashed strokes on frames, rectangles and ellipses tessellat
 `layer_blur` and `background_blur` each accept `{radius, visible?}` with radius 0–256 and visibility
 defaulting to true. Set either to `null` to clear it. Groups cannot have background blur.
 
-**`patch`**: any subset of the node fields above, plus `clip_content` (frames), `fill_rule` (paths) and the text fields (text nodes).
+**`patch`**: any subset of the node fields above, plus `clip_content` and `layout` (frames and instances), `component_description` (main component frames), `fill_rule` (paths) and the text fields (text nodes).
 Use `stroke_patch` to update individual fields on an existing stroke (fails with `validation` at `path: "stroke"` if the node has no stroke, or `path: "stroke_patch"` if `stroke` is also present).
-A missing key leaves the value unchanged. `stroke`, `shadow`, `layer_blur`, `background_blur` and `line_height` accept explicit `null` to remove them.
+A missing key leaves the value unchanged. `layout`, `min_width`, `max_width`, `min_height`, `max_height`, `stroke`, `shadow`, `layer_blur`, `background_blur` and `line_height` accept explicit `null` to remove them.
 Locked nodes accept only `{"locked": false}`.
 
 Stored text box sizes follow parley layout for `auto_width` and `auto_height` after each non-gesture batch and when a
@@ -640,7 +640,7 @@ failure such as `stale_revision`. Match on `error.kind` and read `error.message`
 |---|---|
 | `"not_found"` | unknown node id |
 | `"locked"` | node or an ancestor is locked |
-| `"invalid_parent"` | parent is neither a frame nor a group, or is inside the moved subtree |
+| `"invalid_parent"` | parent is neither a frame nor a group, or is inside the moved subtree (creating or moving inside an instance fails with validation at `instance`) |
 | `"duplicate_id"` | id is in use or retired |
 | `{"validation":{"path":"opacity"}}` | invalid value; `path` names the field |
 | `"not_in_control"` | external clients must call `begin_work` first. Panel agents must wait for a user message |
@@ -666,8 +666,14 @@ For validation failures, inspect `error.kind.validation.path`.
 | `image.size`, `image.dimensions` | Encoded image exceeds 32 MiB or dimensions fall outside 1–8192 pixels per side. |
 | `image.format`, `image.data` | Unsupported format (only PNG and JPEG), invalid base64, corrupt or indexed PNG data, or oversized JPEG header (> 8192 pixels). |
 | `children` | Direct `create_node` of a group or with populated children. Use `group_nodes` or create children separately. |
-| `id` | Node ID must be 1–64 ASCII alphanumeric, `_` or `-` characters, or a text command targeted a non-text node. |
-| `ids` | Invalid selection, including non-groups for ungroup, non-rectangles/ellipses for `flatten_nodes`, or fewer than three nodes for automatic distribution (two with explicit spacing). |
+| `id` | Node ID must be 1–64 ASCII alphanumeric, `_` or `-` characters, a text command targeted a non-text node, or `create_component` on a single frame supplied a different `id`. |
+| `ids` | Invalid selection, including duplicate IDs, non-groups for ungroup, non-rectangles/ellipses for `flatten_nodes`, non-instances for `detach_instance`, non-instance/non-descendant targets for `reset_overrides`, or fewer than three nodes for automatic distribution (two with explicit spacing). |
+| `x`, `y` | Non-finite coordinate, or explicit `x`/`y` update on an `auto` child inside a layout container (`"managed by auto layout"`). |
+| `layout`, `layout_sizing` | Negative or non-finite `gap`, `counter_gap` or `padding`, non-null `layout` patched on a non-frame/non-instance node, or `hug` sizing set on a node that is neither `text` nor a layout container. |
+| `min_width`, `max_width`, `min_height`, `max_height` | Negative or non-finite size limit, or minimum exceeding maximum. |
+| `clip_content` | `clip_content` patched on a node that is neither a `frame` nor an `instance`. |
+| `component`, `component_description` | Unknown or non-main `component` target, `create_node` with `component` set, promoting an existing main, component dependency cycle or nesting depth > 48, deleting a main (or ancestor of a main) that still has live instances outside the delete batch, or `component_description` patched on a non-main node. |
+| `instance` | Direct `create_node` of `kind: "instance"` or with `source` set, or structural edit inside an instance (`create_node`, `create_instance`, `delete_nodes`, `duplicate_nodes`, `move_nodes`, `group_nodes`, `ungroup_nodes`, `flatten_nodes`, `boolean_nodes`, `create_component`, or `detach_instance` on a nested `source`-linked instance without its outer owner). |
 | `path`, `fill_rule` | Invalid, non-finite or degenerate SVG path data, or `fill_rule` patched on a non-path node. |
 | `ops` | Empty `edit_path.ops`, out-of-range `(subpath, index)`, invalid open-endpoint handle, non-path target or degenerate result. |
 | `boolean` | Fewer than two top-level operands, unsupported operand kind, disjoint subtraction, empty/degenerate output or solver failure. |

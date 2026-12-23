@@ -5,16 +5,18 @@ and place PNG and JPEG images on a GPU canvas. Ask Claude or Codex to edit the o
 connect an external MCP client.
 The UI and agents share one Rust command layer and undo history. Only one controller can edit at a time.
 
-Status: M1c (headless QA complete at `bc56356`; live GUI verification deferred to [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)).
+Status: M1 (M1a–M1d headless QA complete at `b0f80a5`; post-M1 live GUI verification deferred to [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)).
 Shapes, frames and vector paths (pen tool, point and handle editing, destructive booleans, flatten) with rotation and
-analytic rounded clipping, groups, isolated group and frame opacity, solid, linear and radial gradient fills, PNG and
-JPEG image paints (`fill`, `fit`, `crop`, `tile`), one stroke (dash patterns, caps, joins, miter limit), corner radius,
-opacity, layer blur, masked background blur, one drop shadow (including on paths, text and images), text (parley layout,
-own glyph atlas, inline on-canvas editing and IME sink), single and multi-selection, marquee selection, move, rotated
-resize, reorder, align and distribute, pan, zoom, undo/redo, `.kyan` v4 save and open (embedded deduplicated base64
-images, with M0 v1, M1a v2 and M1b v3 migration), PNG export (with `visual_bounds` node crops). See
-[docs/architecture.md](docs/architecture.md) and [docs/m1-architecture.md](docs/m1-architecture.md) for scope and
-non-goals.
+analytic rounded clipping, auto layout (horizontal and vertical flow, wrap, hug/fill/fixed sizing, min/max constraints,
+absolute children, canvas reorder with insertion bar), components and materialized instances (overrides, selective and
+full reset, detach, live-instance delete guard), groups, isolated group, frame and instance opacity, solid, linear and
+radial gradient fills, PNG and JPEG image paints (`fill`, `fit`, `crop`, `tile`), one stroke (dash patterns, caps,
+joins, miter limit), corner radius, opacity, layer blur, masked background blur, one drop shadow (including on paths,
+text and images), text (parley layout, own glyph atlas, inline on-canvas editing and IME sink), single and
+multi-selection, marquee selection, move, rotated resize, reorder, align and distribute, pan, zoom, undo/redo, `.kyan`
+v5 save and open (embedded deduplicated base64 images, with M0 v1, M1a v2, M1b v3 and M1c v4 migration), PNG export
+(with `visual_bounds` node crops). See [docs/architecture.md](docs/architecture.md) and
+[docs/m1-architecture.md](docs/m1-architecture.md) for scope and non-goals.
 
 - App shell (toolbar, layers panel, inspector): TSX with [nsh](https://nsh.dev) 0.10.1.
 - Core, renderer, agent server: Rust. The canvas is an nsh `gpuView` drawn with wgpu 30 over Metal.
@@ -104,7 +106,7 @@ nsh.json  nsh.lock  apple-ship.toml  packaging/   nsh app manifest, lock, signin
 App.tsx  App.test.tsx  DESIGN.md                  shell root, headless tests, shell design notes
 src/panels/{Toolbar,Layers,Inspector,Agent}.tsx   UI panels
 src/store/{editor,menu}.ts  src/ui/               signal wiring, File/Edit/Insert/Arrange menus, controls and icons
-crates/kyanbasu-core/     document model, Command, Session (the only mutation path), undo, hit-test, tool machine, file I/O, images, text layout
+crates/kyanbasu-core/     document model, Command, Session (the only mutation path), undo, hit-test, tool machine, auto layout, components, file I/O, images, text layout
 crates/kyanbasu-render/   wgpu scene renderer (SDF, lyon 4x MSAA paths, effect layers, mipmapped images), glyph atlas (swash + etagere), offscreen PNG export
 crates/kyanbasu-agent/    MCP server on a Unix socket, stdio bridge, CLI client
 crates/kyanbasu-acp/      agent panel client, SDK connection lifecycle, permissions and transcript
@@ -130,6 +132,12 @@ distributes horizontally or vertically. `Delete` removes the selection, arrows n
 cancels a drag, hold `Space` to pan. Scroll pans; Cmd + scroll or pinch zooms. Undo, redo, open, save, image import (`Insert -> Image…`), boolean
 (`Union`, `Subtract`, `Intersect`, `Exclude`), `Flatten`, effects (`Layer Blur`, `Background Blur`, `Drop shadow`) and
 arrange actions are in the File, Edit, Insert and Arrange menus and the inspector.
+
+In the Inspector, add or remove **Auto Layout** on a frame (direction, gap, padding, primary and counter alignment
+including space-between, wrap and counter gap) and set child sizing (`Fixed`, `Hug`, `Fill`), `Auto` or `Absolute`
+positioning, and min/max width and height limits. Drag an in-flow child on the canvas to preview the accent insertion
+bar and reorder on release, or drag outside the frame to move it to the document root with its world orientation
+preserved (`Esc` cancels).
 
 Use **Insert → Create Component** (`Opt+Cmd+K`, nsh `alt+cmd+k`) to promote a frame or wrap selected layers.
 Edit the main's Description in the Inspector. **Insert → Create Instance** uses the selected main, or click
