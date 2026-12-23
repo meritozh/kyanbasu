@@ -43,6 +43,7 @@ pub enum Tool {
     Rectangle,
     Ellipse,
     Text,
+    Pen,
     Hand,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -25,7 +25,7 @@ test("shell tools, layers, inspector and history", async () => {
   const canvas = app.layout("id:canvas");
   if (!canvas || canvas.hidden || canvas.width <= 0 || canvas.height <= 0)
     throw new Error("Canvas needs a visible drawing area");
-  for (const tool of ["Frame", "Rectangle", "Ellipse", "Text", "Hand", "Select"]) {
+  for (const tool of ["Frame", "Rectangle", "Ellipse", "Pen", "Text", "Hand", "Select"]) {
     await app.press("label:" + tool);
     await app.waitUntil(() => !!app.accessibility("label:" + tool)?.selected);
   }
@@ -319,8 +319,11 @@ test("agent control disables every Arrange action and Select All", async () => {
     }
     await app.rightClick("id:probe");
     const actions = app.menu()!.filter(({ label }) => label.startsWith("Arrange > ") || label === "Edit > Select All");
-    expect(actions.length).toBe(13);
-    for (const item of actions) expect(item.disabled).toBe(disabled);
+    expect(actions.length).toBe(18);
+    for (const item of actions) {
+      const incompatible = pathLabels.some((name) => item.label === "Arrange > " + name);
+      expect(item.disabled).toBe(disabled || incompatible);
+    }
     await app.closeMenu();
   }
   Kyanbasu.stop();
@@ -384,4 +387,78 @@ test("agent picker, read-only inspection and Stop with the panel hidden", async 
   await app.press("label:Agent");
   await app.waitFor("Codex");
   expect(app.value("label:Message")).toBe("Draft");
+});
+
+const pathLabels = ["Union", "Subtract", "Intersect", "Exclude", "Flatten"];
+function shapePair() {
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "box", node: { kind: "rectangle", name: "Box" } },
+    { type: "create_node", id: "other", node: { kind: "ellipse", x: 50, name: "Dot" } },
+    { type: "set_selection", ids: ["box", "other"] },
+  );
+}
+
+test("path Inspector, stroke patches and viewer controls", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 1600 });
+  for (const label of pathLabels) {
+    shapePair();
+    await app.waitFor("2 selected");
+    await app.press("label:" + label);
+    await app.waitFor("label:Evenodd");
+    if (label === "Flatten") {
+      expect(node().kind).toBe("path");
+      expect(node("other").kind).toBe("path");
+    } else {
+      expect(node()).toBe(null);
+      expect(node("other")).toBe(null);
+    }
+  }
+  await app.press("label:Evenodd");
+  expect(node().fill_rule).toBe("evenodd");
+  await app.press("label:Add stroke");
+  await change(app, "Dash pattern", "6, 4 2 1");
+  await change(app, "Dash offset", "-2");
+  await change(app, "Miter limit", "7");
+  await app.press("label:Round cap");
+  await app.press("label:Bevel");
+  for (const id of ["box", "other"]) {
+    const s = node(id).stroke!;
+    expect(s.dash).toEqual([6, 4, 2, 1]);
+    expect(s.dash_offset).toBe(-2);
+    expect(s.miter_limit).toBe(7);
+    expect(s.cap).toBe("round");
+    expect(s.join).toBe("bevel");
+  }
+  expect(Kyanbasu.testAcquire("Path viewer")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Pen", ...pathLabels, "Evenodd", "Nonzero", "Dash pattern", "Dash offset", "Miter limit",
+    "Butt", "Round cap", "Square", "Miter", "Round join", "Bevel"]) {
+    expect(app.enabled("label:" + label)).toBe(false);
+  }
+  Kyanbasu.stop();
+  await app.waitUntil(() => app.enabled("label:Pen"));
+});
+
+test("Arrange path menu acts on unlocked shapes and disables during control", async () => {
+  const app = await open("./tests/MenuProbe.tsx", { platform: "macos" });
+  for (const label of pathLabels) {
+    shapePair();
+    await app.waitFor("editable 2");
+    await app.rightClick("id:probe");
+    await app.chooseMenuItem("Arrange > " + label);
+    if (label === "Flatten") expect(node().kind).toBe("path");
+    else await app.waitFor("editable 1");
+  }
+  shapePair();
+  await app.waitFor("editable 2");
+  expect(Kyanbasu.testAcquire("Path menu")).toBe(true);
+  await app.waitFor("viewer 2");
+  await app.rightClick("id:probe");
+  for (const label of pathLabels) {
+    expect(app.menu()!.find((item) => item.label === "Arrange > " + label)?.disabled).toBe(true);
+  }
+  await app.closeMenu();
+  Kyanbasu.stop();
+  await app.waitFor("editable 2");
 });

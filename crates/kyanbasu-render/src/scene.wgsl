@@ -48,6 +48,7 @@ const SHADOW = 1u;
 const OUTLINE = 2u;
 const HANDLE = 3u;
 const MARQUEE = 5u;
+const STEM = 6u;
 
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -236,6 +237,9 @@ fn fills(i: Instance, point: vec2f, size: vec2f) -> vec4f {
         let mask = textureSampleLevel(atlas, atlasSampler, texel/vec2f(textureDimensions(atlas)), 0.0).r;
         return premul(i.first)*(mask*i.opacity*clipCoverage(v.world, i.clip));
     }
+    if i.kind == STEM {
+        return vec4f(0.08,0.49,1.0,1.0) * saturate(1.0 - abs(p.y) - max(abs(p.x) - h.x, 0.0));
+    }
     let r = i.radii*camera.zoom;
     var d = roundedBox(p,h,r);
     if i.ellipse != 0u { d = ellipse(p,h); }
@@ -243,7 +247,7 @@ fn fills(i: Instance, point: vec2f, size: vec2f) -> vec4f {
     let coverage = saturate(0.5-d/aa);
     if i.kind == OUTLINE || i.kind == HANDLE {
         let blue = vec4f(0.08,0.49,1.0,1.0);
-        if d < -1.0 && i.kind == HANDLE { return vec4f(1); }
+        if d < -1.0 && i.kind == HANDLE { return select(vec4f(1), blue, i.first != 0u); }
         return blue*select(0.0,1.0,d < 0.0 && d >= -1.0);
     }
     if i.kind == MARQUEE {

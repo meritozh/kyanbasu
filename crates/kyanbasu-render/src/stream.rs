@@ -11,6 +11,7 @@ const OUTLINE: u32 = 2;
 const HANDLE: u32 = 3;
 const GLYPH: u32 = 4;
 const MARQUEE: u32 = 5;
+const STEM: u32 = 6;
 
 // Keep these layouts in sync with scene.wgsl.
 #[repr(C)]
@@ -343,10 +344,32 @@ pub(super) fn overlays(o: &Overlay) -> Vec<Instance> {
             ..Default::default()
         });
     }
-    for (_, p) in &o.handles {
+    for (a, b) in &o.stems {
+        let (x, y) = (b.x - a.x, b.y - a.y);
+        let length = x.hypot(y);
+        if length == 0. { continue; }
+        let (c, s) = ((x / length) as f32, (y / length) as f32);
+        result.push(Instance {
+            kind: STEM,
+            rect: [0., 0., length as f32, 0.],
+            xform: [c, s, -s, c, a.x as f32, a.y as f32],
+            ..Default::default()
+        });
+    }
+    for p in &o.knobs {
+        result.push(Instance {
+            kind: HANDLE,
+            ellipse: 1,
+            rect: [p.x as f32, p.y as f32, 0., 0.],
+            xform: [1., 0., 0., 1., 0., 0.],
+            ..Default::default()
+        });
+    }
+    for p in o.handles.iter().map(|(_, p)| p).chain(&o.anchors) {
         result.push(Instance {
             kind: HANDLE,
             rect: [p.x as f32, p.y as f32, 0., 0.],
+            first: u32::from(o.active_anchor == Some(*p)),
             // Handles are world-positioned squares; an all-zero xform would collapse them to the origin.
             xform: [1., 0., 0., 1., 0., 0.],
             ..Default::default()

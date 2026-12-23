@@ -15,6 +15,7 @@ struct Swap {
 pub(crate) struct Entry {
     pub label: String,
     pub origin: Origin,
+    pub pen: Option<Box<[Option<tools::Pen>; 2]>>,
     swaps: Vec<Swap>,
     roots: Option<[Vec<NodeId>; 2]>,
     names: [String; 2],
@@ -40,7 +41,16 @@ pub(crate) fn changed(before: &Document, after: &Document) -> Vec<NodeId> {
 }
 impl Entry {
     pub fn between(a: &Version, b: &Version, label: String, origin: Origin) -> Option<Self> {
-        if Arc::ptr_eq(&a.doc, &b.doc) {
+        Self::with_pen(a, b, label, origin, None)
+    }
+    pub fn with_pen(
+        a: &Version,
+        b: &Version,
+        label: String,
+        origin: Origin,
+        pen: Option<Box<[Option<tools::Pen>; 2]>>,
+    ) -> Option<Self> {
+        if pen.is_none() && Arc::ptr_eq(&a.doc, &b.doc) {
             return None;
         }
         let (old, new) = (&a.doc, &b.doc);
@@ -53,19 +63,26 @@ impl Entry {
             })
             .collect();
         let roots = (old.roots != new.roots).then(|| [old.roots.clone(), new.roots.clone()]);
-        if swaps.is_empty() && roots.is_none() && old.name == new.name {
+        if pen.is_none() && swaps.is_empty() && roots.is_none() && old.name == new.name {
             return None;
         }
         Some(Self {
             label,
             origin,
+            pen,
             swaps,
             roots,
             names: [old.name.clone(), new.name.clone()],
             tokens: [a.token, b.token],
         })
     }
+    pub fn draft_only(&self) -> bool {
+        self.pen.is_some() && self.tokens[0] == self.tokens[1]
+    }
     pub fn restore(&self, v: &mut Version, redo: bool) {
+        if self.draft_only() {
+            return;
+        }
         let i = usize::from(redo);
         let d = Arc::make_mut(&mut v.doc);
         for s in &self.swaps {

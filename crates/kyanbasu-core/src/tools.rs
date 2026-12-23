@@ -1,5 +1,8 @@
 //! Input is staged in the same transaction as the commands it produces.
 use crate::*;
+mod pen;
+pub(crate) use pen::Pen;
+use pen::{PointEdit, PointTarget};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -21,6 +24,10 @@ pub enum CursorKind {
 pub struct InputState {
     pub modifiers: Modifiers,
     pub space: bool,
+    pub(crate) pen: Option<Pen>,
+    pen_down: Option<Point>,
+    pen_cursor: Option<Point>,
+    points: Option<PointEdit>,
     handle: Option<Handle>,
     drag: Option<Drag>,
 }
@@ -35,6 +42,7 @@ struct Drag {
 
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 enum Action {
+    Point(PointTarget),
     Pan,
     Marquee {
         start_world: Point,
@@ -133,6 +141,7 @@ impl EditorState {
             return Default;
         }
         match self.input.drag.as_ref().map(|d| &d.action) {
+            Some(Action::Point(_)) => Move,
             Some(Action::Pan) => Grabbing,
             Some(Action::Marquee { .. }) => Crosshair,
             Some(Action::Draw { .. }) => Crosshair,
@@ -141,6 +150,7 @@ impl EditorState {
             None if self.input.space || self.tool == Tool::Hand => Grab,
             None if self.tool == Tool::Text => Text,
             None if self.tool != Tool::Select => Crosshair,
+            None if self.input.points.is_some() => Default,
             None if self.hover.is_some() => match self.input.handle {
                 Some(Handle::Rotate) => Rotate,
                 Some(handle) => Resize(handle),
@@ -256,7 +266,9 @@ impl EditorState {
             Hover { x, y } => self.hover_at(point(x, y)?, scene, &mut out),
             PointerUp { x, y } => {
                 let p = point(x, y)?;
-                if let Some(mut drag) = self.input.drag.take() {
+                if let Some(start) = self.input.pen_down.take() {
+                    self.place_point(start, self.camera.view_to_world(p), doc, scene, &mut out)?;
+                } else if let Some(mut drag) = self.input.drag.take() {
                     drag.update(p, self.input.modifiers.shift, self.input.modifiers.alt, true, doc, scene, &mut out)?;
                     out.push(Command::CommitGesture);
                 }
@@ -282,13 +294,24 @@ impl EditorState {
                 if key == " " || key == "space" {
                     self.input.space = down;
                 } else if down && key == "escape" {
-                    self.cancel(&mut out);
+                    if self.gesture.is_some() {
+                        self.cancel(&mut out);
+                    } else {
+                        self.input.end_path();
+                        if self.tool == Tool::Pen { out.push(Command::SetTool { tool: Tool::Select }); }
+                    }
                 } else if let Some(drag) = &mut self.input.drag {
                     if key == "shift" {
                         drag.update(drag.last, modifiers.shift, modifiers.alt, false, doc, scene, &mut out)?;
                     }
                 } else if down {
-                    self.shortcut(&key, doc, scene, &mut out)?;
+                    if self.tool == Tool::Pen && matches!(key.as_str(), "enter" | "return") {
+                        out.push(Command::SetTool { tool: Tool::Select });
+                    } else if self.input.points.is_some() && matches!(key.as_str(), "delete" | "backspace") {
+                        self.delete_point(doc, &mut out)?;
+                    } else {
+                        self.shortcut(&key, doc, scene, &mut out)?;
+                    }
                 }
             }
         }
@@ -296,6 +319,10 @@ impl EditorState {
     }
 
     fn hover_at(&mut self, p: Point, scene: &Scene, out: &mut Vec<Command>) {
+        if self.tool == Tool::Pen {
+            self.input.pen_cursor = Some(self.camera.view_to_world(p));
+            return;
+        }
         let hit = scene.hit(self, self.camera.view_to_world(p));
         self.input.handle = hit.as_ref().and_then(|h| h.handle);
         out.push(Command::SetHover {
@@ -348,6 +375,7 @@ impl EditorState {
             "r" => Tool::Rectangle,
             "o" => Tool::Ellipse,
             "t" => Tool::Text,
+            "p" => Tool::Pen,
             "h" => Tool::Hand,
             _ if self.selection.is_empty() => return Ok(()),
             "delete" | "backspace" => {
@@ -397,6 +425,11 @@ impl EditorState {
             self.tool
         };
         let (label, action) = match tool {
+            Tool::Pen => {
+                self.input.pen_down = Some(p);
+                self.input.pen_cursor = Some(p);
+                return Ok(());
+            }
             Tool::Hand => ("Pan", Action::Pan),
             Tool::Text => {
                 create(
@@ -422,6 +455,7 @@ impl EditorState {
                 },
             ),
             Tool::Select => {
+                if self.press_point(start, p, clicks, doc, scene, out)? { return Ok(()); }
                 let Some(Hit { id, handle }) = scene.press_hit(self, p, self.input.modifiers.meta, clicks == 2) else {
                     self.input.drag = Some(Drag { start, last: start, camera: self.camera, action: Action::Marquee {
                         start_world: p, current_world: p, press_selection: self.selection.clone(), base_selection: self.input.modifiers.shift.then(|| self.selection.clone()).unwrap_or_default(), click: None, active: false,
@@ -568,6 +602,11 @@ impl Drag {
         let dy = p.y - self.start.y;
         let (x, y) = (dx / self.camera.zoom, dy / self.camera.zoom);
         match &mut self.action {
+            Action::Point(target) => {
+                if dx != 0. || dy != 0. || target.moved {
+                    target.update(self.camera.view_to_world(p), doc, scene, out)?;
+                }
+            }
             Action::Pan => out.push(camera(Camera::new(
                 self.camera.x + dx,
                 self.camera.y + dy,

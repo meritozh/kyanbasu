@@ -4,7 +4,7 @@ import { Kyanbasu } from "kyanbasu-native";
 import { canEdit, control, dispatch, docMeta, history, toolCamera } from "../store/editor";
 import { agentVisible } from "./Agent";
 
-const tools = ["select", "frame", "rectangle", "ellipse", "text", "hand"] as const;
+const tools = ["select", "frame", "rectangle", "ellipse", "pen", "text", "hand"] as const;
 
 export function Toolbar() {
   return (

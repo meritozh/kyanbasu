@@ -867,3 +867,31 @@ fn translation_snapping_keeps_text_and_outline_crisp() {
         assert_eq!(outline(&pa), outline(&pb), "outline softened in {format:?}");
     }
 }
+
+#[test]
+fn pen_preview_grows_overlay_without_document_changes() {
+    let session = Session::new();
+    let Some(mut export) = exporter(&session) else { return };
+    let gpu = export.gpu().unwrap();
+    let input = |event| {
+        session.dispatch(Origin::Input, vec![Command::Input { event }], None).unwrap();
+    };
+    let mut read = |overlays| {
+        gpu.read(session.snapshot(), (400, 400), 1., offscreen_format(),
+            DrawOptions { overlays, background: Some([0; 4]) }).unwrap()
+    };
+    let before = read(true);
+    let rev = session.snapshot().rev;
+    input(InputEvent::Key { key: "p".into(), down: true, modifiers: Modifiers::default() });
+    input(InputEvent::PointerDown { x: 60., y: 200., clicks: 1, modifiers: Modifiers::default() });
+    input(InputEvent::PointerUp { x: 60., y: 40. });
+    input(InputEvent::PointerDown { x: 340., y: 200., clicks: 1, modifiers: Modifiers::default() });
+    input(InputEvent::PointerMove { x: 340., y: 360., modifiers: Modifiers::default() });
+    assert_eq!(session.snapshot().rev, rev);
+    assert!(session.snapshot().overlay.stems.len() > 18);
+    let raw = read(true);
+    for (x, y) in [(60, 200), (60, 40), (60, 110), (200, 80)] {
+        assert!(raw[(y * 400 + x) * 4 + 3] > 0, "missing overlay at {x}, {y}");
+    }
+    assert_eq!(read(false), before);
+}

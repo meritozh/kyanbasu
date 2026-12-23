@@ -1,7 +1,7 @@
 import { effect } from "nsh";
 import { Menu, type MenuItem, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
-import { arrange, canEdit, canGroup, canUngroup, dispatch, docMeta, history, selection } from "./editor";
+import { applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 async function file(action: "new" | "open" | "save" | "saveAs") {
@@ -71,6 +71,8 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
       {
         label: "Arrange",
         submenu: [
+          ...pathActions.map((label) => ({ label, disabled: !canApplyPath(label), onSelect: () => applyPath(label) })),
+          { type: "separator" },
           { label: "Group", shortcut: "cmd+g", disabled: !canGroup(), onSelect: () => arrange("group_nodes") },
           { label: "Ungroup", shortcut: "cmd+shift+g", disabled: !canUngroup(), onSelect: () => arrange("ungroup_nodes") },
           { type: "separator" },

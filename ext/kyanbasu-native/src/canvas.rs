@@ -112,6 +112,8 @@ pub fn Canvas() -> impl IntoElement {
         "f",
         "r",
         "o",
+        "p",
+        "enter",
         "t",
         "h",
         "space",

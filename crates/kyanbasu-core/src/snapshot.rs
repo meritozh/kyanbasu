@@ -35,6 +35,10 @@ pub enum Handle {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Overlay {
+    pub anchors: Vec<Point>,
+    pub active_anchor: Option<Point>,
+    pub knobs: Vec<Point>,
+    pub stems: Vec<(Point, Point)>,
     pub hover: Option<OrientedBox>,
     pub selection: Option<OrientedBox>,
     pub handles: Vec<(Handle, Point)>,
@@ -492,8 +496,7 @@ impl Scene {
             selection,
             handles,
             rotate_zones,
-            creation_preview: None,
-            marquee: None,
+            ..Default::default()
         }
     }
     pub fn snapshot(
@@ -505,6 +508,10 @@ impl Scene {
         meta: DocMeta,
         history: History,
     ) -> RenderSnapshot {
+        let mut overlay = self.overlay(&state);
+        overlay.creation_preview = state.input.preview();
+        overlay.marquee = state.input.marquee();
+        overlay.path_overlay(&state, &document, self);
         RenderSnapshot {
             rev,
             seq,
@@ -512,11 +519,7 @@ impl Scene {
             viewport: state.viewport,
             background: [245, 245, 245, 255],
             document,
-            overlay: Overlay {
-                creation_preview: state.input.preview(),
-                marquee: state.input.marquee(),
-                ..self.overlay(&state)
-            },
+            overlay,
             state,
             meta,
             history,

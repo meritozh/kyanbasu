@@ -372,6 +372,8 @@ pub struct NodePatch {
     pub stroke: Option<Option<Stroke>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stroke_patch: Option<StrokePatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill_rule: Option<FillRule>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
     pub shadow: Option<Option<DropShadow>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -461,6 +463,12 @@ impl NodeInit {
         }
         if let Some(value) = p.shadow {
             self.shadow = value;
+        }
+        if let Some(value) = p.fill_rule {
+            let NodeKind::Path { fill_rule, .. } = &mut self.kind else {
+                return Err(DispatchError::invalid("fill_rule", "expected a path"));
+            };
+            *fill_rule = value;
         }
         if let Some(value) = p.clip_content {
             let NodeKind::Frame { clip_content, .. } = &mut self.kind else {

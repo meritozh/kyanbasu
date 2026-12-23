@@ -1,6 +1,7 @@
 import { cleanup, computed, Scroll, Text, View } from "nsh";
 import { Action, Field, PercentSlider, report, Section } from "../ui/Controls";
 import {
+  applyPath, canApplyPath, pathActions,
   canEdit,
   canGroup,
   canUngroup,
@@ -260,6 +261,22 @@ function Outline() {
           value={common((n) => title(n.stroke?.align))}
           onChoose={(value) => editPaint({ stroke_align: value.toLowerCase() })}
         />
+        <View class="flex-row">
+          <Field label="Dash pattern" readonly={!canEdit()} value={common((n) => n.stroke?.dash.join(", "))}
+            onCommit={(text) => {
+              const dash = text.trim() ? text.trim().split(/[,\s]+/).map(Number) : [];
+              if (!dash.every(Number.isFinite)) return report("Enter dash lengths separated by commas or spaces.");
+              edit({ stroke_patch: { dash } });
+            }} />
+        </View>
+        <View class="flex-row gap-2">
+          <Numeric label="Dash offset" value={common((n) => n.stroke?.dash_offset)} commit={(dash_offset) => edit({ stroke_patch: { dash_offset } })} />
+          <Numeric label="Miter limit" value={common((n) => n.stroke?.miter_limit)} commit={(miter_limit) => edit({ stroke_patch: { miter_limit } })} />
+        </View>
+        <Choices options={["Butt", "Round cap", "Square"]} value={common((n) => n.stroke?.cap === "round" ? "Round cap" : title(n.stroke?.cap))}
+          onChoose={(v) => edit({ stroke_patch: { cap: v === "Butt" ? "butt" : v === "Square" ? "square" : "round" } })} />
+        <Choices options={["Miter", "Round join", "Bevel"]} value={common((n) => n.stroke?.join === "round" ? "Round join" : title(n.stroke?.join))}
+          onChoose={(v) => edit({ stroke_patch: { join: v === "Miter" ? "miter" : v === "Bevel" ? "bevel" : "round" } })} />
       </If>
     </Section>
   );
@@ -320,6 +337,16 @@ function Properties() {
     <Scroll class="flex-1" testID="properties">
       <Layout />
       <Arrange />
+      <Section title="Path">
+        <Each of={pathActions}>{(label) => (
+          <Action label={label()} disabled={!canApplyPath(label())} onPress={() => applyPath(label())} />
+        )}</Each>
+        <If when={nodes().every((n) => n.kind === "path")}>
+          <Text class="text-xs text-muted-foreground">Fill rule</Text>
+          <Choices options={["Nonzero", "Evenodd"]} value={common((n) => title(n.fill_rule))}
+            onChoose={(v) => edit({ fill_rule: v === "Nonzero" ? "nonzero" : "evenodd" })} />
+        </If>
+      </Section>
       <If when={nodes().every((n) => n.kind === "text")}>
         <Typography />
       </If>

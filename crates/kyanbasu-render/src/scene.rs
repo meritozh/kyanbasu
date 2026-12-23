@@ -331,6 +331,10 @@ impl SceneRenderer {
         } else {
             vec![]
         };
+        // Entering point edit or moving the pen can grow the overlay at the same revision.
+        // Re-upload scene instances if the shared storage buffer has to be replaced.
+        let end = self.batches.last().map_or(0, |b| b.range.end as usize);
+        let changed = changed || self.instances.size() < ((end + overlay.len()) * size_of::<Instance>()) as u64;
         if changed {
             let mut frame = self.atlas.frame(device, queue, density, reuse);
             let stream =
@@ -340,7 +344,7 @@ impl SceneRenderer {
             self.batches = stream.batches;
             self.has_paths = self.batches.iter().any(|b| b.mesh.is_some());
             // Reserve space after the scene for outlines, handles and a marquee.
-            let capacity = stream.instances.len() + 12;
+            let capacity = stream.instances.len() + overlay.len().max(12);
             if self.instances.size() < (capacity * size_of::<Instance>()) as u64 {
                 self.instances = storage::<Instance>(device, capacity);
                 self.bindings = None;

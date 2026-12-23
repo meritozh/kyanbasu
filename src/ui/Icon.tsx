@@ -3,6 +3,7 @@ import { Image, token } from "nsh";
 const paths = {
   select: "M4 3l16 8-7 2-2 7z",
   rectangle: "M4 4h16v16H4z",
+  pen: "M3 21l4-14 10 10zM3 21l8-8M7 7l4-4 10 10-4 4M10 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
   path: "M3 18C10 18 12 6 21 6M3 16v4h4v-4ZM17 4v4h4V4Z",
   ellipse: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z",
   group: "M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5M7 7h10v10H7z",

@@ -40,6 +40,8 @@ Headless baseline: **passed at `2e27a83`** (`../acp-universe` at `06f8428`; `car
 
 - [ ] After M1d, compare the live canvas and PNG at 1× and 2× while resizing, zooming and toggling the last visible path. Check glyph sharpness, selection overlays, overlapping SDF shapes, rotated rounded clips, gradient fills, holes and dashed caps/joins. Round and square caps can close gaps no wider than the stroke.
 
+- [ ] After M1d, use P and the toolbar Pen on the live canvas. Verify corner clicks, symmetric drags, Alt breaks, curved previews, first-anchor closure, Enter/Escape, per-point undo and agent takeover mid-draft. Double-click a selected rotated path, drag anchors and knobs, cancel, delete a point and exit by clicking outside. Check dash fields, caps, joins, miter limit, fill rule, Layers icon and all Arrange path actions in user and viewer modes.
+
 _Pending M1b headless implementation and QA; live checks (including real macOS Japanese/Chinese IME composition, candidate window placement, focus/blur abort, pen tool and point-edit drags, 4× MSAA path rendering on the live `gpuView`, and `m1a-v2.kyan` UI open/save) will be populated by the M1b docs node._
 
 ---

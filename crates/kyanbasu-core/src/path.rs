@@ -123,16 +123,16 @@ fn closed_contours(path: &BezPath) -> BezPath {
 }
 
 #[derive(Default)]
-struct Subpath {
-    anchors: Vec<Anchor>,
+pub(crate) struct Subpath {
+    pub anchors: Vec<Anchor>,
     closed: bool,
 }
 
 #[derive(Default)]
-struct Anchor {
-    point: KPoint,
-    incoming: Option<KPoint>,
-    outgoing: Option<KPoint>,
+pub(crate) struct Anchor {
+    pub point: KPoint,
+    pub incoming: Option<KPoint>,
+    pub outgoing: Option<KPoint>,
 }
 
 impl Anchor {
@@ -158,8 +158,7 @@ fn local(p: Point) -> ResultOf<KPoint> {
     Ok(KPoint::new(p.x, p.y))
 }
 
-pub(crate) fn edited(data: &str, ops: Vec<PathOp>) -> ResultOf<String> {
-    require(!ops.is_empty(), "ops")?;
+pub(crate) fn parts(data: &str) -> ResultOf<Vec<Subpath>> {
     let mut parts = Vec::<Subpath>::new();
     for el in parse(data)? {
         if let PathEl::MoveTo(point) = el {
@@ -201,6 +200,12 @@ pub(crate) fn edited(data: &str, ops: Vec<PathOp>) -> ResultOf<String> {
         require(!part.closed, "ops")?;
         a.push(next);
     }
+    Ok(parts)
+}
+
+pub(crate) fn edited(data: &str, ops: Vec<PathOp>) -> ResultOf<String> {
+    require(!ops.is_empty(), "ops")?;
+    let mut parts = parts(data)?;
     for op in ops {
         let subpath = match op {
             PathOp::Move { subpath, .. }

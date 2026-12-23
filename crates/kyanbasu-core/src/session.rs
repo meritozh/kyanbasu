@@ -226,7 +226,10 @@ impl Draft {
                 }
                 state.hover = id;
             }
-            Command::SetTool { tool } => state.tool = tool,
+            Command::SetTool { tool } => {
+                state.input.end_path();
+                state.tool = tool;
+            }
             Command::SetCamera { x, y, zoom } => {
                 require([x, y, zoom].into_iter().all(f64::is_finite), "camera")?;
                 state.camera = Camera::new(x, y, zoom);
@@ -617,7 +620,7 @@ impl Session {
             )
             .at(i));
         }
-        let label = label.unwrap_or_else(|| match &cmds[0] {
+        let mut label = label.unwrap_or_else(|| match &cmds[0] {
             Command::BeginGesture { label } => label.clone(),
             Command::Undo => "Undo".into(),
             Command::Redo => "Redo".into(),
@@ -636,6 +639,7 @@ impl Session {
         // segment, and an unfinished gesture retains its own original version.
         let mut base = draft.version.clone();
         let mut entries = vec![];
+        let mut pen_entry = None;
         let mut created = vec![];
         let mut rebuild = false;
         let mut reset = false;
@@ -705,12 +709,17 @@ impl Session {
                     draft.prune();
                     let doc = &draft.version.doc;
                     let scene = self.scene(doc);
+                    let placing = !viewer && draft.state.input.placing() && matches!(event, InputEvent::PointerUp { .. });
                     let commands = if viewer {
                         draft.state.lower_view(event, &scene)
                     } else {
                         draft.state.lower(event, doc, &scene)
                     }
                     .map_err(|e| e.at(i))?;
+                    if placing && !commands.is_empty() {
+                        label = "Add point".into();
+                        pen_entry = Some(previous.state.input.pen.clone());
+                    }
                     for command in commands.into_iter().rev() {
                         pending.push_front((i, command));
                     }
@@ -766,8 +775,14 @@ impl Session {
                         .last()
                         .ok_or_else(|| DispatchError::invalid("history", "empty history"))?;
                     entry.restore(&mut draft.version, redo);
+                    draft.state.input.end_path();
+                    if let Some(pen) = &entry.pen && draft.state.tool == Tool::Pen && !viewer {
+                        draft.state.input.pen = pen[usize::from(redo)].clone();
+                        draft.state.selection = draft.state.input.pen.iter()
+                            .filter(|p| p.count > 1).map(|p| p.id.clone()).collect();
+                    }
                     history_op = Some(redo);
-                    rebuild = true;
+                    rebuild = !entry.draft_only();
                 }
                 Command::Open { .. } | Command::NewDocument => {
                     let requested = match &cmd {
@@ -828,14 +843,16 @@ impl Session {
         if rebuild {
             draft.version.doc.validate().map_err(|e| e.at(count - 1))?;
             draft.prune();
-            if !reset && history_op.is_none() && draft.gesture_start.is_none() {
-                entries.extend(Entry::between(
-                    &base,
-                    &draft.version,
-                    label.clone(),
-                    origin.clone(),
-                ));
-            }
+        }
+        draft.state.input.prune_path(&draft.state.selection, &draft.version.doc);
+        if (rebuild || pen_entry.is_some()) && !reset && history_op.is_none() && draft.gesture_start.is_none() {
+            entries.extend(Entry::with_pen(
+                &base,
+                &draft.version,
+                label.clone(),
+                origin.clone(),
+                pen_entry.map(|before| Box::new([before, draft.state.input.pen.clone()])),
+            ));
         }
         let ids = if rebuild {
             changed(&previous.document, &draft.version.doc)
@@ -862,6 +879,7 @@ impl Session {
         draft.state.cursor = draft.state.cursor_kind();
         if !rebuild
             && entries.is_empty()
+            && history_op.is_none()
             && draft.state == previous.state
             && draft.meta == previous.meta
         {

@@ -962,3 +962,126 @@ fn multi_resize_scales_each_path_in_local_space() {
     undo(&s);
     assert_eq!(s.node("a").unwrap().node.width, 40.);
 }
+
+fn place(s: &Session, x: f64, y: f64) {
+    down(s, x, y, false);
+    up(s, x, y);
+}
+
+fn svg(s: &Session, id: &str) -> String {
+    let n = s.node(id).unwrap();
+    let NodeKind::Path { path, .. } = &n.node.kind else { panic!() };
+    path.clone()
+}
+
+#[test]
+fn pen_anchor_history_preview_close_and_finish() {
+    let s = Session::new();
+    key(&s, "P", true, false);
+    place(&s, 20., 20.);
+    assert_eq!(s.history().undo_label.as_deref(), Some("Add point"));
+    assert_eq!(s.snapshot().overlay.anchors.len(), 1);
+    undo(&s);
+    assert!(s.snapshot().overlay.anchors.is_empty());
+    assert!(!s.history().can_undo);
+    s.dispatch(Origin::Ui, vec![Command::Redo], None).unwrap();
+    drag(&s, 80., 20.);
+    assert!(!s.snapshot().overlay.stems.is_empty());
+    place(&s, 80., 20.);
+    let id = s.editor_state().selection[0].clone();
+    assert!(svg(&s, &id).contains('L'));
+    undo(&s);
+    assert!(s.node(&id).is_none());
+    place(&s, 80., 20.);
+    let id = s.editor_state().selection[0].clone();
+    place(&s, 80., 90.);
+    assert_eq!(s.snapshot().overlay.anchors.len(), 3);
+    undo(&s);
+    assert_eq!(s.snapshot().overlay.anchors.len(), 2);
+    place(&s, 90., 90.);
+    place(&s, 21., 20.);
+    assert!(svg(&s, &id).ends_with('Z'));
+    assert_eq!(s.editor_state().tool, Tool::Select);
+    undo(&s);
+    assert!(!svg(&s, &id).ends_with('Z'));
+    for k in ["Enter", "Escape"] {
+        key(&s, "p", true, false);
+        place(&s, 120., 20.);
+        place(&s, 200., 20.);
+        key(&s, k, true, false);
+        assert_eq!(s.editor_state().tool, Tool::Select);
+        assert!(s.snapshot().overlay.anchors.is_empty());
+        assert!(!svg(&s, &s.editor_state().selection[0]).ends_with('Z'));
+    }
+}
+
+#[test]
+fn pen_symmetric_alt_and_unblocked_acquire() {
+    for alt in [false, true] {
+        let s = Session::new();
+        key(&s, "p", true, false);
+        place(&s, 20., 20.);
+        down(&s, 80., 40., false);
+        send(&s, PointerMove { x: 90., y: 60., modifiers: Modifiers { alt, ..Default::default() } });
+        assert_eq!(s.snapshot().overlay.knobs.len(), if alt { 1 } else { 2 });
+        up(&s, 90., 60.);
+        let id = s.editor_state().selection[0].clone();
+        assert_eq!(svg(&s, &id).contains('C'), !alt);
+        place(&s, 150., 40.);
+        assert!(svg(&s, &id).contains('C'));
+        let before = svg(&s, &id);
+        down(&s, 170., 20., false);
+        acquire(&s);
+        up(&s, 200., 60.);
+        key(&s, "p", true, false);
+        place(&s, 220., 50.);
+        place(&s, 240., 50.);
+        assert_eq!(svg(&s, &id), before);
+        assert_eq!(s.snapshot().document.roots.len(), 1);
+        assert!(s.snapshot().overlay.anchors.is_empty());
+    }
+}
+
+#[test]
+fn point_drag_cancel_handle_delete_and_exit() {
+    let s = Session::new();
+    key(&s, "p", true, false);
+    place(&s, 20., 20.);
+    place(&s, 120., 20.);
+    down(&s, 120., 100., false);
+    drag(&s, 140., 100.);
+    up(&s, 140., 100.);
+    place(&s, 220., 100.);
+    key(&s, "Enter", true, false);
+    let id = s.editor_state().selection[0].clone();
+    let before = svg(&s, &id);
+    let enter = || {
+        send(&s, PointerDown { x: 70., y: 20., clicks: 2, modifiers: Modifiers::default() });
+        up(&s, 70., 20.);
+        assert_eq!(s.snapshot().overlay.anchors.len(), 4);
+    };
+    enter();
+    down(&s, 100., 100., false);
+    drag(&s, 80., 90.);
+    assert_ne!(svg(&s, &id), before);
+    key(&s, "Escape", true, false);
+    assert_eq!(svg(&s, &id), before);
+    down(&s, 120., 20., false);
+    drag(&s, 130., 40.);
+    drag(&s, 150., 60.);
+    up(&s, 150., 60.);
+    assert_eq!(s.history().undo_label.as_deref(), Some("Edit path"));
+    assert_ne!(svg(&s, &id), before);
+    undo(&s);
+    assert_eq!(svg(&s, &id), before);
+    enter();
+    place(&s, 120., 20.);
+    key(&s, "Backspace", true, false);
+    assert_eq!(s.snapshot().overlay.anchors.len(), 3);
+    key(&s, "Escape", true, false);
+    assert!(s.snapshot().overlay.anchors.is_empty());
+    undo(&s);
+    enter();
+    place(&s, 500., 500.);
+    assert!(s.snapshot().overlay.anchors.is_empty());
+}
