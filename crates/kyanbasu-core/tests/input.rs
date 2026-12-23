@@ -943,3 +943,22 @@ fn double_click_enters_only_one_nested_group() {
     up(&s, 20., 20.);
     assert_eq!(s.editor_state().selection, ["g"]);
 }
+
+#[test]
+fn multi_resize_scales_each_path_in_local_space() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"a","node":{"kind":"path","path":"M0 0h40v40z"}},
+        {"type":"create_node","id":"b","node":{"kind":"path","x":60,"path":"M0 0h40v40z"}},
+        {"type":"set_selection","ids":["a","b"],"mode":"replace"}
+    ]));
+    down(&s, 0., 0., false);
+    drag(&s, -50., -20.);
+    up(&s, -100., -40.);
+    for id in ["a", "b"] {
+        let n = s.node(id).unwrap().node;
+        assert_eq!((n.width, n.height), (80., 80.));
+        assert!(matches!(&n.kind, NodeKind::Path { path, .. } if path == "M0,0 L80,0 L80,80 Z"));
+    }
+    undo(&s);
+    assert_eq!(s.node("a").unwrap().node.width, 40.);
+}

@@ -15,6 +15,7 @@ mod geometry;
 mod history;
 mod model;
 mod paint_edit;
+mod path;
 mod session;
 mod snapshot;
 mod text;

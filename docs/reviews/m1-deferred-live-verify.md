@@ -34,6 +34,8 @@ Headless baseline: **passed at `2e27a83`** (`../acp-universe` at `06f8428`; `car
 
 ## M1b — Vector paths, pen tool, point editing, dashes/caps/joins, booleans, inline text + IME, schema v3
 
+- [ ] After M1d, open the v2 fixture in the desktop app, save as v3, reopen and check rotated group and clip geometry. Verify path selection through holes, zoom-dependent stroke tolerance, and single and multi-selection resize on canvas.
+
 _Pending M1b headless implementation and QA; live checks (including real macOS Japanese/Chinese IME composition, candidate window placement, focus/blur abort, pen tool and point-edit drags, 4× MSAA path rendering on the live `gpuView`, and `m1a-v2.kyan` UI open/save) will be populated by the M1b docs node._
 
 ---

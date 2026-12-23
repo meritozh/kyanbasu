@@ -58,12 +58,95 @@ pub enum StrokeAlign {
     Center,
     Outside,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FillRule {
+    #[default]
+    NonZero,
+    EvenOdd,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StrokeCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StrokeJoin {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
+}
+fn default_miter_limit() -> f32 {
+    4.
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Stroke {
     pub paint: Paint,
     pub width: f32,
     pub align: StrokeAlign,
+    #[serde(default)]
+    pub dash: Vec<f32>,
+    #[serde(default)]
+    pub dash_offset: f32,
+    #[serde(default)]
+    pub cap: StrokeCap,
+    #[serde(default)]
+    pub join: StrokeJoin,
+    #[serde(default = "default_miter_limit")]
+    pub miter_limit: f32,
+}
+impl Default for Stroke {
+    fn default() -> Self {
+        Self {
+            paint: Paint::Solid { color: "#222233ff".into() },
+            width: 1.,
+            align: StrokeAlign::Center,
+            dash: vec![],
+            dash_offset: 0.,
+            cap: StrokeCap::Butt,
+            join: StrokeJoin::Miter,
+            miter_limit: default_miter_limit(),
+        }
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct StrokePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paint: Option<Paint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<StrokeAlign>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dash: Option<Vec<f32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dash_offset: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap: Option<StrokeCap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join: Option<StrokeJoin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub miter_limit: Option<f32>,
+}
+impl Stroke {
+    fn patch(&mut self, p: StrokePatch) {
+        if let Some(value) = p.paint { self.paint = value; }
+        if let Some(value) = p.width { self.width = value; }
+        if let Some(value) = p.align { self.align = value; }
+        if let Some(value) = p.dash { self.dash = value; }
+        if let Some(value) = p.dash_offset { self.dash_offset = value; }
+        if let Some(value) = p.cap { self.cap = value; }
+        if let Some(value) = p.join { self.join = value; }
+        if let Some(value) = p.miter_limit { self.miter_limit = value; }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +184,7 @@ pub enum Kind {
     #[default]
     Rectangle,
     Ellipse,
+    Path,
     Text,
 }
 fn yes() -> bool {
@@ -118,6 +202,11 @@ fn weight() -> u16 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NodeKind {
+    Path {
+        path: String,
+        #[serde(default)]
+        fill_rule: FillRule,
+    },
     Frame {
         #[serde(default)]
         children: Vec<NodeId>,
@@ -167,6 +256,7 @@ impl NodeKind {
             Self::Group { .. } => Kind::Group,
             Self::Rectangle => Kind::Rectangle,
             Self::Ellipse => Kind::Ellipse,
+            Self::Path { .. } => Kind::Path,
             Self::Text { .. } => Kind::Text,
         }
     }
@@ -274,6 +364,8 @@ pub struct NodePatch {
     pub fills: Option<Vec<Paint>>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
     pub stroke: Option<Option<Stroke>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stroke_patch: Option<StrokePatch>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
     pub shadow: Option<Option<DropShadow>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -321,6 +413,15 @@ impl NodeInit {
         if let Some(value) = p.y {
             self.y = value;
         }
+        if let NodeKind::Path { path, .. } = &mut self.kind
+            && (p.width.is_some() || p.height.is_some())
+        {
+            let scale = kurbo::Affine::scale_non_uniform(
+                p.width.unwrap_or(self.width) / self.width,
+                p.height.unwrap_or(self.height) / self.height,
+            );
+            *path = (scale * crate::path::parse(path)?).to_svg();
+        }
         if let Some(value) = p.width {
             self.width = value;
         }
@@ -344,6 +445,10 @@ impl NodeInit {
         }
         if let Some(value) = p.fills {
             self.fills = value;
+        }
+        if let Some(patch) = p.stroke_patch {
+            require(p.stroke.is_none(), "stroke_patch")?;
+            self.stroke.as_mut().ok_or_else(|| DispatchError::invalid("stroke", "missing stroke"))?.patch(patch);
         }
         if let Some(value) = p.stroke {
             self.stroke = value;
@@ -420,6 +525,9 @@ impl NodeInit {
                 path,
             )?;
         }
+        if let NodeKind::Path { path, .. } = &self.kind {
+            crate::path::parse(path)?;
+        }
         require(self.rotation.is_finite(), "rotation")?;
         if matches!(self.kind, NodeKind::Group { .. }) {
             require(self.fills.is_empty() && self.stroke.is_none() && self.shadow.is_none() && self.corner_radius == [0.; 4], "group")?;
@@ -436,6 +544,10 @@ impl NodeInit {
         }
         if let Some(s) = &self.stroke {
             require(s.width.is_finite() && s.width >= 0., "stroke.width")?;
+            require(s.dash.len() <= 16 && s.dash.iter().all(|d| d.is_finite() && *d >= 0.)
+                && (s.dash.is_empty() || s.dash.iter().copied().sum::<f32>() >= 0.1), "stroke.dash")?;
+            require(s.dash_offset.is_finite(), "stroke.dash_offset")?;
+            require(s.miter_limit.is_finite() && s.miter_limit > 0., "stroke.miter_limit")?;
             s.paint.validate()?;
         }
         if let Some(s) = &self.shadow {

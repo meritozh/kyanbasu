@@ -169,6 +169,10 @@ impl Stream {
                 }
                 continue;
             }
+            // Paths need tessellation; never emit their selection box as an SDF rectangle.
+            if matches!(node.kind, NodeKind::Path { .. }) {
+                continue;
+            }
             let bounds = [0., 0., item.size.0 as f32, item.size.1 as f32];
             let limit = bounds[2].min(bounds[3]) * 0.5;
             let mut shape = Instance {

@@ -705,7 +705,7 @@ impl Scene {
                 matches!(item.node.kind, NodeKind::Frame { .. })
                     && !item.locked
                     && clip_contains(&self.clips, item.clip, p)
-                    && item.contains(p)
+                    && item.contains(p, 1.)
             })
             .map(|item| item.node.id.clone())
     }
@@ -806,7 +806,7 @@ fn hit(
     }
     let result = list.iter()
         .rev()
-        .find(|item| !item.locked && clip_contains(clips, item.clip, p) && item.contains(p))
+        .find(|item| !item.locked && clip_contains(clips, item.clip, p) && item.contains(p, state.camera.zoom))
         .map(|item| Hit {
             id: item.node.id.clone(),
             handle: None,
@@ -843,10 +843,13 @@ fn clip_contains(clips: &[Clip], mut index: Option<u32>, p: Point) -> bool {
     true
 }
 impl DisplayItem {
-    fn contains(&self, p: Point) -> bool {
+    fn contains(&self, p: Point, zoom: f64) -> bool {
         let Some(local) = self.transform.inverse().map(|t| t.apply(p)) else {
             return false;
         };
+        if let NodeKind::Path { path, fill_rule } = &self.node.kind {
+            return self.opacity > 0. && crate::path::hit(&self.node, path, *fill_rule, local, zoom);
+        }
         let (width, height) = self.size;
         let x = local.x;
         let y = local.y;

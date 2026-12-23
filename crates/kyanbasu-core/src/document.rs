@@ -181,6 +181,14 @@ impl Document {
             if let Some(height) = height { n.props.height = height; }
         }
         let mut changed = !updates.is_empty();
+        // Pass 3 runs on leaves before their enclosing groups fit (pass 2).
+        let paths: Vec<_> = self.nodes.iter().filter_map(|(id, node)| {
+            crate::path::refit(node).map(|props| (id.clone(), node.rev, props))
+        }).collect();
+        for (id, rev, props) in paths {
+            self.edit(&id, rev).props = props;
+            changed = true;
+        }
         // Fit groups bottom-up. Children are shifted in group-local space and
         // the group's centre is moved in its parent space, preserving world corners.
         let mut groups: Vec<_> = self.nodes.iter().filter_map(|(id, n)| matches!(n.kind, NodeKind::Group { .. }).then_some(id.clone())).collect();

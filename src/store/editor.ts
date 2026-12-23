@@ -10,7 +10,16 @@ type Gradient = {
   stops: { offset: number; color: string }[];
 };
 export type Paint = Solid | Gradient;
-export type Stroke = { paint: Paint; width: number; align: string };
+export type Stroke = {
+  paint: Paint;
+  width: number;
+  align: string;
+  dash: number[];
+  dash_offset: number;
+  cap: "butt" | "round" | "square";
+  join: "miter" | "round" | "bevel";
+  miter_limit: number;
+};
 export type Shadow = { color: string; x: number; y: number; blur: number; spread: number; visible: boolean };
 export type Node = {
   id: string;
@@ -18,6 +27,8 @@ export type Node = {
   locked: boolean;
   name: string;
   kind: string;
+  path?: string;
+  fill_rule?: "nonzero" | "evenodd";
   x: number;
   y: number;
   width: number;

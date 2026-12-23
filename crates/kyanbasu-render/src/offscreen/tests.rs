@@ -159,6 +159,7 @@ fn fixture() -> Arc<Session> {
                     paint: solid("#ffffffff"),
                     width: 10.,
                     align,
+                    ..Stroke::default()
                 }),
                 ..Default::default()
             },

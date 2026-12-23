@@ -17,6 +17,8 @@ async function change(app: App, label: string, value: string) {
   await app.submit(field);
 }
 
+const strokeDefaults = { dash: [], dash_offset: 0, cap: "butt", join: "miter", miter_limit: 4 };
+
 test("shell tools, layers, inspector and history", async () => {
   const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
   await app.waitFor("Untitled");
@@ -124,7 +126,7 @@ test("paint, shadow, opacity gesture and text edits reach the session", async ()
   await change(app, "Stroke width", "4");
   await change(app, "Stroke color", "#ffee00");
   await app.press("label:Outside");
-  expect(node().stroke).toEqual({ align: "outside", width: 4, paint: { type: "solid", color: "#ffee00ff" } });
+  expect(node().stroke).toEqual({ ...strokeDefaults, align: "outside", width: 4, paint: { type: "solid", color: "#ffee00ff" } });
   await app.press("label:Turn on");
   await change(app, "Spread", "8");
   await app.press("label:Turn off");
@@ -195,7 +197,7 @@ test("a recycled row selects and edits its current node", async () => {
 test("one undo restores both stroke widths and keeps an intervening paint change", async () => {
   const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 960 });
   dispatch({ type: "new_document" });
-  const stroke = { paint: { type: "solid", color: "#111111ff" }, width: 1, align: "inside" };
+  const stroke = { ...strokeDefaults, paint: { type: "solid", color: "#111111ff" }, width: 1, align: "inside" };
   dispatch(
     { type: "create_node", id: "box", node: { kind: "rectangle", stroke } },
     { type: "create_node", id: "dot", node: { kind: "ellipse", stroke: { ...stroke, width: 2 } } },

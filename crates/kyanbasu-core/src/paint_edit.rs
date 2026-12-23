@@ -110,6 +110,7 @@ impl NodeInit {
                     paint: ink(),
                     width: 1.,
                     align: StrokeAlign::Inside,
+                    ..Stroke::default()
                 });
             }
             PaintEdit::StrokeEnabled(false) => self.stroke = None,

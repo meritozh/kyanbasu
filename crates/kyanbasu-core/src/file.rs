@@ -10,7 +10,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub const CURRENT_VERSION: u32 = 2;
+pub const CURRENT_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,11 +44,16 @@ fn v1_to_v2(value: &mut Value) -> ResultOf<()> {
     value["version"] = Value::from(2);
     Ok(())
 }
+fn v2_to_v3(value: &mut Value) -> ResultOf<()> {
+    value["version"] = Value::from(3);
+    Ok(())
+}
 fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
     let mut version = from;
     while version < CURRENT_VERSION {
         match version {
             1 => v1_to_v2(value)?,
+            2 => v2_to_v3(value)?,
             _ => return Err(DispatchError::invalid("version", "unsupported migration")),
         }
         version += 1;
