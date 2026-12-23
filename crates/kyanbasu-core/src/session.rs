@@ -1086,12 +1086,14 @@ impl Session {
             draft.meta.clone(),
             history,
         );
-        if let Some(edit) = &draft.state.text_edit {
+        if let Some(edit) = &draft.state.text_edit
+            && let Some(item) = snapshot.display_list.iter().find(|i| i.node.id == edit.node)
+        {
             snapshot.overlay.text_edit = self
                 .text
                 .lock()
                 .get_or_insert_with(TextService::new)
-                .edit_geometry(&doc.nodes[&edit.node], edit, &self.fonts);
+                .edit_geometry(item, edit, &self.fonts);
         }
         let mut kinds = vec![];
         if rebuild {

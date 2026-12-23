@@ -44,7 +44,9 @@ Headless baseline: **passed at `2e27a83`** (`../acp-universe` at `06f8428`; `car
 
 - [ ] After M1d on macOS, focus the transparent sink over Canvas, choose Japanese and Chinese candidates, verify the candidate window follows the transformed caret under zoom and rotation, and check blur, Escape and Stop discard marked text. Confirm Canvas shortcuts resume after blur/unmount and viewer double-click never mounts the sink.
 
-_Pending M1b headless implementation and QA; live checks (including real macOS Japanese/Chinese IME composition, candidate window placement, focus/blur abort, pen tool and point-edit drags, 4× MSAA path rendering on the live `gpuView`, and `m1a-v2.kyan` UI open/save) will be populated by the M1b docs node._
+- [ ] Use a copy of `m1a-v2.kyan` via File → Open and Save As, inspect the v3 header and reopen it. Compare 4× MSAA edges over the live GPU surface. Visually check Inspector dash patterns, caps, joins and boolean results at multiple zooms.
+- [ ] Create text with T, then double-click existing rotated text. Check Latin and CJK insertion, arrows, Shift-selection, deletion, caret, highlight and marked underline. Click outside for one Undo, Escape to revert and blur during preedit to retain only committed text. Verify Inspector Content is read-only during editing.
+- [ ] Attempt live agent acquisition while composing and expect `busy` with the candidate intact. Retry after commit and confirm the sink disappears. Stop during an agent composition and verify rollback to the edit base, control return and no late native insertion.
 
 ---
 

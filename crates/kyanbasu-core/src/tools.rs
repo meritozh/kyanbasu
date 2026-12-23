@@ -244,6 +244,21 @@ impl EditorState {
     ) -> ResultOf<Vec<Command>> {
         use InputEvent::*;
         let mut out = vec![];
+        if let Some(edit) = &self.text_edit {
+            match &event {
+                Key { key, down: true, .. } if key.eq_ignore_ascii_case("escape") =>
+                    return Ok(vec![Command::EndTextEdit { commit: false }]),
+                Key { .. } => return Ok(out),
+                PointerDown { x, y, .. } => {
+                    let p = self.camera.view_to_world(point(*x, *y)?);
+                    if scene.press_hit(self, p, true, false).is_some_and(|h| h.id == edit.node) {
+                        return Ok(out);
+                    }
+                    return Ok(vec![Command::EndTextEdit { commit: true }, select(vec![])]);
+                }
+                _ => {}
+            }
+        }
         match event {
             PointerDown {
                 x, y, modifiers, clicks
@@ -463,6 +478,11 @@ impl EditorState {
                     out.push(Command::BeginGesture { label: "Select".into() });
                     return Ok(());
                 };
+                if clicks == 2 && matches!(doc.get(&id)?.kind, NodeKind::Text { .. }) {
+                    out.push(select(vec![id.clone()]));
+                    out.push(Command::BeginTextEdit { id, created_empty: false });
+                    return Ok(());
+                }
                 if handle.is_none() && self.input.modifiers.shift {
                     out.push(Command::SetSelection {
                         ids: vec![id],
@@ -851,7 +871,7 @@ fn create(
         Tool::Rectangle => NodeKind::Rectangle,
         Tool::Ellipse => NodeKind::Ellipse,
         Tool::Text => NodeKind::Text {
-            content: "Text".into(),
+            content: String::new(),
             font_family: "Inter".into(),
             font_size: 16.,
             font_weight: 400,
@@ -887,7 +907,10 @@ fn create(
         index: None,
         node,
     });
-    out.push(select(vec![id]));
+    out.push(select(vec![id.clone()]));
     out.push(Command::SetTool { tool: Tool::Select });
+    if tool == Tool::Text {
+        out.push(Command::BeginTextEdit { id, created_empty: true });
+    }
     Ok(())
 }

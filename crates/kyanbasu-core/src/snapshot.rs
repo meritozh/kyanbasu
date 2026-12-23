@@ -35,6 +35,7 @@ pub enum Handle {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Overlay {
+    /// Node-local Parley geometry with its world transform.
     pub text_edit: Option<TextGeometry>,
     pub anchors: Vec<Point>,
     pub active_anchor: Option<Point>,

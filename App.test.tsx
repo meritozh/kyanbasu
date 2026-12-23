@@ -462,3 +462,47 @@ test("Arrange path menu acts on unlocked shapes and disables during control", as
   Kyanbasu.stop();
   await app.waitFor("editable 2");
 });
+
+test("inline native input groups typing, preedit, blur, Escape and takeover", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
+  await app.waitFor("Untitled");
+  const sink = "id:inline-sink";
+  const begin = async () => {
+    dispatch({ type: "input", event: { type: "pointer_down", x: 10, y: 9, clicks: 2 } });
+    await app.waitFor(sink);
+  };
+  const closed = () => app.waitUntil(() => !app.layout(sink));
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "ime", node: { kind: "text", content: "" } });
+  dispatch({ type: "begin_text_edit", id: "ime" });
+  await app.waitFor(sink);
+  await app.type(sink, "abc");
+  await app.keyboard.press("backspace");
+  await app.waitUntil(() => node("ime").content === "ab");
+  for (const [mark, value] of [["に", "日"], ["ni", "你"]]) {
+    await app.compose(sink, mark);
+    expect(Kyanbasu.testAcquire("Busy")).toBe(false);
+    await app.compose(sink, "");
+    await app.type(sink, value);
+  }
+  await app.waitUntil(() => node("ime").content === "ab日你");
+  await app.compose(sink, "未");
+  await app.press("label:Select");
+  await closed();
+  expect(node("ime").content).toBe("ab日你");
+  await begin();
+  await app.keyboard.press("cmd+a");
+  await app.keyboard.press("x");
+  expect(node("ime").content).toBe("x");
+  await app.keyboard.press("escape");
+  await closed();
+  expect(node("ime").content).toBe("ab日你");
+  await begin();
+  expect(Kyanbasu.testAcquire("Viewer")).toBe(true);
+  await closed();
+  dispatch({ type: "input", event: { type: "pointer_down", x: 10, y: 9, clicks: 2 } });
+  await closed();
+  expect(Kyanbasu.textInput("ime", { value: "blocked" })).toBe(false);
+  expect(node("ime").content).toBe("ab日你");
+  Kyanbasu.stop();
+});

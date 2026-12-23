@@ -64,6 +64,16 @@ pub struct History {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, JsObject)]
+pub struct InlineInput {
+    pub id: String,
+    pub value: String,
+    pub start: f64,
+    pub end: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, JsObject)]
 pub struct ToolCamera {
     pub tool: String,
     pub x: f64,
@@ -154,6 +164,26 @@ fn refresh(old: Option<&RenderSnapshot>, s: &RenderSnapshot) {
                 .collect::<Vec<_>>(),
         );
     }
+    let mut input = InlineInput::default();
+    if let (Controller::User, Some(edit), Some(g)) =
+        (&s.state.control, &s.state.text_edit, &s.overlay.text_edit)
+        && let kyanbasu_core::NodeKind::Text { content, .. } = &s.document.nodes[&edit.node].kind
+    {
+        let p = s.camera.world_to_view(g.transform.apply(kyanbasu_core::Point {
+            x: g.caret.x,
+            y: g.caret.y,
+        }));
+        let offset = |i| content.chars().take(i).map(char::len_utf16).sum::<usize>() as f64;
+        input = InlineInput {
+            id: edit.node.clone(),
+            value: content.clone(),
+            start: offset(edit.anchor),
+            end: offset(edit.caret),
+            x: p.x,
+            y: p.y,
+        };
+    }
+    publish(input);
     publish(History {
         can_undo: s.history.can_undo,
         can_redo: s.history.can_redo,
@@ -324,6 +354,47 @@ impl Kyanbasu {
     pub fn history(_cx: &mut ModuleCx) -> Signal<History> {
         global()
     }
+    /// Active user text sink and view-space caret.
+    pub fn inline_input(_cx: &mut ModuleCx) -> Signal<InlineInput> {
+        global()
+    }
+
+    /// Ignore late focus/selection callbacks after teardown or a control transfer.
+    pub fn text_input(id: String, event: JsonValue) -> bool {
+        let s = session().snapshot();
+        let Some(edit) = &s.state.text_edit else { return false };
+        if edit.node != id || s.state.control != Controller::User { return false; }
+        let kyanbasu_core::NodeKind::Text { content, .. } = &s.document.nodes[&id].kind else { return false };
+        let command = if let Some(value) = event["value"].as_str() {
+            // Keep the caret beside an insertion even before the host reports its selection.
+            let start = content.chars().zip(value.chars())
+                .take(edit.anchor.min(edit.caret)).take_while(|(a, b)| a == b).count();
+            let old_len = content.chars().count();
+            let new_len = value.chars().count();
+            let suffix = content.chars().rev().zip(value.chars().rev())
+                .take((old_len - edit.anchor.max(edit.caret)).min(new_len - start))
+                .take_while(|(a, b)| a == b).count();
+            Command::EditText {
+                id, start, end: old_len - suffix,
+                text: value.chars().skip(start).take(new_len - start - suffix).collect(),
+            }
+        } else if let Some(text) = event["text"].as_str() {
+            Command::SetComposition {
+                composition: (!text.is_empty()).then(|| kyanbasu_core::Composition {
+                    text: text.into(), cursor: text.chars().count(),
+                }),
+            }
+        } else if let (Some(a), Some(b)) = (event["start"].as_f64(), event["end"].as_f64()) {
+            let scalar = |offset: f64| char::decode_utf16(content.encode_utf16().take(offset as usize)).count();
+            Command::SetTextSelection { anchor: scalar(a), caret: scalar(b) }
+        } else if let Some(commit) = event["commit"].as_bool() {
+            Command::EndTextEdit { commit }
+        } else {
+            return false;
+        };
+        session().dispatch(Origin::Input, vec![command], Some(s.rev)).is_ok()
+    }
+
     /// Active tool and camera in view points.
     pub fn tool_camera(_cx: &mut ModuleCx) -> Signal<ToolCamera> {
         global()

@@ -246,7 +246,7 @@ impl TextService {
     // the committed runs for exports and the overlay carries their replacement.
     pub fn edit_geometry(
         &mut self,
-        node: &Node,
+        item: &crate::DisplayItem,
         edit: &TextEdit,
         fonts: &FontRegistry,
     ) -> Option<TextGeometry> {
@@ -254,12 +254,13 @@ impl TextService {
             Affinity, BoundingBox,
             editing::{Cursor, Selection},
         };
-        let mut projected = node.clone();
+        let mut projected = (*item.node).clone();
         let NodeKind::Text { content, .. } = &mut projected.props.kind else {
             return None;
         };
         let mut a = scalar_byte(content, edit.anchor);
         let mut b = scalar_byte(content, edit.caret);
+        let start = a.min(b);
         if let Some(mark) = &edit.composition {
             content.replace_range(a.min(b)..a.max(b), &mark.text);
             a = a.min(b) + scalar_byte(&mark.text, mark.cursor);
@@ -268,7 +269,7 @@ impl TextService {
         let preedit = edit
             .composition
             .as_ref()
-            .and_then(|_| self.layout(&projected, 1., fonts));
+            .and_then(|_| self.layout(&projected, item.opacity, fonts));
         let layout = self.shaped(&projected)?;
         let cursor = |i| Cursor::from_byte_index(layout, i, Affinity::Downstream);
         let selection = Selection::new(cursor(a), cursor(b));
@@ -278,7 +279,18 @@ impl TextService {
             width: r.x1 - r.x0,
             height: r.y1 - r.y0,
         };
+        let mut underline = vec![];
+        if let Some(mark) = &edit.composition {
+            for (bounds, _) in Selection::new(cursor(start), cursor(start + mark.text.len())).geometry(layout) {
+                let mut line = rect(bounds);
+                line.y += line.height - 1.;
+                line.height = 1.;
+                underline.push(line);
+            }
+        }
         Some(TextGeometry {
+            transform: item.transform,
+            underline,
             caret: rect(selection.focus().geometry(layout, 1.)),
             selection: selection
                 .geometry(layout)

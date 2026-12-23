@@ -12,6 +12,7 @@ const HANDLE: u32 = 3;
 const GLYPH: u32 = 4;
 const MARQUEE: u32 = 5;
 const STEM: u32 = 6;
+const TEXT_MARK: u32 = 7;
 
 // Keep these layouts in sync with scene.wgsl.
 #[repr(C)]
@@ -150,13 +151,15 @@ impl Stream {
         device: &nsh_gpu::wgpu::Device,
         cache: &mut Meshes,
         items: &[DisplayItem],
+        projection: Option<(&str, &kyanbasu_core::TextLayout)>,
         glyphs: &mut GlyphFrame<'_>,
     ) -> Self {
         let mut stream = Self::default();
         let mut current = Meshes::default();
         for item in items {
             let node = &item.node;
-            if let Some(text) = &item.text {
+            let projected = projection.filter(|(id, _)| *id == node.id).map(|(_, layout)| layout);
+            if let Some(text) = projected.or(item.text.as_deref()) {
                 stream.has_text = true;
                 // Glyph positions are local to the text box. Translation-only
                 // nodes contribute their world origin while the atlas is built
@@ -320,6 +323,19 @@ mod tests {
 
 pub(super) fn overlays(o: &Overlay) -> Vec<Instance> {
     let mut result = Vec::new();
+    if let Some(edit) = &o.text_edit {
+        let mut mark = |r, opacity| result.push(Instance {
+            kind: TEXT_MARK,
+            rect: rect(r),
+            xform: edit.transform.coefficients().map(|v| v as f32),
+            opacity,
+            ..Default::default()
+        });
+        for &r in &edit.selection { mark(r, 0.25); }
+        for &r in &edit.underline { mark(r, 1.); }
+        mark(edit.caret, 1.);
+        return result;
+    }
     for b in [o.hover, o.selection].into_iter().flatten() {
         result.push(Instance {
             kind: OUTLINE,

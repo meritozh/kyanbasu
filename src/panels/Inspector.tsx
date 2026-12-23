@@ -2,7 +2,7 @@ import { cleanup, computed, Scroll, Text, View } from "nsh";
 import { Action, Field, PercentSlider, report, Section } from "../ui/Controls";
 import {
   applyPath, canApplyPath, pathActions,
-  canEdit,
+  canEdit, inlineInput,
   canGroup,
   canUngroup,
   docMeta,
@@ -122,7 +122,7 @@ function Typography() {
     <Section title="Typography">
       <View class="flex-row">
         <Field
-          readonly={!canEdit()}
+          readonly={!canEdit() || !!inlineInput().id}
           label="Content"
           multiline
           value={common((n) => n.content)}

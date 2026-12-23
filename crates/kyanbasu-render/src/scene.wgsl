@@ -49,6 +49,7 @@ const OUTLINE = 2u;
 const HANDLE = 3u;
 const MARQUEE = 5u;
 const STEM = 6u;
+const TEXT_MARK = 7u;
 
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -249,6 +250,9 @@ fn fills(i: Instance, point: vec2f, size: vec2f) -> vec4f {
         let blue = vec4f(0.08,0.49,1.0,1.0);
         if d < -1.0 && i.kind == HANDLE { return select(vec4f(1), blue, i.first != 0u); }
         return blue*select(0.0,1.0,d < 0.0 && d >= -1.0);
+    }
+    if i.kind == TEXT_MARK {
+        return vec4f(0.08, 0.49, 1.0, 1.0) * (i.opacity * coverage);
     }
     if i.kind == MARQUEE {
         let fill = vec4f(0.08, 0.49, 1.0, 0.10);

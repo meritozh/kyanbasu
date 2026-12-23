@@ -45,7 +45,7 @@ export type Node = {
   align?: string;
 };
 
-export const [layers, selection, inspector, history, toolCamera, docMeta, control] = await Promise.all([
+export const [layers, selection, inspector, history, toolCamera, docMeta, control, inlineInput] = await Promise.all([
   Kyanbasu.layers(),
   Kyanbasu.selection(),
   Kyanbasu.inspector(),
@@ -53,6 +53,7 @@ export const [layers, selection, inspector, history, toolCamera, docMeta, contro
   Kyanbasu.toolCamera(),
   Kyanbasu.docMeta(),
   Kyanbasu.control(),
+  Kyanbasu.inlineInput(),
 ]);
 
 export const canEdit = () => control().owner === "user";

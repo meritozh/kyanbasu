@@ -895,3 +895,54 @@ fn pen_preview_grows_overlay_without_document_changes() {
     }
     assert_eq!(read(false), before);
 }
+
+#[test]
+fn inline_marks_follow_text_and_never_leak_into_exports() {
+    for rotation in [0., 37.] {
+        let session = Session::new();
+        let create = create("t", None, NodeInit {
+            x: 80., y: 80., rotation, fills: vec![solid("#ff0000ff")],
+            kind: NodeKind::Text {
+                content: "MMMM".into(), font_family: "Inter".into(), font_size: 32.,
+                font_weight: 400, line_height: None, letter_spacing: 0.,
+                align: TextAlign::Left, sizing: TextSizing::AutoWidth,
+            },
+            ..Default::default()
+        });
+        session.dispatch(Origin::Input, vec![create,
+            Command::BeginTextEdit { id: "t".into(), created_empty: false },
+            Command::SetTextSelection { anchor: 1, caret: 3 },
+        ], None).unwrap();
+        let Some(mut export) = exporter(&session) else { return };
+        let gpu = export.gpu().unwrap();
+        let mut read = |overlays| gpu.read(session.snapshot(), (280, 220), 1., offscreen_format(),
+            DrawOptions { overlays, background: Some([0; 4]) }).unwrap();
+        let committed = read(false);
+        for marked in [false, true] {
+            if marked {
+                session.dispatch(Origin::Input, vec![Command::SetComposition {
+                    composition: Some(Composition { text: "ii".into(), cursor: 1 }),
+                }], None).unwrap();
+            }
+            let raw = read(true);
+            let snapshot = session.snapshot();
+            let g = snapshot.overlay.text_edit.as_ref().unwrap();
+            let inverse = snapshot.display_list[0].transform.inverse().unwrap();
+            let area = if marked { g.underline[0] } else { g.selection[0] };
+            let (mut caret, mut highlight, mut glyph) = (0, 0, 0);
+            for (i, px) in raw.chunks_exact(4).enumerate() {
+                if px[0] > 100 && committed[i*4] < 20 { glyph += 1; }
+                if px[2] < 30 || px[2] <= px[0] { continue; }
+                let p = inverse.apply(Point { x: (i%280) as f64 + 0.5, y: (i/280) as f64 + 0.5 });
+                let near = |r: Rect| p.x >= r.x-1. && p.x <= r.x+r.width+1.
+                    && p.y >= r.y-1. && p.y <= r.y+r.height+1.;
+                assert!(near(g.caret) || near(area), "{p:?}");
+                if near(g.caret) && px[3] > 100 { caret += 1; }
+                if near(area) && !near(g.caret) { highlight += 1; }
+            }
+            assert!(caret > 8 && highlight > 4, "{rotation} {marked} {caret} {highlight}");
+            if marked { assert!(glyph > 10); }
+            assert_eq!(read(false), committed);
+        }
+    }
+}

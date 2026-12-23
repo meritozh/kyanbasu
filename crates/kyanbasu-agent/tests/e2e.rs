@@ -141,6 +141,7 @@ async fn exercise(path: &Path, session: &Session) {
     for command in [
         "create_node", "rotate_nodes", "group_nodes", "ungroup_nodes", "align_nodes",
         "distribute_nodes", "edit_path", "boolean_nodes", "flatten_nodes",
+        "edit_text", "begin_text_edit", "set_composition", "end_text_edit",
     ] {
         assert!(schema.contains(&format!("\"{command}\"")), "{command}");
     }
@@ -392,6 +393,21 @@ async fn exercise(path: &Path, session: &Session) {
     assert_eq!(paths["nodes"].as_array().unwrap().len(), 1);
     assert_eq!(paths["nodes"][0]["id"], "combined");
     assert_eq!(paths["nodes"][0]["fill_rule"], "evenodd");
+
+    ok(&client, "dispatch", json!({"commands":[
+        {"type":"create_node","id":"ime","node":{"kind":"text","content":"🙂a","x":1100}},
+        {"type":"edit_text","id":"ime","start":1,"end":2,"text":"日"}
+    ]})).await;
+    ok(&client, "dispatch", json!({"commands":[
+        {"type":"begin_text_edit","id":"ime"},
+        {"type":"set_composition","composition":{"text":"ほん","cursor":2}}
+    ]})).await;
+    assert_eq!(ok(&client,"get_node",json!({"id":"ime"})).await["content"], "🙂日");
+    ok(&client, "dispatch", json!({"commands":[
+        {"type":"edit_text","id":"ime","start":2,"end":2,"text":"本"},
+        {"type":"end_text_edit","commit":true}
+    ]})).await;
+    assert_eq!(ok(&client,"get_node",json!({"id":"ime"})).await["content"], "🙂日本");
 
     // Both cards started at y=0. The aligned group centres them at y=150.
     let rotated = ok(&client, "get_node", json!({"id":"card-a"})).await;

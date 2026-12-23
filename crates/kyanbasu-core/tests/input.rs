@@ -187,7 +187,7 @@ fn clipped_child_hits_through_and_selection_shortcuts() {
     key(&s, "t", true, false);
     down(&s, 20., 30., false);
     up(&s, 20., 30.);
-    assert!(matches!(&s.inspector()[0].node.kind,NodeKind::Text {content,..} if content=="Text"));
+    assert!(matches!(&s.inspector()[0].node.kind,NodeKind::Text {content,..} if content.is_empty()));
     down(&s, 500., 500., false);
     up(&s, 500., 500.);
     assert!(s.editor_state().selection.is_empty());
@@ -1084,4 +1084,53 @@ fn point_drag_cancel_handle_delete_and_exit() {
     enter();
     place(&s, 500., 500.);
     assert!(s.snapshot().overlay.anchors.is_empty());
+}
+
+#[test]
+fn inline_text_pointer_history_cancel_and_viewer() {
+    let s = Session::new();
+    let create = || {
+        key(&s, "t", true, false);
+        down(&s, 30., 30., false);
+        up(&s, 30., 30.);
+        s.editor_state().text_edit.unwrap().node
+    };
+    let empty = create();
+    key(&s, "Escape", true, false);
+    assert!(s.node(&empty).is_none());
+    assert!(!s.history().can_undo);
+    let id = create();
+    let insert = |text: &str| {
+        s.dispatch(Origin::Input, vec![Command::EditText {
+            id: id.clone(), start: 0, end: 0, text: text.into(),
+        }], None).unwrap();
+    };
+    let outside = || {
+        down(&s, 300., 300., false);
+        up(&s, 300., 300.);
+        assert!(s.editor_state().text_edit.is_none());
+    };
+    insert("Hello");
+    outside();
+    let before = s.snapshot();
+    let double = || {
+        send(&s, PointerDown { x: 45., y: 39., clicks: 2, modifiers: Modifiers::default() });
+        up(&s, 45., 39.);
+    };
+    double();
+    assert_eq!(s.editor_state().text_edit.unwrap().node, id);
+    insert("日");
+    insert("本");
+    outside();
+    assert_eq!(s.history().undo_label.as_deref(), Some("Edit text"));
+    undo(&s);
+    assert_eq!(s.snapshot().document.nodes[&id], before.document.nodes[&id]);
+    double();
+    insert("cancel");
+    key(&s, "Escape", true, false);
+    assert_eq!(s.snapshot().document.nodes[&id], before.document.nodes[&id]);
+    acquire(&s);
+    double();
+    assert_eq!(s.editor_state().selection, [id]);
+    assert!(s.editor_state().text_edit.is_none());
 }

@@ -23,6 +23,8 @@ pub struct TextEdit {
 
 #[derive(Clone, Debug)]
 pub struct TextGeometry {
+    pub transform: Affine,
+    pub underline: Vec<Rect>,
     pub caret: Rect,
     pub selection: Vec<Rect>,
     pub preedit: Option<std::sync::Arc<TextLayout>>,

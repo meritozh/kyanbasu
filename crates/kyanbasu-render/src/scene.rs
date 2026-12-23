@@ -323,7 +323,13 @@ impl SceneRenderer {
         self.settling_wheel = wheel && reuse;
         let text_view = (density, reuse);
         // Distinguish independent sessions and subtree exports at the same rev.
-        let changed = self.text_view.is_some_and(|old| old != text_view)
+        // Marked runs replace committed glyphs in paint order only for interactive draws.
+        let projection = snapshot.overlay.text_edit.as_ref()
+            .filter(|_| opts.overlays)
+            .and_then(|g| g.preedit.as_deref())
+            .zip(snapshot.state.text_edit.as_ref())
+            .map(|(layout, edit)| (edit.node.as_str(), layout));
+        let changed = projection.is_some() || self.text_view.is_some_and(|old| old != text_view)
             || self.rev != Some(snapshot.rev)
             || self.list.as_ptr() != Arc::as_ptr(&snapshot.display_list);
         let overlay = if opts.overlays {
@@ -338,7 +344,7 @@ impl SceneRenderer {
         if changed {
             let mut frame = self.atlas.frame(device, queue, density, reuse);
             let stream =
-                Stream::build(device, &mut self.meshes, &snapshot.display_list, &mut frame);
+                Stream::build(device, &mut self.meshes, &snapshot.display_list, projection, &mut frame);
             self.text_view = stream.has_text.then_some(text_view);
             self.atlas.trim();
             self.batches = stream.batches;
@@ -357,7 +363,7 @@ impl SceneRenderer {
             if brushes_grew || stops_grew || clips_grew {
                 self.bindings = None;
             }
-            self.rev = Some(snapshot.rev);
+            self.rev = projection.is_none().then_some(snapshot.rev);
             self.list = Arc::downgrade(&snapshot.display_list);
         }
         let end = self.batches.last().map_or(0, |b| b.range.end);
