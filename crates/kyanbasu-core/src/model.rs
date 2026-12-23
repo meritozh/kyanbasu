@@ -479,6 +479,8 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct NodePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component_description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
     pub layout: Option<Option<AutoLayout>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -658,6 +660,12 @@ impl NodeInit {
                 return Err(DispatchError::invalid("fill_rule", "expected a path"));
             };
             *fill_rule = value;
+        }
+        if let Some(value) = p.component_description {
+            let NodeKind::Frame { component: Some(main), .. } = &mut self.kind else {
+                return Err(DispatchError::invalid("component_description", "expected a main component"));
+            };
+            main.description = value;
         }
         if let Some(value) = p.clip_content {
             let (NodeKind::Frame { clip_content, .. } | NodeKind::Instance { clip_content, .. }) = &mut self.kind else {

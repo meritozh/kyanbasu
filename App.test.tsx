@@ -692,3 +692,108 @@ test("Auto Layout frame, flow child limits and viewer controls", async () => {
   await app.press("label:Remove Auto Layout");
   expect(!!node("art").layout).toBe(false);
 });
+
+test("Components shortcut, main description, Layers and centered sidebar insertion", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 1200 });
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "art", node: { kind: "frame", name: "Card", width: 100, height: 60 } },
+    { type: "create_node", parent: "art", id: "box", node: { kind: "rectangle", name: "Tile" } },
+    { type: "set_selection", ids: ["art"] },
+  );
+  await app.waitFor("label:Create Component");
+  await app.waitFor("label:Expand Card");
+  await app.waitUntil(() => app.value("label:Name") === "Card");
+  await app.keyboard.press("alt+cmd+k");
+  await app.waitFor("Main Component");
+  await change(app, "Description", "Reusable");
+  expect(node("art").component).toEqual({ description: "Reusable" });
+  await app.press("label:Expand Card");
+  await app.waitFor("label:Tile");
+  await app.press("label:Collapse Card");
+  await app.press("label:Collapse Components");
+  await app.waitUntil(() => !app.shows("label:Insert"));
+  await app.press("label:Expand Components");
+  await app.waitFor("label:Insert");
+  dispatch({ type: "set_viewport_size", width: 800, height: 600 }, { type: "set_camera", x: 20, y: 40, zoom: 2 });
+  await app.waitFor("200%");
+  await app.press("label:Insert");
+  await app.waitFor("label:Detach");
+  await app.waitUntil(() => app.value("label:X") === "140");
+  expect(app.value("label:Y")).toBe("100");
+  await app.press("label:Expand Card >> nth=0");
+  await app.waitFor("label:Tile");
+  await app.press("label:Tile");
+  await app.waitFor("label:Go to Main");
+  await change(app, "X", "12");
+  await app.press("label:Reset Overrides");
+  await app.waitUntil(() => app.value("label:X") === "0");
+  expect(Kyanbasu.testAcquire("Components")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Detach", "Reset Overrides", "Insert"]) expect(app.enabled("label:" + label)).toBe(false);
+  expect(app.enabled("label:Go to Main")).toBe(true);
+  await app.press("label:Go to Main");
+  await app.waitFor("Main Component");
+  for (const label of ["Description", "Create Instance"]) expect(app.enabled("label:" + label)).toBe(false);
+  await app.press("label:Stop >> nth=0");
+  await app.waitUntil(() => app.enabled("label:Create Instance"));
+  await app.press("label:Create Instance");
+  await app.waitFor("label:Detach");
+  await app.press("label:Detach");
+  await app.waitFor("label:Add Auto Layout");
+  expect(app.shows("label:Go to Main")).toBe(false);
+  expect(app.dialogs()).toEqual([]);
+});
+
+test("Components Inspector promotion and collapsed definitions", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 1100 });
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "parent", node: { kind: "frame", name: "Page" } },
+    { type: "create_node", id: "box", parent: "parent", node: { kind: "rectangle" } },
+    { type: "set_selection", ids: ["box"] },
+  );
+  await app.waitFor("label:Expand Page");
+  await app.waitFor("label:Create Component");
+  expect(Kyanbasu.testAcquire("Component promotion")).toBe(true);
+  await app.waitFor("is working");
+  expect(app.enabled("label:Create Component")).toBe(false);
+  await app.press("label:Stop >> nth=0");
+  await app.waitUntil(() => app.enabled("label:Create Component"));
+  await app.press("label:Create Component");
+  await app.waitFor("Main Component");
+  expect(node(node().parent!).parent).toBe("parent");
+  await app.waitFor("label:Expand Page");
+  await app.press("label:Insert");
+  await app.waitFor("label:Detach");
+  expect(app.dialogs()).toEqual([]);
+});
+
+test("Components menu separates viewer navigation from edits", async () => {
+  const app = await open("./tests/MenuProbe.tsx", { platform: "macos" });
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "main", node: { kind: "frame" } },
+    { type: "create_node", id: "box", parent: "main", node: { kind: "rectangle" } },
+    { type: "create_component", ids: ["main"] },
+    { type: "create_instance", component: "main", id: "copy", x: 20, y: 30 },
+    { type: "set_selection", ids: ["copy"] },
+  );
+  await app.waitFor("editable 1");
+  for (const viewer of [false, true]) {
+    if (viewer) {
+      expect(Kyanbasu.testAcquire("Component menu")).toBe(true);
+      await app.waitFor("viewer 1");
+    }
+    await app.rightClick("id:probe");
+    const disabled = (label: string) => app.menu()!.find((item) => item.label === "Insert > " + label)?.disabled;
+    expect(disabled("Go to Main Component")).toBe(false);
+    expect(disabled("Reset Overrides")).toBe(viewer);
+    expect(disabled("Detach Instance")).toBe(viewer);
+    expect(disabled("Create Instance")).toBe(true);
+    expect(disabled("Create Component")).toBe(true);
+    await app.closeMenu();
+  }
+  Kyanbasu.stop();
+  await app.waitFor("editable 1");
+});

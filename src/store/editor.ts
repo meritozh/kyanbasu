@@ -39,6 +39,8 @@ export type AutoLayout = {
   counter_gap: number;
 };
 export type Node = {
+  component?: string | { description: string };
+  source?: string;
   layout?: AutoLayout | null;
   layout_sizing?: { horizontal: string; vertical: string };
   layout_positioning?: string;
@@ -71,8 +73,9 @@ export type Node = {
   align?: string;
 };
 
-export const [layers, selection, inspector, history, toolCamera, docMeta, control, inlineInput] = await Promise.all([
+export const [layers, components, selection, inspector, history, toolCamera, docMeta, control, inlineInput] = await Promise.all([
   Kyanbasu.layers(),
+  Kyanbasu.components(),
   Kyanbasu.selection(),
   Kyanbasu.inspector(),
   Kyanbasu.history(),
@@ -135,7 +138,7 @@ export async function chooseImage(index?: number) {
   }
 }
 
-export function edit(patch: Partial<Omit<Node, "fills" | "stroke" | "shadow">> & { stroke_patch?: Partial<Stroke> }, scrub = false) {
+export function edit(patch: Partial<Omit<Node, "fills" | "stroke" | "shadow">> & { stroke_patch?: Partial<Stroke>; component_description?: string }, scrub = false) {
   const commands: Command[] = nodes().map((n) => ({ type: "update_node", id: n.id, patch }));
   if (scrub && !Kyanbasu.scrubbing()) commands.unshift({ type: "begin_gesture", label: "Opacity" });
   dispatch(...commands);
@@ -209,4 +212,69 @@ export function arrange(type: string, extra: Record<string, unknown> = {}) {
     return;
   }
   dispatch({ type, ids, ...extra });
+}
+
+export function selectedMain() {
+  const [n] = nodes();
+  return nodes().length === 1 && n?.kind === "frame" && n.component ? n : undefined;
+}
+
+// The outer instance owns overrides even for nested materializations.
+export function instanceOwner(node: Node) {
+  while (node.source && node.parent) {
+    const parent = Kyanbasu.node(node.parent) as Node | null;
+    if (!parent) return;
+    node = parent;
+  }
+  return node.kind === "instance" ? node : undefined;
+}
+
+export const selectedInstances = () => nodes().filter((n) => n.kind === "instance" && !n.source);
+export const instanceTargets = () => nodes().filter((n) => n.kind === "instance" || n.source);
+
+export function targetMain() {
+  const target = instanceTargets()[0];
+  const id = target && instanceOwner(target)?.component;
+  return id ? components().find((main) => main.id === id) : undefined;
+}
+
+export function goToMain() {
+  const main = targetMain();
+  if (main) dispatch({ type: "set_selection", ids: [main.id] }, { type: "zoom_to_fit", ids: [main.id] });
+}
+
+export function eligibleComponent() {
+  const selected = nodes();
+  const ids = new Set(selected.map((n) => n.id));
+  return !!selected.length && !selectedMain() && !instanceTargets().length &&
+    selected.every((n) => unlocked(n, ids));
+}
+
+export function createComponent() {
+  if (!canEdit() || !eligibleComponent()) return;
+  const selected = nodes();
+  const id = selected.length === 1 && selected[0].kind === "frame" ? selected[0].id : randomUUID();
+  dispatch({ type: "create_component", ids: selected.map((n) => n.id), id }, { type: "set_selection", ids: [id] });
+}
+
+export function createInstance(component = selectedMain()?.id) {
+  if (!component || !canEdit()) return;
+  const main = Kyanbasu.node(component) as Node | null;
+  if (!main) return;
+  const camera = toolCamera();
+  const x = (camera.width / 2 - camera.x) / camera.zoom - main.width / 2;
+  const y = (camera.height / 2 - camera.y) / camera.zoom - main.height / 2;
+  const id = randomUUID();
+  dispatch({ type: "create_instance", component, x, y, id }, { type: "set_selection", ids: [id] });
+}
+
+export function detachInstance(owner?: Node) {
+  if (!canEdit()) return;
+  const ids = owner ? [owner.id] : selectedInstances().map((n) => n.id);
+  if (ids.length) dispatch({ type: "detach_instance", ids });
+}
+
+export function resetOverrides() {
+  const ids = instanceTargets().map((n) => n.id);
+  if (canEdit() && ids.length) dispatch({ type: "reset_overrides", ids });
 }

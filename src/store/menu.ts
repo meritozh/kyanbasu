@@ -1,7 +1,10 @@
 import { effect } from "nsh";
 import { Menu, type MenuItem, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
-import { chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, docMeta, history, selection } from "./editor";
+import {
+  createComponent, createInstance, detachInstance, eligibleComponent, goToMain, instanceTargets,
+  resetOverrides, selectedInstances, selectedMain, targetMain,
+  chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 async function file(action: "new" | "open" | "save" | "saveAs") {
@@ -70,7 +73,15 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
       },
       {
         label: "Insert",
-        submenu: [{ label: "Image…", disabled: !canEdit(), onSelect: () => chooseImage() }],
+        submenu: [
+          { label: "Image…", disabled: !canEdit(), onSelect: () => chooseImage() },
+          { type: "separator" },
+          { label: "Create Component", shortcut: "alt+cmd+k", disabled: !canEdit() || !eligibleComponent(), onSelect: createComponent },
+          { label: "Create Instance", disabled: !canEdit() || !selectedMain(), onSelect: () => createInstance() },
+          { label: "Go to Main Component", disabled: !targetMain(), onSelect: goToMain },
+          { label: "Detach Instance", disabled: !canEdit() || !selectedInstances().length, onSelect: () => detachInstance() },
+          { label: "Reset Overrides", disabled: !canEdit() || !instanceTargets().length, onSelect: resetOverrides },
+        ],
       },
       {
         label: "Arrange",

@@ -45,6 +45,16 @@ fn control(owner: &Controller) -> Control {
 }
 
 #[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct MainComponent {
+    pub id: String,
+    pub name: String,
+}
+
+fn is_main(kind: &kyanbasu_core::NodeKind) -> bool {
+    matches!(kind, kyanbasu_core::NodeKind::Frame { component: Some(_), .. })
+}
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct Layer {
     pub id: String,
     pub name: String,
@@ -80,6 +90,8 @@ pub struct ToolCamera {
     pub x: f64,
     pub y: f64,
     pub zoom: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, JsObject)]
@@ -113,6 +125,7 @@ fn tree_changed(old: &RenderSnapshot, new: &RenderSnapshot) -> bool {
                         && (o.name != n.name
                             || o.visible != n.visible
                             || o.locked != n.locked
+                            || is_main(&o.kind) != is_main(&n.kind)
                             || o.kind.tag() != n.kind.tag()
                             || o.kind.children() != n.kind.children())
                 })
@@ -136,7 +149,7 @@ fn layers(s: &RenderSnapshot) -> Vec<Layer> {
             Layer {
                 id: r.id,
                 name: r.name,
-                kind: format!("{:?}", r.kind).to_lowercase(),
+                kind: if is_main(&n.kind) { "component".into() } else { format!("{:?}", r.kind).to_lowercase() },
                 depth: r.depth,
                 expanded: r.expanded,
                 visible: r.visible,
@@ -155,6 +168,13 @@ fn refresh(old: Option<&RenderSnapshot>, s: &RenderSnapshot) {
     }
     if old.is_none_or(|o| tree_changed(o, s)) {
         publish(layers(s));
+        // Include definitions under collapsed ancestors too.
+        let mut mains: Vec<_> = s.document.nodes.values()
+            .filter(|n| is_main(&n.kind))
+            .map(|n| MainComponent { id: n.id.clone(), name: n.name.clone() })
+            .collect();
+        mains.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        publish(mains);
     }
     publish(s.state.selection.clone());
     if old.is_none_or(|o| o.rev != s.rev || o.state.selection != s.state.selection) {
@@ -194,6 +214,8 @@ fn refresh(old: Option<&RenderSnapshot>, s: &RenderSnapshot) {
         x: s.camera.x,
         y: s.camera.y,
         zoom: s.camera.zoom,
+        width: s.state.viewport.width,
+        height: s.state.viewport.height,
     });
     publish(DocMeta {
         name: s.meta.name.clone(),
@@ -341,6 +363,10 @@ impl Kyanbasu {
 
     /// Visible tree in front-to-back order.
     pub fn layers(_cx: &mut ModuleCx) -> Signal<Vec<Layer>> {
+        global()
+    }
+    /// All main components, independent of layer expansion.
+    pub fn components(_cx: &mut ModuleCx) -> Signal<Vec<MainComponent>> {
         global()
     }
     /// Selected node IDs.

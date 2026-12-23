@@ -1,6 +1,6 @@
-import { computed, List, Text, View } from "nsh";
+import { computed, signal, List, Text, View } from "nsh";
 import type { Layer } from "kyanbasu-native";
-import { canEdit, dispatch, layers, selection } from "../store/editor";
+import { canEdit, components, createInstance, dispatch, layers, selection } from "../store/editor";
 import { Action, rename } from "../ui/Controls";
 import type { IconName } from "../ui/Icon";
 
@@ -15,7 +15,7 @@ function Row(props: { row: Layer }) {
       classList={{ "bg-accent": selected() }}
       style={{ paddingLeft: Math.min(60, row().depth * 14) }}
     >
-      <If when={row().kind === "frame" || row().kind === "group"} else={<View class="w-6" />}>
+      <If when={["frame", "group", "component", "instance"].includes(row().kind)} else={<View class="w-6" />}>
         <Action
           variant="compact"
           icon={row().expanded ? "collapse" : "expand"}
@@ -55,6 +55,7 @@ function Row(props: { row: Layer }) {
 }
 
 export function Layers() {
+  const expanded = signal(true);
   const current = computed(() =>
     selection().length === 1 ? layers().find((r) => r.id === selection()[0]) : undefined,
   );
@@ -102,6 +103,23 @@ export function Layers() {
       <List testID="layers" each={layers()} keyExtractor={(r) => r.id} estimatedItemSize={32} class="flex-1">
         {(r) => <Row row={r()} />}
       </List>
+      <If when={components().length > 0}>
+        <View class="border-t border-border px-3 h-10 flex-row items-center">
+          <Text class="flex-1 text-sm font-semibold text-foreground">Components</Text>
+          <Action variant="compact" icon={expanded() ? "collapse" : "expand"}
+            label={expanded() ? "Collapse Components" : "Expand Components"}
+            onPress={() => expanded.set(!expanded())} />
+        </View>
+        <If when={expanded()}>
+          <List each={components()} keyExtractor={(m) => m.id} estimatedItemSize={36}
+            style={{ height: Math.min(5, components().length) * 36 }}>
+            {(m) => <View class="flex-row items-center h-9 px-3">
+              <Text class="flex-1 text-xs text-foreground" style={{ numberOfLines: 1 }}>{m().name}</Text>
+              <Action label="Insert" disabled={!canEdit()} onPress={() => createInstance(m().id)} />
+            </View>}
+          </List>
+        </If>
+      </If>
     </View>
   );
 }

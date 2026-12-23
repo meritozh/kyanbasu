@@ -1,7 +1,10 @@
 import { cleanup, computed, Scroll, Text, View } from "nsh";
+import { Icon } from "../ui/Icon";
 import { Checkbox } from "nsh/base";
 import { Action, Field, PercentSlider, report, Section } from "../ui/Controls";
 import {
+  createComponent, createInstance, detachInstance, eligibleComponent, goToMain,
+  instanceOwner, resetOverrides, selectedMain, targetMain,
   applyPath, canApplyPath, pathActions,
   canEdit, inlineInput, chooseImage, editImage, patchSelection, type ImagePaint, type Blur,
   hasLayoutParent, type AutoLayout,
@@ -472,10 +475,44 @@ function BlurEffect(props: { field: "layer_blur" | "background_blur"; label: str
   );
 }
 
+function Components() {
+  const description = () => {
+    const def = selectedMain()?.component;
+    return typeof def === "object" ? def.description : "";
+  };
+  return <>
+    <If when={selectedMain()}>
+      <Section title="Main Component" action={<Icon name="component" small />}>
+        <View class="flex-row">
+          <Field label="Description" readonly={!canEdit()} value={description()}
+            onCommit={(component_description) => edit({ component_description })} />
+        </View>
+        <Action label="Create Instance" disabled={!canEdit()} onPress={() => createInstance()} />
+      </Section>
+    </If>
+    <If when={nodes().length === 1 ? targetMain() : undefined}>{(main) => (
+      <Section title="Instance" action={<Icon name="instance" small />}>
+        <Text class="text-xs text-foreground">{main().name}</Text>
+        <View class="flex-row gap-1">
+          <Action label="Go to Main" onPress={goToMain} />
+          <Action label="Detach" disabled={!canEdit()} onPress={() => detachInstance(instanceOwner(nodes()[0]))} />
+        </View>
+        <Action label="Reset Overrides" disabled={!canEdit()} onPress={resetOverrides} />
+      </Section>
+    )}</If>
+    <If when={eligibleComponent()}>
+      <View class="px-3 py-2 border-b border-border">
+        <Action label="Create Component" disabled={!canEdit()} onPress={createComponent} />
+      </View>
+    </If>
+  </>;
+}
+
 function Properties() {
   return (
     <Scroll class="flex-1" testID="properties">
       <Layout />
+      <Components />
       <If when={nodes().length === 1}>
         <If when={nodes()[0]?.kind === "frame"}><FrameLayout /></If>
         <Sizing />

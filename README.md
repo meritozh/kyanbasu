@@ -131,4 +131,11 @@ cancels a drag, hold `Space` to pan. Scroll pans; Cmd + scroll or pinch zooms. U
 (`Union`, `Subtract`, `Intersect`, `Exclude`), `Flatten`, effects (`Layer Blur`, `Background Blur`, `Drop shadow`) and
 arrange actions are in the File, Edit, Insert and Arrange menus and the inspector.
 
+Use **Insert → Create Component** (`Opt+Cmd+K`, nsh `alt+cmd+k`) to promote a frame or wrap selected layers.
+Edit the main's Description in the Inspector. **Insert → Create Instance** uses the selected main, or click
+**Insert** beside any main in the Components list below Layers to place a copy at the viewport center.
+The Insert menu also offers **Go to Main Component**, **Reset Overrides** for the selected instance or subtree,
+and **Detach Instance** for an instance root. The Inspector can detach the owning instance from a descendant.
+Go to Main remains available while an agent controls editing.
+
 The app opens with a demo frame, "Dusk".

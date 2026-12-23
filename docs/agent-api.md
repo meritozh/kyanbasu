@@ -501,6 +501,7 @@ until release, and Escape cancels the preview.
 Promote one unlocked frame in place with `create_component`. Omit `id` or supply the same id.
 Other selections are wrapped in a fitted frame at the frontmost member’s position in the layer order.
 A main is a frame with `component: {"description":"…"}`. Its description defaults to the empty string.
+Use `update_node` with `patch: {"component_description":"…"}` to edit it. Only main frames accept this field.
 
 ```json
 {
