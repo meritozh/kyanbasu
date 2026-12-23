@@ -853,6 +853,9 @@ These are still open in `docs/architecture.md` §7 and `docs/reviews/m0-review.m
   - `update_node` on an instance descendant records an override.
   - Sync skips incompatible corner radii and converts unsupported hug axes to fixed.
     Dragging an in-flow instance descendant selects it without entering reorder mode.
+    Creation tools skip materialized frames when choosing a parent.
+    A local size limit temporarily clamps a conflicting inherited limit.
+    Pass 4 preserves unchanged ancestor and sibling Arcs after reflow.
   - Structural edits inside an instance → `Validation{path:"instance"}`.
   - Component cycles are rejected.
   - Deleting a main with live instances is rejected (D19, U7).

@@ -1300,3 +1300,26 @@ fn instance_flow_child_selects_without_reorder() {
     assert!(s.editor_state().gesture.is_none());
     acquire(&s);
 }
+
+#[test]
+fn instance_child_frame_is_skipped_for_creation() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"m","node":{"kind":"frame","width":200,"height":100}},
+        {"type":"create_node","id":"inner","parent":"m","node":{"kind":"frame","width":200,"height":100}},
+        {"type":"create_component","ids":["m"]},
+        {"type":"create_instance","component":"m","id":"i","x":250,"y":0}
+    ]));
+    let rect = draw(&s, "r", 270., 20., 30., 30.);
+    assert!(s.node(&rect).unwrap().node.parent.is_none());
+    assert!(s.editor_state().gesture.is_none());
+    acquire(&s);
+    s.release("mcp-1").unwrap();
+
+    key(&s, "t", true, false);
+    down(&s, 350., 20., false);
+    up(&s, 350., 20.);
+    let text = s.editor_state().text_edit.unwrap().node;
+    assert!(s.node(&text).unwrap().node.parent.is_none());
+    key(&s, "Escape", true, false);
+    acquire(&s);
+}

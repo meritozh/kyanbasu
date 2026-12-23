@@ -39,6 +39,22 @@ fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Field
     variant!(Path,Path:path:p,FillRule:fill_rule:r);
     variant!(Frame,Layout:layout:l,ClipContent:clip_content:c);
     variant!(Instance,Layout:layout:l,ClipContent:clip_content:c);
+    if let Some(mask) = mask {
+        // Keep the local limit. The inherited limit can follow the main again
+        // as soon as the two bounds are compatible.
+        for (min_key, max_key, min, max) in [
+            (OverrideField::MinWidth, OverrideField::MaxWidth, &mut base.min_width, &mut base.max_width),
+            (OverrideField::MinHeight, OverrideField::MaxHeight, &mut base.min_height, &mut base.max_height),
+        ] {
+            if let (Some(lo), Some(hi)) = (*min, *max) && lo > hi {
+                match (mask.contains(&min_key), mask.contains(&max_key)) {
+                    (true, false) => *max = Some(lo),
+                    (false, true) => *min = Some(hi),
+                    _ => {}
+                }
+            }
+        }
+    }
     if mask.is_some() && base.layout().is_none() && !matches!(base.kind, NodeKind::Text { .. }) {
         let sizing = &mut base.layout_sizing;
         for axis in [&mut sizing.horizontal, &mut sizing.vertical] {
@@ -445,6 +461,7 @@ impl Document {
         // Layout may resolve copied intrinsic sizes back to their previous
         // allocated values. Retain the old Arc in that case.
         let mut originals = HashMap::new();
+        let mut captured = HashSet::new();
         let mut structural = false;
         let mut pending = false;
         let mut unsettled = HashSet::new();
@@ -557,7 +574,7 @@ impl Document {
                 }
                 if old.props != props || old.parent != parent || old.id != *dst {
                     if old.id == *dst {
-                        originals.insert(dst.clone(), old.clone());
+                        originals.entry(dst.clone()).or_insert_with(|| old.clone());
                     }
                     let rev = old.rev.max(source.rev).max(root.rev);
                     self.nodes.insert(
@@ -574,10 +591,17 @@ impl Document {
                 }
             }
             if touched {
-                let mut ancestor = root.parent.as_ref();
-                while let Some(key) = ancestor {
+                let mut top = &id;
+                while let Some(key) = self.nodes[top].parent.as_ref() {
                     unsettled.insert(key.clone());
-                    ancestor = self.nodes[key].parent.as_ref();
+                    top = key;
+                }
+                // Reflow can temporarily resize ancestors and move siblings.
+                // Capture each affected tree once, before its first settle.
+                if captured.insert(top.clone()) {
+                    for key in self.subtree(top) {
+                        originals.entry(key).or_insert_with_key(|k| self.nodes[k].clone());
+                    }
                 }
             }
         }

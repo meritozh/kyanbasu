@@ -526,6 +526,8 @@ Root overrides use the main id. Text edits pin `content`, path edits pin `path` 
 pin the whole `fills` array. Each stroke, shadow, blur and layout object is a separate field.
 When the main flattens a rectangle to a path, sync skips its radius override. If the copy loses
 Auto Layout, any unsupported `hug` axis becomes `fixed`.
+If an inherited size limit conflicts with a local override, the inherited limit temporarily
+clamps to the override. This also applies after a selective reset.
 Use `{"type":"reset_overrides","ids":["copy"],"fields":["fills"]}` to inherit fills again across
 that subtree. Omit `fields` to reset all fields. Detaching freezes the current frame and children,
 retaining nested instances and their local edits. Include a nested root in the same detach to freeze it too.

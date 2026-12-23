@@ -2067,3 +2067,22 @@ fn instance_hug_does_not_block_layout_removal() {
     assert_eq!(copy.layout_sizing.horizontal, SizingMode::Fixed);
     assert_eq!(copy.layout_sizing.vertical, SizingMode::Fill);
 }
+
+#[test]
+fn instance_bounds_follow_remaining_override() {
+    let s = component_session();
+    let key = child(&s, "i");
+    batch(&s, json!([{"type":"update_node","id":key,"patch":{"max_width":50,"min_height":150}}]));
+    batch(&s, json!([{"type":"update_node","id":"a","patch":{"min_width":100,"max_height":100}}]));
+    let copy = s.node(&key).unwrap().node;
+    assert_eq!((copy.min_width, copy.max_width), (Some(50.), Some(50.)));
+    assert_eq!((copy.min_height, copy.max_height), (Some(150.), Some(150.)));
+
+    batch(&s, json!([{"type":"update_node","id":key,"patch":{"min_width":20,"max_height":200}}]));
+    batch(&s, json!([{"type":"reset_overrides","ids":[key],"fields":["min_width","max_height"]}]));
+    let reset = s.node(&key).unwrap().node;
+    assert_eq!(reset.props, copy.props);
+    batch(&s, json!([{"type":"update_node","id":"a","patch":{"min_width":10,"max_height":180}}]));
+    let copy = s.node(&key).unwrap().node;
+    assert_eq!((copy.min_width, copy.max_height), (Some(10.), Some(180.)));
+}

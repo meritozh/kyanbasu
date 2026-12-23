@@ -358,3 +358,23 @@ fn constrained_lines_keep_their_box_and_origin() {
         }
     }
 }
+
+#[test]
+fn instance_reflow_preserves_surrounding_arcs() {
+    let frame = |width: i32| json!({"kind":"frame","width":width,"layout":{"direction":"vertical"},"layout_sizing":{"vertical":"hug"}});
+    let fill = json!({"horizontal":"fill","vertical":"hug"});
+    let s = Session::with_initial_commands(vec![
+        create("m", None, frame(100)),
+        create("t", Some("m"), json!({"kind":"text","content":"one two three four five six","sizing":"auto_width","layout_sizing":fill})),
+        cmd(json!({"type":"create_component","ids":["m"]})),
+        create("outer", None, frame(400)),
+        cmd(json!({"type":"create_instance","component":"m","parent":"outer","id":"i","x":0,"y":0})),
+        patch("i", json!({"layout_sizing":fill})),
+        create("sib", Some("outer"), json!({"kind":"rectangle"})),
+        create("other", None, json!({"kind":"rectangle"})),
+    ]).unwrap();
+    assert!(node(&s, "i").height < node(&s, "m").height);
+    stable(&s);
+    let edit = s.dispatch(Origin::Ui, vec![patch("other", json!({"opacity":0.5}))], None).unwrap();
+    assert_eq!(edit.changed_ids, ["other"]);
+}

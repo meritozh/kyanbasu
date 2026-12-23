@@ -785,6 +785,7 @@ impl Scene {
             .rev()
             .find(|item| {
                 matches!(item.node.kind, NodeKind::Frame { .. })
+                    && item.node.source.is_none()
                     && !item.locked
                     && clip_contains(&self.clips, item.clip, p)
                     && item.contains(p, 1.)
