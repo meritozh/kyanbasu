@@ -1,7 +1,7 @@
 import { expect, open, test, type App } from "nsh/test";
 import { Kyanbasu } from "kyanbasu-native";
 import { applicationMenu } from "./src/store/menu";
-import type { Node } from "./src/store/editor";
+import type { ImagePaint, Node } from "./src/store/editor";
 
 function dispatch(...commands: object[]) {
   const result = Kyanbasu.dispatch(commands) as { message?: string };
@@ -318,6 +318,7 @@ test("agent control disables every Arrange action and Select All", async () => {
       await app.waitFor("viewer 3");
     }
     await app.rightClick("id:probe");
+    expect(app.menu()!.find((item) => item.label === "Insert > Image…")?.disabled).toBe(disabled);
     const actions = app.menu()!.filter(({ label }) => label.startsWith("Arrange > ") || label === "Edit > Select All");
     expect(actions.length).toBe(18);
     for (const item of actions) {
@@ -535,4 +536,98 @@ test("inline preedit keeps its committed range and switching nodes rebinds the s
   await app.waitUntil(() => !app.layout(sink));
   expect(node("second").content).toBe("");
   expect(node("first").content).toBe("日本hello");
+});
+
+test("Insert Image creates and selects an undoable rectangle", async () => {
+  const app = await open("./tests/MenuProbe.tsx", { platform: "macos" });
+  dispatch({ type: "new_document" });
+  await app.waitFor("editable 0");
+  await app.rightClick("id:probe");
+  await app.chooseMenuItem("Insert > Image…");
+  await app.waitFor("editable 1");
+  await app.waitFor("image");
+  dispatch({ type: "undo" });
+  await app.waitFor("editable 0");
+});
+
+test("image replacement keeps scale and opacity, undoes and respects control", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 1600 });
+  dispatch({ type: "new_document" });
+  const path = (await Kyanbasu.pickImagePath())!;
+  const id = Kyanbasu.importImage(path.replace("quadrants.png", "red.jpg"));
+  const paint = () => node(id).fills[0] as ImagePaint;
+  const original = paint().image;
+  dispatch({ type: "set_selection", ids: [id] });
+  await app.waitFor("label:Replace Image…");
+  for (const mode of ["Fit", "Crop", "Fill", "Tile"]) {
+    await app.press("label:" + mode);
+    expect(paint().scale_mode).toBe(mode.toLowerCase());
+  }
+  await change(app, "Image opacity %", "50");
+  expect(paint().opacity).toBe(0.5);
+  await app.press("label:Replace Image…");
+  await app.waitUntil(() => paint().image !== original);
+  expect(paint().image).toBe(Kyanbasu.loadImage(path));
+  expect(paint().scale_mode).toBe("tile");
+  expect(paint().opacity).toBe(0.5);
+  await app.press("label:Undo");
+  expect(paint().image).toBe(original);
+  expect(Kyanbasu.testAcquire("Image test")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Replace Image…", "Fill", "Fit", "Crop", "Tile", "Image opacity %"])
+    expect(app.enabled("label:" + label)).toBe(false);
+  await app.press("label:Stop >> nth=0");
+  await app.waitUntil(() => app.enabled("label:Solid"));
+  await app.press("label:Solid");
+  expect(node(id).fills[0].type).toBe("solid");
+  await app.press("label:Image…");
+  await app.waitFor("label:Replace Image…");
+  expect(paint().image).toBe(Kyanbasu.loadImage(path));
+});
+
+test("blur controls, text and path shadows, and group limits", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 1800 });
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "box", node: { kind: "text", content: "Hello" } },
+    { type: "create_node", id: "shape", node: { kind: "rectangle" } },
+    { type: "set_selection", ids: ["box"] },
+  );
+  await app.waitFor("label:Content");
+  await app.press("label:Turn on");
+  expect(node().shadow?.visible).toBe(true);
+  for (const [label, field] of [["Layer Blur", "layer_blur"], ["Background Blur", "background_blur"]] as const) {
+    await app.press("label:Add " + label);
+    await change(app, label + " radius", "256");
+    await app.press("label:" + label + " visible");
+    expect(node()[field]).toEqual({ radius: 256, visible: false });
+    await app.press("label:Remove " + label);
+    expect(!!node()[field]).toBe(false);
+    await app.press("label:Undo");
+    expect(node()[field]?.radius).toBe(256);
+  }
+  expect(Kyanbasu.testAcquire("Effects test")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Turn off", "Shadow color", "Shadow X", "Shadow Y", "Blur", "Spread", "Image…",
+    "Remove Layer Blur", "Layer Blur visible", "Layer Blur radius",
+    "Remove Background Blur", "Background Blur visible", "Background Blur radius"])
+    expect(app.enabled("label:" + label)).toBe(false);
+  await app.press("label:Stop >> nth=0");
+  dispatch({ type: "set_selection", ids: ["shape"] });
+  await app.waitFor("label:Turn on");
+  await app.press("label:Flatten");
+  await app.waitFor("label:Evenodd");
+  await app.press("label:Turn on");
+  expect(node("shape").shadow?.visible).toBe(true);
+  expect(Kyanbasu.testAcquire("Path effects")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Turn off", "Add Layer Blur", "Add Background Blur"])
+    expect(app.enabled("label:" + label)).toBe(false);
+  await app.press("label:Stop >> nth=0");
+  dispatch({ type: "group_nodes", id: "group", ids: ["shape"] }, { type: "set_selection", ids: ["group"] });
+  await app.waitUntil(() => !app.shows("label:Evenodd"));
+  expect(app.shows("label:Turn on")).toBe(false);
+  expect(app.shows("label:Add Background Blur")).toBe(false);
+  await app.press("label:Add Layer Blur");
+  expect(node("group").layer_blur?.visible).toBe(true);
 });

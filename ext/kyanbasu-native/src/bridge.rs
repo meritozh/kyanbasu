@@ -1,7 +1,8 @@
 use super::{session, test_host};
 use kyanbasu_acp::{Agent, Handle};
 use kyanbasu_core::{
-    AgentKind, AgentRef, Command, Controller, DispatchError, ErrorKind, Origin, RenderSnapshot,
+    AgentKind, AgentRef, Command, Controller, DispatchError, ErrorKind, ImportImage, Origin,
+    RenderSnapshot,
 };
 use nsh_core::{
     JsonValue,
@@ -423,17 +424,51 @@ impl Kyanbasu {
 
     /// The JS picker returns bytes, whereas Session::open needs an absolute path.
     pub async fn pick_open_path() -> Result<Option<String>, String> {
-        let paths =
-            pick_paths(OpenDialog::files().filter(FileFilter::new("Kyanbasu", ["kyan"]))).await?;
-        paths
-            .and_then(|p| p.into_iter().next())
-            .map(|p| {
-                p.into_os_string()
-                    .into_string()
-                    .map_err(|_| "Invalid UTF-8 path".into())
-            })
-            .transpose()
+        pick_path(FileFilter::new("Kyanbasu", ["kyan"])).await
     }
+
+    /// Pick a PNG or JPEG file, or return null on cancellation.
+    pub async fn pick_image_path() -> Result<Option<String>, String> {
+        if test_host() {
+            let fixture = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../crates/kyanbasu-core/tests/fixtures/quadrants.png"
+            );
+            return Ok(Some(fixture.into()));
+        }
+        pick_path(FileFilter::new("Images", ["png", "jpg", "jpeg"])).await
+    }
+
+    /// Import a new image rectangle and return its node ID.
+    pub fn import_image(path: String) -> Result<String, String> {
+        let input = ImportImage {
+            path: Some(path.into()),
+            ..Default::default()
+        };
+        session()
+            .import_image(Origin::Ui, input)
+            .map(|result| result.node_id)
+            .map_err(|err| err.message)
+    }
+
+    /// Decode a replacement fill and return its content hash.
+    pub fn load_image(path: String) -> Result<String, String> {
+        session()
+            .load_image(&Origin::Ui, None, Some(path.into()))
+            .map_err(|err| err.message)
+    }
+}
+
+async fn pick_path(filter: FileFilter) -> Result<Option<String>, String> {
+    let paths = pick_paths(OpenDialog::files().filter(filter)).await?;
+    paths
+        .and_then(|p| p.into_iter().next())
+        .map(|p| {
+            p.into_os_string()
+                .into_string()
+                .map_err(|_| "Invalid UTF-8 path".into())
+        })
+        .transpose()
 }
 
 #[cfg(test)]

@@ -71,8 +71,11 @@ impl NodeInit {
             self.fills.push(ink());
         }
         let paint = &mut self.fills[index];
+        if matches!(paint, Paint::Image { .. }) {
+            *paint = ink();
+        }
         let stops = match &*paint {
-            Paint::Image { .. } => return Err(DispatchError::invalid("fills", "replace image paint first")),
+            Paint::Image { .. } => unreachable!(),
             Paint::Solid { color } => vec![
                 GradientStop {
                     offset: 0.,

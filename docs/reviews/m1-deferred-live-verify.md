@@ -79,3 +79,12 @@ _Pending M1d headless implementation and QA; live checks will be populated by th
 
 - [ ] Import PNG and JPEG photos. Compare fill, fit, transformed crop and tile on the live canvas at different zoom levels and display densities. Check tile seams and minification while panning.
 - [ ] Compare canvas and PNG export for a rotated rounded photo with stroke and shadow, an image-filled path clipped by a rotated frame, and stacked fills with blur and isolated opacity. Save, reopen and compare again.
+
+## M1c — Desktop controls and persistence (deferred until after M1d)
+
+- [ ] Choose Insert → Image… and check the native panel filters PNG, JPG and JPEG. Cancel without changing history, then insert both formats and inspect selection and intrinsic size.
+- [ ] Switch a solid fill to Image. Try Fill, Fit, Crop and Tile on a non-square photo, adjust image opacity, replace the photo and undo/redo. Check that placement, other fills and scale mode survive replacement.
+- [ ] Add Layer Blur and Background Blur over colorful shapes. Toggle visibility, edit radius at 0 and 256, remove and undo. Verify zero backdrop leakage outside a rotated rounded mask. Groups should offer only Layer Blur under Effects.
+- [ ] Toggle shadows on Text and Path in the Inspector and inspect offsets live. At 50% Group and Frame opacity, verify that overlapping children composite uniformly.
+- [ ] Open a disposable copy of m1b-v3.kyan via File → Open, save as a new file, verify v4 and reopen. Save a document with repeated images, move the source files away and reopen to verify embedded content.
+- [ ] Connect an external MCP client, acquire control and run import_image. Verify the new image appears while Insert → Image… and all Inspector edits are disabled. Press Stop, confirm further client mutations are denied and edit the image locally.

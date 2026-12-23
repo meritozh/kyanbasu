@@ -9,7 +9,15 @@ type Gradient = {
   to: number[];
   stops: { offset: number; color: string }[];
 };
-export type Paint = Solid | Gradient;
+export type ImagePaint = {
+  type: "image";
+  image: string;
+  scale_mode: "fill" | "fit" | "crop" | "tile";
+  opacity: number;
+  transform?: number[];
+};
+export type Paint = Solid | Gradient | ImagePaint;
+export type Blur = { radius: number; visible: boolean };
 export type Stroke = {
   paint: Paint;
   width: number;
@@ -39,6 +47,8 @@ export type Node = {
   fills: Paint[];
   stroke: Stroke | null;
   shadow: Shadow | null;
+  layer_blur?: Blur | null;
+  background_blur?: Blur | null;
   content?: string;
   font_size?: number;
   font_weight?: number;
@@ -64,6 +74,45 @@ export function dispatch(...commands: Command[]) {
   const result = Kyanbasu.dispatch(commands) as { message?: string; kind?: string | { agent_working?: unknown } };
   if (typeof result.kind === "object" && result.kind.agent_working) return;
   if (result.message) report(result.message);
+}
+
+export function patchSelection(patch: (node: Node) => Partial<Node>) {
+  // Signals may lag a preceding edit. Preserve sibling fills and effect fields.
+  const commands: Command[] = [];
+  for (const { id } of nodes()) {
+    const current = Kyanbasu.node(id) as Node | null;
+    if (!current) return;
+    commands.push({ type: "update_node", id, patch: patch(current) });
+  }
+  dispatch(...commands);
+}
+
+export function editImage(index: number, changes: Partial<ImagePaint>) {
+  patchSelection((node) => {
+    const fills = [...node.fills];
+    const current = fills[index];
+    if (current?.type === "image") fills[index] = { ...current, ...changes };
+    else if (changes.image) fills[index] = { type: "image", image: changes.image, scale_mode: "fill", opacity: 1 };
+    return { fills };
+  });
+}
+
+export async function chooseImage(index?: number) {
+  if (!canEdit()) return;
+  const generation = docMeta().generation;
+  const targets = nodes();
+  try {
+    const path = await Kyanbasu.pickImagePath();
+    if (!path || !canEdit() || generation !== docMeta().generation) return;
+    if (index === undefined) {
+      const id = Kyanbasu.importImage(path);
+      dispatch({ type: "set_selection", ids: [id] });
+    } else if (targets === nodes()) {
+      editImage(index, { image: Kyanbasu.loadImage(path) });
+    }
+  } catch (error) {
+    report(String(error));
+  }
 }
 
 export function edit(patch: Partial<Omit<Node, "fills" | "stroke" | "shadow">> & { stroke_patch?: Partial<Stroke> }, scrub = false) {

@@ -399,13 +399,19 @@ impl Session {
             Scene::build(doc, &mut self.text.lock(), &self.fonts, &self.images)
         }
     }
-    pub fn import_image(&self, origin: Origin, input: ImportImage) -> ResultOf<ImportedImage> {
+    /// Prepare an image for a subsequent fill update without creating a node.
+    pub fn load_image(
+        &self,
+        origin: &Origin,
+        data: Option<String>,
+        path: Option<std::path::PathBuf>,
+    ) -> ResultOf<String> {
         use std::io::Read;
         {
             let mut editor = self.editor.lock();
-            if let Origin::Agent { client } = &origin {
+            if let Origin::Agent { client } = origin {
                 editor.check_agent(client)?;
-                if input.path.is_some()
+                if path.is_some()
                     && let Controller::Agent(agent) = &editor.current.state.control
                     && agent.kind == AgentKind::Acp
                 {
@@ -419,7 +425,7 @@ impl Session {
             }
         }
         // Bound the read even if the file grows. Dispatch rechecks control after decoding.
-        let bytes = match (input.data, input.path) {
+        let bytes = match (data, path) {
             (Some(text), None) => image_bytes(&text)?,
             (None, Some(path)) => {
                 let mut bytes = Vec::new();
@@ -438,7 +444,11 @@ impl Session {
                 ));
             }
         };
-        let image = self.images.insert(bytes)?;
+        self.images.insert(bytes)
+    }
+
+    pub fn import_image(&self, origin: Origin, input: ImportImage) -> ResultOf<ImportedImage> {
+        let image = self.load_image(&origin, input.data, input.path)?;
         let data = self.images.get(&image).expect("just inserted");
         let (width, height) = (data.width, data.height);
         let create = Command::CreateNode {

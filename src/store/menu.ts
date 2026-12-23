@@ -1,7 +1,7 @@
 import { effect } from "nsh";
 import { Menu, type MenuItem, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
-import { applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, docMeta, history, selection } from "./editor";
+import { chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 async function file(action: "new" | "open" | "save" | "saveAs") {
@@ -67,6 +67,10 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
           { role: "paste" },
           { label: "Select All", disabled: !canEdit(), onSelect: () => dispatch({ type: "input", event: { type: "key", key: "a", down: true, modifiers: { meta: true } } }) },
         ],
+      },
+      {
+        label: "Insert",
+        submenu: [{ label: "Image…", disabled: !canEdit(), onSelect: () => chooseImage() }],
       },
       {
         label: "Arrange",

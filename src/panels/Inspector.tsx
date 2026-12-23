@@ -1,8 +1,9 @@
 import { cleanup, computed, Scroll, Text, View } from "nsh";
+import { Checkbox } from "nsh/base";
 import { Action, Field, PercentSlider, report, Section } from "../ui/Controls";
 import {
   applyPath, canApplyPath, pathActions,
-  canEdit, inlineInput,
+  canEdit, inlineInput, chooseImage, editImage, patchSelection, type ImagePaint, type Blur,
   canGroup,
   canUngroup,
   docMeta,
@@ -155,6 +156,7 @@ function title(value?: string) {
 }
 
 function colorOf(p?: Paint, end = false) {
+  if (p?.type === "image") return undefined;
   if (p && p.type !== "solid") return p.stops[end ? p.stops.length - 1 : 0].color;
   return p?.color;
 }
@@ -164,9 +166,14 @@ function Fill(props: { index: number }) {
   const mode = () =>
     common((n) => {
       const type = paint(n)?.type;
+      if (type === "image") return "Image";
       if (type === "radial_gradient") return "Radial";
       return type === "linear_gradient" ? "Linear" : type ? "Solid" : "None";
     });
+  const image = (n: Node) => {
+    const p = paint(n);
+    return p?.type === "image" ? p : undefined;
+  };
   const gradient = () => mode() === "Linear" || mode() === "Radial";
   function choose(next: string) {
     editPaint({ fill_mode: { index: props.index, mode: next.toLowerCase() } });
@@ -177,6 +184,15 @@ function Fill(props: { index: number }) {
   return (
     <View class="gap-2">
       <Choices options={["None", "Solid", "Linear", "Radial"]} value={mode()} onChoose={choose} />
+      <Action label={mode() === "Image" ? "Replace Image…" : "Image…"} disabled={!canEdit()}
+        onPress={() => chooseImage(props.index)} />
+      <If when={mode() === "Image"}>
+        <Text class="text-xs text-muted-foreground">Scale Mode</Text>
+        <Choices options={["Fill", "Fit", "Crop", "Tile"]} value={common((n) => title(image(n)?.scale_mode))}
+          onChoose={(v) => editImage(props.index, { scale_mode: v.toLowerCase() as ImagePaint["scale_mode"] })} />
+        <Numeric label="Image opacity %" value={common((n) => (image(n)?.opacity ?? 1) * 100)}
+          commit={(v) => editImage(props.index, { opacity: v / 100 })} />
+      </If>
       <If when={mode() === "Solid" || gradient()}>
         <View class="flex-row">
           <Color
@@ -332,6 +348,37 @@ function DropShadow() {
   );
 }
 
+function BlurEffect(props: { field: "layer_blur" | "background_blur"; label: string }) {
+  const present = () => nodes().every((n) => !!n[props.field]);
+  const visible = () => common((n) => n[props.field]?.visible);
+  function update(changes: Partial<Blur> | null) {
+    patchSelection((n) => ({
+      [props.field]: changes && { radius: 8, visible: true, ...n[props.field], ...changes },
+    }));
+  }
+  return (
+    <View class="gap-2">
+      <Action label={(present() ? "Remove " : "Add ") + props.label} disabled={!canEdit()}
+        onPress={() => update(present() ? null : {})} />
+      <If when={present()}>
+        <Checkbox accessibilityLabel={props.label + " visible"} disabled={!canEdit()}
+          checked={!!visible()} indeterminate={visible() === undefined}
+          class="flex-row items-center gap-2 disabled:opacity-30"
+          indicatorClass="size-4 rounded border border-border items-center justify-center"
+          indicator={<Text class="text-xs text-foreground">{visible() === undefined ? "−" : visible() ? "✓" : ""}</Text>}
+          onChange={({ checked }) => update({ visible: checked })}>
+          <Text class="text-xs text-foreground">Visible</Text>
+        </Checkbox>
+        <Numeric label={props.label + " radius"} value={common((n) => n[props.field]?.radius)}
+          commit={(radius) => {
+            if (radius < 0 || radius > 256) return report("Enter a radius from 0 to 256.");
+            update({ radius });
+          }} />
+      </If>
+    </View>
+  );
+}
+
 function Properties() {
   return (
     <Scroll class="flex-1" testID="properties">
@@ -350,9 +397,17 @@ function Properties() {
       <If when={nodes().every((n) => n.kind === "text")}>
         <Typography />
       </If>
-      <Fills />
-      <Outline />
-      <If when={nodes().every((n) => n.kind !== "text")}>
+      <If when={nodes().every((n) => n.kind !== "group")}>
+        <Fills />
+        <Outline />
+      </If>
+      <Section title="Effects">
+        <BlurEffect field="layer_blur" label="Layer Blur" />
+        <If when={nodes().every((n) => n.kind !== "group")}>
+          <BlurEffect field="background_blur" label="Background Blur" />
+        </If>
+      </Section>
+      <If when={nodes().every((n) => n.kind !== "group")}>
         <DropShadow />
       </If>
     </Scroll>

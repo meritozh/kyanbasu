@@ -3,7 +3,7 @@
 import { mount, Text, View } from "nsh";
 import { Menu, Window } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
-import { canEdit, selection } from "../src/store/editor";
+import { canEdit, nodes, selection } from "../src/store/editor";
 import { applicationMenu } from "../src/store/menu";
 
 function Probe() {
@@ -11,6 +11,7 @@ function Probe() {
   return (
     <View testID="probe" class="flex-1" onContextMenu={() => void Menu.popup(applicationMenu(selection))}>
       <Text>{(canEdit() ? "editable " : "viewer ") + selection().length}</Text>
+      <Text>{nodes()[0]?.fills[0]?.type ?? ""}</Text>
     </View>
   );
 }
