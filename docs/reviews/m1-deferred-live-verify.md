@@ -42,6 +42,8 @@ Headless baseline: **passed at `2e27a83`** (`../acp-universe` at `06f8428`; `car
 
 - [ ] After M1d, use P and the toolbar Pen on the live canvas. Verify corner clicks, symmetric drags, Alt breaks, curved previews, first-anchor closure, Enter/Escape, per-point undo and agent takeover mid-draft. Double-click a selected rotated path, drag anchors and knobs, cancel, delete a point and exit by clicking outside. Check dash fields, caps, joins, miter limit, fill rule, Layers icon and all Arrange path actions in user and viewer modes.
 
+- [ ] After M1d on macOS, focus the transparent sink over Canvas, choose Japanese and Chinese candidates, verify the candidate window follows the transformed caret under zoom and rotation, and check blur, Escape and Stop discard marked text. Confirm Canvas shortcuts resume after blur/unmount and viewer double-click never mounts the sink.
+
 _Pending M1b headless implementation and QA; live checks (including real macOS Japanese/Chinese IME composition, candidate window placement, focus/blur abort, pen tool and point-edit drags, 4× MSAA path rendering on the live `gpuView`, and `m1a-v2.kyan` UI open/save) will be populated by the M1b docs node._
 
 ---

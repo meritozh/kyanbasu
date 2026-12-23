@@ -35,6 +35,7 @@ pub enum Handle {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Overlay {
+    pub text_edit: Option<TextGeometry>,
     pub anchors: Vec<Point>,
     pub active_anchor: Option<Point>,
     pub knobs: Vec<Point>,
@@ -93,6 +94,7 @@ pub struct EditorState {
     pub camera: Camera,
     pub viewport: Viewport,
     pub gesture: Option<GestureInfo>,
+    pub text_edit: Option<TextEdit>,
     pub input: InputState,
     pub cursor: CursorKind,
 }

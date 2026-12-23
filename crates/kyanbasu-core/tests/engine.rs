@@ -66,6 +66,11 @@ fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
 fn document_commands_keep_the_default_exclusive_control_gate() {
     for c in [
         cmd(json!({"type":"create_node","node":{"kind":"path","path":"M0 0L1 1"}})),
+        cmd(json!({"type":"begin_text_edit","id":"a"})),
+        cmd(json!({"type":"edit_text","id":"a","start":0,"end":0,"text":"文"})),
+        cmd(json!({"type":"set_text_selection","anchor":0,"caret":0})),
+        cmd(json!({"type":"set_composition","composition":null})),
+        cmd(json!({"type":"end_text_edit","commit":true})),
         cmd(json!({"type":"edit_path","id":"a","ops":[{"op":"close","subpath":0}]})),
         cmd(json!({"type":"flatten_nodes","ids":["a"]})),
         cmd(json!({"type":"boolean_nodes","op":"union","ids":["a","b"]})),

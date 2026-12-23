@@ -1,7 +1,7 @@
 use crate::*;
 use std::sync::Arc;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Version {
     pub doc: Arc<Document>,
     // Stable identity of this undo position, independent of publication revision.
@@ -13,6 +13,7 @@ struct Swap {
     after: Option<Arc<Node>>,
 }
 pub(crate) struct Entry {
+    pub creation: Option<NodeId>,
     pub label: String,
     pub origin: Origin,
     pub pen: Option<Box<[Option<tools::Pen>; 2]>>,
@@ -67,6 +68,7 @@ impl Entry {
             return None;
         }
         Some(Self {
+            creation: None,
             label,
             origin,
             pen,

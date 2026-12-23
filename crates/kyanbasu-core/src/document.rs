@@ -87,7 +87,7 @@ impl Document {
         }
     }
     // Return world origin and depth while checking inherited locks.
-    fn ancestry<'a>(&'a self, mut id: Option<&'a str>) -> ResultOf<(Affine, usize)> {
+    pub(crate) fn ancestry<'a>(&'a self, mut id: Option<&'a str>) -> ResultOf<(Affine, usize)> {
         let mut transform = Affine::IDENTITY;
         let mut depth = 0;
         while let Some(key) = id {
@@ -335,6 +335,14 @@ impl Document {
             Command::EditPaint { id, edit } => {
                 self.ancestry(Some(&id))?;
                 self.edit(&id, rev).props.edit_paint(edit)?;
+            }
+            Command::EditText { id, start, end, text } => {
+                self.ancestry(Some(&id))?;
+                let NodeKind::Text { content, .. } = &mut self.edit(&id, rev).props.kind else {
+                    return Err(DispatchError::invalid("id", "expected text"));
+                };
+                require(start <= end && end <= content.chars().count(), "range")?;
+                content.replace_range(scalar_byte(content, start)..scalar_byte(content, end), &text);
             }
             Command::EditPath { id, ops } => {
                 self.ancestry(Some(&id))?;

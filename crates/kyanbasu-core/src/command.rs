@@ -167,6 +167,11 @@ pub enum Command {
         index: Option<usize>,
         node: NodeInit,
     },
+    BeginTextEdit { id: NodeId, #[serde(default)] created_empty: bool },
+    EndTextEdit { commit: bool },
+    EditText { id: NodeId, start: usize, end: usize, text: String },
+    SetTextSelection { anchor: usize, caret: usize },
+    SetComposition { composition: Option<crate::Composition> },
     EditPath { id: NodeId, ops: Vec<PathOp> },
     FlattenNodes { ids: Vec<NodeId> },
     BooleanNodes { ids: Vec<NodeId>, op: BooleanOp, id: Option<NodeId>, name: Option<String> },
@@ -260,7 +265,7 @@ impl Command {
         )
     }
     pub(crate) fn editor_only(&self) -> bool {
-        self.changes_view() || matches!(self, Self::SetTool { .. })
+        self.changes_view() || matches!(self, Self::SetTool { .. } | Self::SetTextSelection { .. } | Self::SetComposition { .. })
     }
     pub(crate) fn view_only(&self) -> bool {
         self.changes_view() || matches!(self, Self::Save { .. })
@@ -341,5 +346,24 @@ pub(crate) fn require(ok: bool, path: &str) -> ResultOf<()> {
         Ok(())
     } else {
         Err(DispatchError::invalid(path, format!("invalid {path}")))
+    }
+}
+
+#[test]
+fn inline_editor_commands_are_controller_only() {
+    for command in [
+        Command::SetComposition { composition: None },
+        Command::SetTextSelection { anchor: 0, caret: 0 },
+    ] {
+        assert!(command.editor_only());
+        assert!(!command.view_only());
+    }
+    for command in [
+        Command::BeginTextEdit { id: "t".into(), created_empty: false },
+        Command::EditText { id: "t".into(), start: 0, end: 0, text: String::new() },
+        Command::EndTextEdit { commit: true },
+    ] {
+        assert!(!command.editor_only());
+        assert!(!command.view_only());
     }
 }

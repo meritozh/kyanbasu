@@ -341,6 +341,11 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `edit_paint` | `id`, `edit` (one operation below) |
 | `move_nodes` | `ids`, `parent?`, `index?`, `preserve_world` (reparent and reorder, preserving rotated world geometry) |
 | `rotate_nodes` | `ids`, `by`, `pivot?` (clockwise degrees in y-down space; default is the union world AABB centre) |
+| `edit_text` | `id`, `start`, `end`, `text` |
+| `begin_text_edit` | `id`, optional `created_empty` (default false) |
+| `set_text_selection` | `anchor`, `caret` |
+| `set_composition` | `composition` as `{"text":"に","cursor":1}` or `null` |
+| `end_text_edit` | `commit` boolean |
 | `edit_path` | `id`, `ops` (see below) |
 | `boolean_nodes` | `ids`, `op`, `id?`, `name?` |
 | `flatten_nodes` | `ids` (rectangles and ellipses) |
@@ -587,3 +592,28 @@ surface keeps click and Shift-toggle selection and does not open a marquee.
 `hit_test` accepts optional `deep: true`. The default canvas hit promotes a child hit to the outermost group
 with no selected strict descendant (so without `deep: true`, `hit_test` depends on the current selection). Selecting the group itself keeps it draggable as a unit. Handle hits retain their selected target. A
 double-click enters one level and Cmd-click (or `deep: true`) returns the deepest hit. Shift toggles the promoted id.
+
+### Inline text editing
+
+All five commands require exclusive control. Agents call `begin_work` first.
+Offsets count Unicode scalars from zero, including the cursor within marked text.
+For example, replacing `[1,2)` in `🙂ab` changes only `a`. Out-of-range offsets fail.
+
+Use `edit_text` to replace the half-open range `[start,end)` on an unlocked text
+node. Equal offsets insert. Empty replacement text deletes. This works on its own.
+During a session on that node the replacement updates the document immediately,
+collapses the selection after the replacement and clears composition.
+
+For deterministic tests, `begin_text_edit` places the caret at the end. Reserve
+`created_empty:true` for a freshly created empty Text-tool node. Create it and
+begin in the same batch or immediately after its standalone creation. Cancelling
+or finishing empty discards that node. Selection and composition update editor
+state only and create no undo entries. Preedit never enters files or history.
+Commit candidate text explicitly with `edit_text`. Passing `null` clears the mark.
+
+`end_text_edit` with `commit:true` groups changes as one **Edit text** undo step.
+With `false` it restores the base. Other document commands, Undo, Redo, controller
+Save and takeover finish idle edits first. During composition takeover returns
+`busy` with `gesture_label:"Edit text"`. Save writes only committed content.
+Stop cancels the agent's open edit. Returning control voluntarily keeps committed
+characters and drops the mark. Inspector Content updates return `busy` while editing.

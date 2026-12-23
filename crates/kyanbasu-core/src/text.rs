@@ -1,4 +1,4 @@
-use crate::{Node, NodeKind, Paint, TextAlign, TextSizing};
+use crate::{Node, NodeKind, Paint, TextAlign, TextEdit, TextGeometry, TextSizing, scalar_byte};
 use parking_lot::RwLock;
 use parley::{
     Alignment, FontContext, FontFamily, FontWeight, Layout, LayoutContext, LineHeight,
@@ -105,12 +105,7 @@ impl TextService {
             .register_fonts(Blob::new(Arc::new(bytes)), None);
         service
     }
-    pub fn layout(
-        &mut self,
-        n: &Node,
-        opacity: f32,
-        fonts: &FontRegistry,
-    ) -> Option<Arc<TextLayout>> {
+    fn shaped(&mut self, n: &Node) -> Option<&Layout<Brush>> {
         let NodeKind::Text {
             content,
             font_family,
@@ -167,6 +162,16 @@ impl TextService {
             layout.break_all_lines(width);
             layout
         });
+        Some(layout)
+    }
+
+    pub fn layout(
+        &mut self,
+        n: &Node,
+        opacity: f32,
+        fonts: &FontRegistry,
+    ) -> Option<Arc<TextLayout>> {
+        let layout = self.shaped(n)?;
         let mut metrics = TextMetrics {
             width: layout.full_width(),
             height: layout.height(),
@@ -176,7 +181,9 @@ impl TextService {
         // The complete paint stack (including gradients) remains on the display item.
         let color = match n.fills.last() {
             Some(Paint::Solid { color }) => color_bytes(color),
-            Some(Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. }) => color_bytes(&stops[0].color),
+            Some(Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. }) => {
+                color_bytes(&stops[0].color)
+            }
             None => [0; 4],
         };
         for line in layout.lines() {
@@ -232,4 +239,53 @@ fn color_bytes(s: &str) -> [u8; 4] {
     u32::from_str_radix(&s[1..], 16)
         .expect("validated color")
         .to_be_bytes()
+}
+
+impl TextService {
+    // Shape a disposable projection for marked text. The immutable scene keeps
+    // the committed runs for exports and the overlay carries their replacement.
+    pub fn edit_geometry(
+        &mut self,
+        node: &Node,
+        edit: &TextEdit,
+        fonts: &FontRegistry,
+    ) -> Option<TextGeometry> {
+        use parley::{
+            Affinity, BoundingBox,
+            editing::{Cursor, Selection},
+        };
+        let mut projected = node.clone();
+        let NodeKind::Text { content, .. } = &mut projected.props.kind else {
+            return None;
+        };
+        let mut a = scalar_byte(content, edit.anchor);
+        let mut b = scalar_byte(content, edit.caret);
+        if let Some(mark) = &edit.composition {
+            content.replace_range(a.min(b)..a.max(b), &mark.text);
+            a = a.min(b) + scalar_byte(&mark.text, mark.cursor);
+            b = a;
+        }
+        let preedit = edit
+            .composition
+            .as_ref()
+            .and_then(|_| self.layout(&projected, 1., fonts));
+        let layout = self.shaped(&projected)?;
+        let cursor = |i| Cursor::from_byte_index(layout, i, Affinity::Downstream);
+        let selection = Selection::new(cursor(a), cursor(b));
+        let rect = |r: BoundingBox| crate::Rect {
+            x: r.x0,
+            y: r.y0,
+            width: r.x1 - r.x0,
+            height: r.y1 - r.y0,
+        };
+        Some(TextGeometry {
+            caret: rect(selection.focus().geometry(layout, 1.)),
+            selection: selection
+                .geometry(layout)
+                .into_iter()
+                .map(|(r, _)| rect(r))
+                .collect(),
+            preedit,
+        })
+    }
 }

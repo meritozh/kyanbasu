@@ -125,6 +125,10 @@ impl Editor {
         entries: Vec<Entry>,
         idle: bool,
     ) -> History {
+        if !entries.is_empty() {
+            self.redo.clear();
+            self.undo.extend(entries);
+        }
         if reset {
             self.undo.clear();
             self.redo.clear();
@@ -137,10 +141,6 @@ impl Editor {
                 let entry = self.undo.pop().unwrap();
                 self.redo.push(entry);
             }
-        }
-        if !entries.is_empty() {
-            self.redo.clear();
-            self.undo.extend(entries);
         }
         History {
             can_undo: idle && !self.undo.is_empty(),
@@ -185,6 +185,18 @@ impl Draft {
             next_token: 1,
         }
     }
+    fn save_document(&self, origin: &Origin) -> Arc<Document> {
+        if let Some(edit) = &self.state.text_edit
+            && (!matches!(self.state.control, Controller::Agent(_))
+                || matches!(origin, Origin::Agent { .. }))
+            && edit.composition.is_none()
+            && edit.empty(&self.version.doc)
+        {
+            return edit.base.doc.clone();
+        }
+        self.version.doc.clone()
+    }
+
     fn prune(&mut self) {
         let nodes = &self.version.doc.nodes;
         self.state.selection.retain(|id| nodes.contains_key(id));
@@ -258,7 +270,11 @@ impl Draft {
             Command::SetLayerExpanded { ids, expanded } => {
                 for id in ids {
                     require(
-                        !doc.get(&id)?.kind.children().is_empty() || matches!(doc.get(&id)?.kind, NodeKind::Frame { .. } | NodeKind::Group { .. }),
+                        !doc.get(&id)?.kind.children().is_empty()
+                            || matches!(
+                                doc.get(&id)?.kind,
+                                NodeKind::Frame { .. } | NodeKind::Group { .. }
+                            ),
                         "frame",
                     )?;
                     if expanded {
@@ -424,12 +440,12 @@ impl Session {
                         let path = path
                             .or_else(|| editor.current.meta.path.clone())
                             .ok_or_else(|| DispatchError::invalid("path", "save needs a path"))?;
-                        (path, editor.current.version.doc.clone())
+                        (path, editor.current.save_document(&origin))
                     };
                     document.save(&path)?;
                     return self.with_editor(|editor| {
                         self.check_gate(editor, &origin, &cmds)?;
-                        if !Arc::ptr_eq(&editor.current.version.doc, &document) {
+                        if !Arc::ptr_eq(&editor.current.save_document(&origin), &document) {
                             return Err(DispatchError::new(
                                 ErrorKind::StaleRevision,
                                 "document changed while saving",
@@ -466,6 +482,13 @@ impl Session {
             }
             if let Some(g) = &state.gesture {
                 return Err(busy(g));
+            }
+            if state
+                .text_edit
+                .as_ref()
+                .is_some_and(|e| e.composition.is_some())
+            {
+                return Err(text_busy());
             }
             if agent.kind == AgentKind::External
                 && let Some(notified @ false) = editor.stopped.get_mut(&agent.id)
@@ -639,6 +662,8 @@ impl Session {
         // segment, and an unfinished gesture retains its own original version.
         let mut base = draft.version.clone();
         let mut entries = vec![];
+        let mut absorb_creation = false;
+        let mut creation = None;
         let mut pen_entry = None;
         let mut created = vec![];
         let mut rebuild = false;
@@ -663,7 +688,8 @@ impl Session {
         let normalize = |draft: &mut Draft| {
             let mut text = self.text.lock();
             let service = text.get_or_insert_with(TextService::new);
-            let changed = Arc::make_mut(&mut draft.version.doc).normalize(&Default::default(), service);
+            let changed =
+                Arc::make_mut(&mut draft.version.doc).normalize(&Default::default(), service);
             if changed {
                 draft.version.token = draft.next_token;
                 draft.next_token += 1;
@@ -699,7 +725,120 @@ impl Session {
                     _ => return Err(busy(g).at(i)),
                 }
             }
+            if let Some(edit) = &draft.state.text_edit {
+                let same = matches!(&cmd, Command::EditText { id, .. } if id == &edit.node);
+                let returning = matches!(cmd, Command::SetControl(Controller::User));
+                let composing = edit.composition.is_some();
+                if origin == Origin::Ui
+                    && matches!(&cmd, Command::UpdateNode { patch, .. } if patch.content.is_some())
+                {
+                    return Err(text_busy().at(i));
+                }
+                // Input is lowered first. Viewer navigation cannot end an agent edit.
+                let finish = !same
+                    && !cmd.editor_only()
+                    && !matches!(cmd, Command::Input { .. })
+                    && !(matches!(cmd, Command::Save { .. }) && (composing || viewer));
+                if finish {
+                    let explicit = matches!(cmd, Command::EndTextEdit { .. });
+                    if composing && !explicit && !returning {
+                        return Err(text_busy().at(i));
+                    }
+                    let edit = draft.state.text_edit.take().unwrap();
+                    let cancel = matches!(cmd, Command::EndTextEdit { commit: false })
+                        || (returning && matches!(origin, Origin::Ui));
+                    if cancel || edit.empty(&draft.version.doc) {
+                        rebuild |= draft.version.token != edit.base.token;
+                        draft.version = edit.base;
+                    } else {
+                        if needs_fit {
+                            rebuild |= normalize(&mut draft);
+                        }
+                        entries.extend(Entry::between(
+                            &edit.base,
+                            &draft.version,
+                            "Edit text".into(),
+                            edit.origin,
+                        ));
+                    }
+                    needs_fit = false;
+                    base = draft.version.clone();
+                    if explicit {
+                        continue;
+                    }
+                }
+            }
             match cmd {
+                Command::BeginTextEdit { id, created_empty } => {
+                    if let Some(g) = &draft.state.gesture {
+                        return Err(busy(g).at(i));
+                    }
+                    if needs_fit {
+                        rebuild |= normalize(&mut draft);
+                        needs_fit = false;
+                    }
+                    let doc = &draft.version.doc;
+                    doc.ancestry(Some(&id)).map_err(|e| e.at(i))?;
+                    let caret = doc.content(&id).map_err(|e| e.at(i))?.chars().count();
+                    let mut start = draft.version.clone();
+                    if created_empty {
+                        require(caret == 0, "created_empty")?;
+                        if creation.as_ref() == Some(&id) {
+                            // Preserve allocator progress and retire the published ID on cancel.
+                            Entry::between(&base, &start, "Create text".into(), origin.clone())
+                                .ok_or_else(|| {
+                                    DispatchError::invalid("created_empty", "missing creation")
+                                })?
+                                .restore(&mut start, false);
+                        } else {
+                            // Only absorb a proven, unsaved, standalone creation.
+                            let last = editor
+                                .undo
+                                .last()
+                                .filter(|e| {
+                                    !absorb_creation
+                                        && !rebuild
+                                        && e.origin == origin
+                                        && e.creation.as_ref() == Some(&id)
+                                        && draft.saved != start.token
+                                })
+                                .ok_or_else(|| {
+                                    DispatchError::invalid("created_empty", "expected fresh text")
+                                })?;
+                            last.restore(&mut start, false);
+                            absorb_creation = true;
+                        }
+                    } else {
+                        entries.extend(Entry::between(
+                            &base,
+                            &start,
+                            label.clone(),
+                            origin.clone(),
+                        ));
+                    }
+                    creation = None;
+                    draft.state.text_edit = Some(TextEdit {
+                        node: id,
+                        base: start,
+                        origin: origin.clone(),
+                        anchor: caret,
+                        caret,
+                        composition: None,
+                        created_empty,
+                    });
+                }
+                Command::EndTextEdit { .. } => {
+                    return Err(DispatchError::invalid("text_edit", "no active edit").at(i));
+                }
+                Command::SetComposition { .. } | Command::SetTextSelection { .. } => {
+                    draft
+                        .state
+                        .text_edit
+                        .as_mut()
+                        .ok_or_else(|| DispatchError::invalid("text_edit", "no active edit").at(i))?
+                        .update(&draft.version.doc, &cmd)
+                        .map_err(|e| e.at(i))?;
+                }
                 Command::SetControl(control) => {
                     // The previous controller's key-up may never reach this controller.
                     draft.state.input = Default::default();
@@ -709,7 +848,9 @@ impl Session {
                     draft.prune();
                     let doc = &draft.version.doc;
                     let scene = self.scene(doc);
-                    let placing = !viewer && draft.state.input.placing() && matches!(event, InputEvent::PointerUp { .. });
+                    let placing = !viewer
+                        && draft.state.input.placing()
+                        && matches!(event, InputEvent::PointerUp { .. });
                     let commands = if viewer {
                         draft.state.lower_view(event, &scene)
                     } else {
@@ -737,6 +878,7 @@ impl Session {
                         label.clone(),
                         origin.clone(),
                     ));
+                    creation = None;
                     draft.gesture_start = Some(draft.version.clone());
                     draft.state.gesture = Some(GestureInfo {
                         origin: origin.clone(),
@@ -744,6 +886,7 @@ impl Session {
                     });
                 }
                 Command::CommitGesture | Command::CancelGesture => {
+                    creation = None;
                     let g = draft
                         .state
                         .gesture
@@ -770,16 +913,39 @@ impl Session {
                 }
                 Command::Undo | Command::Redo => {
                     let redo = matches!(cmd, Command::Redo);
-                    let stack = if redo { &editor.redo } else { &editor.undo };
-                    let entry = stack
-                        .last()
-                        .ok_or_else(|| DispatchError::invalid("history", "empty history"))?;
+                    // A just-committed session is the newest undo target and invalidates redo.
+                    if redo && !entries.is_empty() {
+                        continue;
+                    }
+                    // Closing a provisional empty node already restored its base.
+                    if rebuild && entries.is_empty() && !redo {
+                        continue;
+                    }
+                    let target = if redo {
+                        editor.redo.last()
+                    } else {
+                        entries.last().or_else(|| editor.undo.last())
+                    };
+                    if target.is_none() && previous.state.text_edit.is_some() {
+                        continue;
+                    }
+                    let entry =
+                        target.ok_or_else(|| DispatchError::invalid("history", "empty history"))?;
                     entry.restore(&mut draft.version, redo);
                     draft.state.input.end_path();
-                    if let Some(pen) = &entry.pen && draft.state.tool == Tool::Pen && !viewer {
+                    if let Some(pen) = &entry.pen
+                        && draft.state.tool == Tool::Pen
+                        && !viewer
+                    {
                         draft.state.input.pen = pen[usize::from(redo)].clone();
-                        draft.state.selection = draft.state.input.pen.iter()
-                            .filter(|p| p.count > 1).map(|p| p.id.clone()).collect();
+                        draft.state.selection = draft
+                            .state
+                            .input
+                            .pen
+                            .iter()
+                            .filter(|p| p.count > 1)
+                            .map(|p| p.id.clone())
+                            .collect();
                     }
                     history_op = Some(redo);
                     rebuild = !entry.draft_only();
@@ -827,9 +993,15 @@ impl Session {
                 Command::SetDocumentName { name } if name == draft.version.doc.name => {}
                 c if c.editor_only() => draft.edit_view(c, self).map_err(|e| e.at(i))?,
                 c => {
+                    let fresh = matches!(&c, Command::CreateNode { node, .. } if matches!(&node.kind, NodeKind::Text { content, .. } if content.is_empty()))
+                        && draft.version.token == base.token;
+                    if let Some(edit) = &mut draft.state.text_edit {
+                        edit.update(&draft.version.doc, &c).map_err(|e| e.at(i))?;
+                    }
                     Arc::make_mut(&mut draft.version.doc)
                         .apply(c, previous.rev + 1, &mut created)
                         .map_err(|e| e.at(i))?;
+                    creation = if fresh { created.last().cloned() } else { None };
                     draft.version.token = draft.next_token;
                     draft.next_token += 1;
                     needs_fit = true;
@@ -844,15 +1016,26 @@ impl Session {
             draft.version.doc.validate().map_err(|e| e.at(count - 1))?;
             draft.prune();
         }
-        draft.state.input.prune_path(&draft.state.selection, &draft.version.doc);
-        if (rebuild || pen_entry.is_some()) && !reset && history_op.is_none() && draft.gesture_start.is_none() {
-            entries.extend(Entry::with_pen(
+        draft
+            .state
+            .input
+            .prune_path(&draft.state.selection, &draft.version.doc);
+        if (rebuild || pen_entry.is_some())
+            && !reset
+            && history_op.is_none()
+            && draft.gesture_start.is_none()
+            && draft.state.text_edit.is_none()
+        {
+            if let Some(mut entry) = Entry::with_pen(
                 &base,
                 &draft.version,
                 label.clone(),
                 origin.clone(),
                 pen_entry.map(|before| Box::new([before, draft.state.input.pen.clone()])),
-            ));
+            ) {
+                entry.creation = creation;
+                entries.push(entry);
+            }
         }
         let ids = if rebuild {
             changed(&previous.document, &draft.version.doc)
@@ -890,9 +1073,12 @@ impl Session {
                 changed_ids: ids,
             });
         }
+        if absorb_creation {
+            editor.undo.pop();
+        }
         let history =
             editor.commit_history(reset, history_op, entries, draft.state.gesture.is_none());
-        let snapshot = self.scene(doc).snapshot(
+        let mut snapshot = self.scene(doc).snapshot(
             rev,
             seq,
             doc.clone(),
@@ -900,6 +1086,13 @@ impl Session {
             draft.meta.clone(),
             history,
         );
+        if let Some(edit) = &draft.state.text_edit {
+            snapshot.overlay.text_edit = self
+                .text
+                .lock()
+                .get_or_insert_with(TextService::new)
+                .edit_geometry(&doc.nodes[&edit.node], edit, &self.fonts);
+        }
         let mut kinds = vec![];
         if rebuild {
             kinds.push(ChangeKind::Document);
