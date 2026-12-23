@@ -281,8 +281,10 @@ Each event becomes one `input` command in a single batch (atomic, one undo entry
 | `key` | `key, down, modifiers?` |
 
 `modifiers` is `{shift, alt, ctrl, meta}`, each defaulting to false. Keys are matched case-insensitively. Bindings:
-`v f r o p t h` select a tool; `delete`/`backspace` delete the selection; `arrowleft/right/up/down` nudge by 1 pt
-(10 with Shift); `escape` cancels a drag; ` ` or `space` held pans.
+`v f r o p t h` select a tool; `enter`/`return` finishes an open Pen path; `delete`/`backspace` deletes the selected
+anchor in path point-edit mode or deletes the node selection otherwise; `arrowleft/right/up/down` nudge by 1 pt
+(10 with Shift); `cmd+a` selects unlocked visible siblings (or roots); `alt+a/h/d/w/v/s` aligns and `alt+shift+h/v`
+distributes; `escape` cancels an open gesture or inline text edit, or exits point editing and Pen; ` ` or `space` held pans.
 
 ```json
 {"events":[
@@ -370,12 +372,14 @@ Use `radial_gradient` with the same fields for a radial fill.
 Gradient endpoints are node-relative 0..1 and must differ; at least 2 stops with non-decreasing offsets.
 **Stroke**: `{paint, width, align: inside|center|outside}`. Optional stroke fields are `dash` (solid by default, or up to 16 nonnegative lengths totalling at least 0.1 point),
 `dash_offset` (0), `cap` (`butt` by default, `round` or `square`), `join` (`miter` by default, `round` or `bevel`)
-and positive `miter_limit` (4). Round and square caps consume gaps up to the stroke width.
+and positive `miter_limit` (4, clamped to at least 1 during tessellation). Round and square caps consume gaps up to the stroke width.
+Solid strokes on frames, rectangles and ellipses render on the analytic SDF path (`inside`, `center` or `outside` alignment);
+all path strokes and dashed strokes on frames, rectangles and ellipses tessellate centered on the outline (keeping the SDF fill on primitives).
 
-**Shadow**: `{color, x, y, blur, spread, visible?}`.
+**Shadow**: `{color, x, y, blur, spread, visible?}` (rejected on text; stored on paths, with path and text shadow rendering scheduled for M1c).
 
 **`patch`**: any subset of the node fields above, plus `clip_content` (frames), `fill_rule` (paths) and the text fields (text nodes).
-Use `stroke_patch` to update individual stroke fields. Omit `stroke` in the same patch.
+Use `stroke_patch` to update individual fields on an existing stroke (fails with `validation` at `path: "stroke"` if the node has no stroke, or `path: "stroke_patch"` if `stroke` is also present).
 A missing key leaves the value unchanged. `stroke`, `shadow` and `line_height` accept explicit `null` to remove them.
 Locked nodes accept only `{"locked": false}`.
 
@@ -395,7 +399,7 @@ without reading and replacing the whole style. The inspector uses these same ope
 {"type":"edit_paint","id":"panel","edit":{"fill_color":{"index":0,"color":"#112233ff","end":false}}}
 ```
 
-- `append_fill` takes a paint. `fill_mode` takes `{index, mode}` with `none` (remove), `solid` or `linear`.
+- `append_fill` takes a paint. `fill_mode` takes `{index, mode}` with `none` (remove), `solid`, `linear` or `radial`.
   The first missing slot accepts a new fill or a no-op removal for mixed selections.
 - `fill_color` takes `{index, color, end}`. Set `end` to false for a solid or the first gradient stop,
   true for the last gradient stop. Fill indices are zero-based positions at dispatch time.
@@ -532,8 +536,13 @@ For validation failures, inspect `error.kind.validation.path`.
 | `version` | Unsupported file version. For “saved by a newer Kyanbasu”, open with a newer build. |
 | `group` | Groups cannot have fills, stroke, shadow or nonzero corner radii. |
 | `children` | Direct `create_node` of a group or with populated children. Use `group_nodes` or create children separately. |
-| `id` | Node ID (in `create_node` or `group_nodes`) must be 1–64 ASCII alphanumeric, `_` or `-` characters. |
-| `ids` | Invalid selection, including non-groups for ungroup or fewer than three nodes for automatic distribution (two with explicit spacing). |
+| `id` | Node ID must be 1–64 ASCII alphanumeric, `_` or `-` characters, or a text command targeted a non-text node. |
+| `ids` | Invalid selection, including non-groups for ungroup, non-rectangles/ellipses for `flatten_nodes`, or fewer than three nodes for automatic distribution (two with explicit spacing). |
+| `path`, `fill_rule` | Invalid, non-finite or degenerate SVG path data, or `fill_rule` patched on a non-path node. |
+| `ops` | Empty `edit_path.ops`, out-of-range `(subpath, index)`, invalid open-endpoint handle, non-path target or degenerate result. |
+| `boolean` | Fewer than two top-level operands, unsupported operand kind, disjoint subtraction, empty/degenerate output or solver failure. |
+| `stroke.dash`, `stroke.dash_offset`, `stroke.miter_limit`, `stroke_patch` | Invalid dash array (> 16 entries, negative entry, or non-empty sum < 0.1), non-finite dash offset, non-positive miter limit, or `stroke` combined with `stroke_patch`. |
+| `range`, `selection`, `cursor`, `text_edit`, `created_empty` | Out-of-bounds Unicode scalar offsets (`edit_text` or `set_text_selection`), composition cursor past marked text, inline editor command with no active `text_edit`, or `created_empty: true` without an isolated unsaved empty text creation. |
 | `to` | Parent alignment requested for a root. |
 | `by`, `pivot` | Rotation angle and world pivot coordinates must be finite. |
 | `spacing` | Explicit spacing must be finite and non-negative. |

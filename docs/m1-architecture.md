@@ -5,6 +5,8 @@ decisions for M1 (all four runs) and specifies M1a in enough detail to implement
 
 **M1a status (2026-12-23):** M1a implementation and 3-round headless QA are complete and approved at `2e27a83` (`../acp-universe` at `06f8428`; 86 workspace tests, 3 native tests, `nsh check` clean, `nsh test` 12/12, both `Cargo.lock` files byte-identical after the `ffda8f5` `nsh 0.10.1` upgrade). The §5.4.6 clarification that a group counts as *entered* only when a **strict descendant** is selected (`2e27a83`) is accepted as part of the spec. Live desktop GUI smoke and verification (`apple-ship dev` / `cua-driver`) were blocked by the locked host display ([reviews/m1a-smoke.md](reviews/m1a-smoke.md)) and are deferred to the combined post-M1d live verification pass tracked in [reviews/m1-deferred-live-verify.md](reviews/m1-deferred-live-verify.md). See [architecture.md §8](architecture.md#8-m1a-as-built-2e27a83) for M1a as built.
 
+**M1b status (2026-12-23):** M1b implementation and 2-round adversarial headless QA are complete and approved at `fe73904` (`2e27a83..fe73904`; `../acp-universe` at `06f8428` 44/44; 114 workspace `#[test]` cases + `kyanbasu-acp` `client` binary, 22/22 offscreen Metal pixel tests on Apple M4 Max, 3 native tests, `nsh check` clean, `nsh test` 18/18). Both `Cargo.lock` files changed only in `6c5f184` (`added=7 removed=0`, zero version moves, single `wgpu 30.0.2`, existing `DEPS-CHANGED` strictly within §12 U3) and stayed byte-identical through `fe73904`. Schema v3 (`CURRENT_VERSION = 3`) and both migration fixtures (`m0-v1.kyan`, `m1a-v2.kyan`) are green. Live desktop GUI and real macOS AppKit IME checks remain deferred to [reviews/m1-deferred-live-verify.md](reviews/m1-deferred-live-verify.md). See [architecture.md §9](architecture.md#9-m1b-as-built-fe73904) for M1b as built.
+
 **Sources** (copied into the repo by the first M1a node):
 - `docs/research/m1/explore-opus.md`
 - `docs/research/m1/explore-astra.md`
@@ -753,6 +755,18 @@ These are still open in `docs/architecture.md` §7 and `docs/reviews/m0-review.m
   - `acquire` commits an idle edit and returns busy during composition; Stop cancels an agent edit.
   - Live smoke with real IME input.
 
+**M1b as-built deviations and M1c baseline (`fe73904`).**
+- **Headless IME spike (`4d71cdd`):** Because the host display is locked, the §6 IME spike ran headlessly via `tests/ImeProbe.tsx` and `tests/ImeProbe.test.tsx` on `nsh 0.10.1`, proving opacity-0 `<Input>` focus over `<Canvas>`, marked/commit/blur callback delivery, and `<Canvas>` `P` key-capture restoration after blur. Live AppKit IME candidate-window placement, native arrow selection movement (not synthesized by `nsh-testing 0.10.1` headless keyboard emulation), and real Japanese/Chinese candidate commit ordering remain `[U]` and are tracked in [reviews/m1-deferred-live-verify.md](reviews/m1-deferred-live-verify.md).
+- **Radial gradients included in v3 (`2b250ec`):** `Paint::RadialGradient { from, to, stops }` and `PaintEdit::FillMode { mode: Radial }` landed alongside linear gradients in schema v3, Inspector `Fill`, and `scene.wgsl`.
+- **Primitive vs path stroke rendering (§4.5):** Solid strokes on `Frame`, `Rectangle` and `Ellipse` stay on the analytic SDF fast path (`Inside`/`Center`/`Outside` alignment; `StrokeJoin` does not apply). Primitives with non-empty `Stroke.dash` draw their fill via SDF and tessellate a centered dashed stroke mesh via `lyon_tessellation`. All `Path` strokes tessellate centered with `miter_limit` clamped to `>= 1.0`. `Path` drop shadows are stored in the model (`model.rs:567`) and skipped by `stream.rs:210` until M1c's mask+blur pass.
+- **Normalize pass order (§4.3):** Pass 3 (`path::refit`) runs on `Path` leaves *before* pass 2 (group fit) inside `Document::normalize` (`document.rs:184-195`) so enclosing groups fit refitted path bounds in one pass.
+- **Pen first-anchor undo (`e68cef6`):** Because a single-anchor SVG path is degenerate, the first Pen click pushes an editor-only `Entry::draft_only()` `"Add point"` history step storing `Pen` draft state without altering the document or dirty token; the second click allocates a fresh UUID and dispatches `CreateNode`. Traversing that first entry after leaving `Tool::Pen` is a document no-op.
+- **Inline sink keying and marked offsets (§4.7, `fe73904`):** `<App>` keys `<InlineSink>` by active node ID (`<Each of={...} key={id => id}>`) so direct node-to-node edit transitions remount and focus a fresh sink while isolating late `onBlur` events. `Kyanbasu::text_input` ignores host `onSelectionChange` offsets while `composition.is_some()`, and sets `Composition.cursor` to `text.chars().count()` because `nsh` `onCompositionChange` reports `{ text }` without an internal preedit caret index. `get_editor_state` exposes `text_edit` as `{node, origin, anchor, caret, composition, created_empty}` (`base` skipped).
+- **What M1c starts from:**
+  - `main` after M1b closeout (code at `fe73904`, `../acp-universe` at `06f8428`), schema `CURRENT_VERSION = 3` (`file.rs`), and committed migration fixtures `m0-v1.kyan` and `m1a-v2.kyan`. The first M1c schema step must capture `crates/kyanbasu-core/tests/fixtures/m1b-v3.kyan` **before** bumping to v4 (covering `Path` with `evenodd`, dashed/capped/joined strokes, `RadialGradient`, boolean output, rotated group/clip, and retired tombstones).
+  - Both `Cargo.lock` files frozen at `6c5f184` (`419` root / `394` native entries, single `wgpu 30.0.2`). M1c adds only `zune-jpeg =0.5.17` (`+ zune-core 0.5.5`), reusing already-locked `png 0.18.1`, `sha2 0.11.3`, and `base64 0.23.1` per §4.11 and §12 U1/U2, audited with `lockdiff.py` against `6c5f184`.
+  - `kyanbasu-render` already has an explicit shared `PipelineLayout` (`single` 1×, `multi` 4×, `path` 4×), conditional pooled 4× MSAA (`has_paths`), `Weak<Node>`-guarded `(NodeId, rev)` `Meshes` cache, 8-level analytic `ClipGpu` storage buffer, and non-cached preedit glyph projection. M1c layers the `T_scene` intermediate/backdrop pass graph, separable Gaussian blur (`layer_blur`, `background_blur`), rasterized mask+blur shadows for `Text`, `Path` and image fills (lifting `model.rs:569` text shadow rejection and `stream.rs:210` `!path` shadow skip), isolated group/frame opacity (§12 U5), `visual_bounds` export cropping, and content-addressed `ImageStore` + `Paint::Image` + `import_image` (with the `AgentKind::Acp` `path` -> `user_only` guard).
+
 ## 7. M1c decisions (effects, images)
 
 - **Schema v4.**
@@ -843,7 +857,7 @@ These are still open in `docs/architecture.md` §7 and `docs/reviews/m0-review.m
 | Phase | Scope | Depends on | Acceptance |
 |---|---|---|---|
 | **M1a** (code + headless QA complete at `2e27a83`; live GUI deferred) | §5 in full: rotation on all kinds, own `Affine`, normalize (passes 0 and 2), clip chain, oriented selection and rotate zones, rotated resize, Group, group/ungroup/align/distribute, marquee, group promotion, Arrange UI, schema v2, migration chain, M0 fixture, plus the M0 debt in §5.9 | M0 leftovers N3/N4/N7/N8 and the Codex posture fix (done, `3de74c2`, `213d550`) | All §5.8 headless tests and four gates passed at `2e27a83`. Lockfiles byte-identical to `ffda8f5`. `docs/agent-api.md` and `docs/architecture.md` updated. Live GUI smoke (`docs/reviews/m1a-smoke.md`, blocked by host display lock) is deferred to the combined post-M1d pass in `docs/reviews/m1-deferred-live-verify.md`. |
-| **M1b** | §6. The IME spike comes first. Then paths, pen, point edit, dashes/caps/joins on all kinds, destructive booleans, lyon + MSAA, inline text editing, schema v3 | M1a transform, normalize, clip chain; U3 and U4 answered | §6 acceptance |
+| **M1b** (code + headless QA complete at `fe73904`; live GUI deferred) | §6. Headless IME spike (`ImeProbe`), paths, pen, point edit, dashes/caps/joins on all kinds, radial gradients, destructive booleans, `flatten_nodes`, lyon + conditional 4× MSAA, inline text editing + IME sink, schema v3 + `m1a-v2.kyan` | M1a transform, normalize, clip chain; U3 and U4 answered | All §6 headless tests and four gates passed at `fe73904` (114 workspace tests + `client`, 22 Metal render tests, 3 native, `nsh check` clean, `nsh test` 18/18). Lockdiff in `6c5f184` strictly within U3 and frozen thereafter. Docs updated. Live macOS GUI and AppKit IME verification deferred to `docs/reviews/m1-deferred-live-verify.md`. |
 | **M1c** | §7: layer graph, layer and background blur, shadows on text and paths, opacity isolation (U5), images, `import_image`, schema v4 | M1b path pipeline (masks for path shadows and backdrops); U1, U2, U5 answered | §7 acceptance |
 | **M1d** | §8: auto layout and components, schema v5 | M1a normalize; M1b inline text (editing text in instances); M1c images (overridable fills) | §8 acceptance |
 
@@ -919,12 +933,11 @@ Later runs treat these as binding and do not ask again. The table below keeps th
 
 ## 13. Unverified items carried forward
 
-1. `fwidth` AA under rotation and the softness of rotated glyphs (pixel tests in B2).
-2. nsh `Keystroke` parsing of alt and meta combos for canvas `capture_keys` (node D2).
-3. The hidden IME sink: z-order, focus, candidate window, blur aborts composition, and `nsh test` driving it
-   (M1b spike).
+1. `fwidth` AA under rotation and the softness of rotated glyphs (verified in offscreen Metal pixel tests in M1a; live display check deferred to post-M1d).
+2. nsh `Keystroke` parsing of alt and meta combos for canvas `capture_keys` (verified headlessly in M1a/M1b; live native menu/field focus isolation check deferred to post-M1d).
+3. The hidden IME sink: z-order, focus, composition/input/blur callbacks and `nsh test` driving it are verified headlessly (`tests/ImeProbe.test.tsx`, `App.test.tsx` through `fe73904`); real AppKit candidate-window tracking, native arrow selection callbacks and live commit/blur ordering remain deferred to post-M1d.
 4. Figma conventions cited as precedent: pivot, shadow rotation, group opacity on ungroup, empty-group deletion,
    marquee on frames, Alt shortcuts, image-as-paint.
 5. Finder drop and image paste in nsh 0.10.
-6. The nsh host graph with new crates (§4.11).
+6. The nsh host graph with new crates (§4.11; verified for M1b's 7 path crates in `6c5f184` under `nsh 0.10.1`; re-verify for `zune-jpeg` in M1c).
 7. Every performance budget except the probe measurements.

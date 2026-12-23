@@ -1,15 +1,17 @@
 # Kyanbasu (キャンバス)
 
-Kyanbasu is a macOS design tool in the spirit of Figma. You draw frames, rectangles, ellipses and text on a GPU
-canvas. Ask Claude or Codex to edit the open document from the Agent panel, or connect an external MCP client.
+Kyanbasu is a macOS design tool in the spirit of Figma. You draw frames, rectangles, ellipses, vector paths and text
+on a GPU canvas. Ask Claude or Codex to edit the open document from the Agent panel, or connect an external MCP client.
 The UI and agents share one Rust command layer and undo history. Only one controller can edit at a time.
 
-Status: M1a (headless QA complete at `2e27a83`; live GUI verification deferred to [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)).
-Shapes and frames with rotation and analytic rounded clipping, groups, solid and gradient fills, one stroke, corner
-radius, opacity, one drop shadow, text (parley layout, own glyph atlas), single and multi-selection, marquee
-selection, move, rotated resize, reorder, align and distribute, pan, zoom, undo/redo, `.kyan` v2 save and open
-(with M0 v1 migration), PNG export. See [docs/architecture.md](docs/architecture.md) and
-[docs/m1-architecture.md](docs/m1-architecture.md) for scope and non-goals.
+Status: M1b (headless QA complete at `fe73904`; live GUI verification deferred to [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)).
+Shapes, frames and vector paths (pen tool, point and handle editing, destructive booleans, flatten) with rotation and
+analytic rounded clipping, groups, solid, linear and radial gradient fills, one stroke (dash patterns, caps, joins,
+miter limit), corner radius, opacity, one drop shadow, text (parley layout, own glyph atlas, inline on-canvas editing
+and IME sink), single and multi-selection, marquee selection, move, rotated resize, reorder, align and distribute, pan,
+zoom, undo/redo, `.kyan` v3 save and open (with M0 v1 and M1a v2 migration), PNG export. See
+[docs/architecture.md](docs/architecture.md) and [docs/m1-architecture.md](docs/m1-architecture.md) for scope and
+non-goals.
 
 - App shell (toolbar, layers panel, inspector): TSX with [nsh](https://nsh.dev) 0.10.1.
 - Core, renderer, agent server: Rust. The canvas is an nsh `gpuView` drawn with wgpu 30 over Metal.
@@ -46,7 +48,7 @@ From the repository root:
 cargo test --workspace                                      # core, render (offscreen Metal), agent end to end
 cargo test --manifest-path ext/kyanbasu-native/Cargo.toml   # native glue
 nsh check
-nsh test                                                    # App.test.tsx, headless
+nsh test                                                    # App.test.tsx and tests/ImeProbe.test.tsx, headless
 ```
 
 The render tests need a GPU adapter; without one they print `SKIP: no GPU adapter`.
@@ -100,7 +102,7 @@ App.tsx  App.test.tsx  DESIGN.md                  shell root, headless tests, sh
 src/panels/{Toolbar,Layers,Inspector,Agent}.tsx   UI panels
 src/store/{editor,menu}.ts  src/ui/               signal wiring, File/Edit menu, controls and icons
 crates/kyanbasu-core/     document model, Command, Session (the only mutation path), undo, hit-test, tool machine, file I/O, text layout
-crates/kyanbasu-render/   wgpu scene renderer, glyph atlas (swash + etagere), offscreen PNG export
+crates/kyanbasu-render/   wgpu scene renderer (SDF + lyon 4x MSAA paths), glyph atlas (swash + etagere), offscreen PNG export
 crates/kyanbasu-agent/    MCP server on a Unix socket, stdio bridge, CLI client
 crates/kyanbasu-acp/      agent panel client, SDK connection lifecycle, permissions and transcript
 ext/kyanbasu-native/      nsh native module: Canvas component, `Kyanbasu` TSX module, --mcp / --cli entry
@@ -112,13 +114,18 @@ path. `crates/kyanbasu-core` has no nsh or wgpu dependency.
 
 ## Using the app
 
-Tools: `V` select, `F` frame, `R` rectangle, `O` ellipse, `T` text, `H` hand. Drag empty canvas (or ≥ 2 pt on an
-unselected root frame with children) to marquee-select (`Shift` adds). Drag outside a selection corner to rotate
-(`Shift` snaps to 15°). `Cmd+G` groups, `Shift+Cmd+G` ungroups, double-click enters a group one level and `Cmd+click`
-selects the deepest node. On the canvas, `Cmd+A` selects siblings or roots, `Alt+A/H/D/W/V/S` aligns
-left/center/right/top/middle/bottom, and `Alt+Shift+H/V` distributes horizontally or vertically. `Delete` removes the
-selection, arrows nudge 1 pt (10 with Shift), `Esc` cancels a drag, hold `Space` to pan. Scroll pans; Cmd + scroll or
-pinch zooms. Undo, redo, open, save and arrange actions are in the File, Edit and Arrange menus. Edit text content in
-the inspector (inline on-canvas text editing lands in M1b).
+Tools: `V` select, `F` frame, `R` rectangle, `O` ellipse, `P` pen, `T` text, `H` hand. With Pen (`P`), click to place
+corners, drag to pull symmetric cubic handles (`Alt` breaks symmetry), click the first anchor to close, press `Enter`
+or `Esc` to finish, and use `Cmd+Z` / `Shift+Cmd+Z` for per-anchor undo/redo; double-click a selected path to drag
+anchors or handle knobs (`Delete` removes a selected anchor, `Esc` cancels a drag or exits). Click with `T` or
+double-click a text node to edit text inline on the canvas (`Esc` reverts, clicking outside commits one undo entry), or
+edit `Content` in the inspector when idle. Drag empty canvas (or ≥ 2 pt on an unselected root frame with children) to
+marquee-select (`Shift` adds). Drag outside a selection corner to rotate (`Shift` snaps to 15°). `Cmd+G` groups,
+`Shift+Cmd+G` ungroups, double-click enters a group one level and `Cmd+click` selects the deepest node. On the canvas,
+`Cmd+A` selects siblings or roots, `Alt+A/H/D/W/V/S` aligns left/center/right/top/middle/bottom, and `Alt+Shift+H/V`
+distributes horizontally or vertically. `Delete` removes the selection, arrows nudge 1 pt (10 with Shift), `Esc`
+cancels a drag, hold `Space` to pan. Scroll pans; Cmd + scroll or pinch zooms. Undo, redo, open, save, boolean
+(`Union`, `Subtract`, `Intersect`, `Exclude`), `Flatten` and arrange actions are in the File, Edit and Arrange menus
+and the inspector.
 
 The app opens with a demo frame, "Dusk".
