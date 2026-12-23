@@ -1,15 +1,18 @@
 # Kyanbasu (キャンバス)
 
-Kyanbasu is a macOS design tool in the spirit of Figma. You draw frames, rectangles, ellipses, vector paths and text
-on a GPU canvas. Ask Claude or Codex to edit the open document from the Agent panel, or connect an external MCP client.
+Kyanbasu is a macOS design tool in the spirit of Figma. You draw frames, rectangles, ellipses, vector paths and text,
+and place PNG and JPEG images on a GPU canvas. Ask Claude or Codex to edit the open document from the Agent panel, or
+connect an external MCP client.
 The UI and agents share one Rust command layer and undo history. Only one controller can edit at a time.
 
-Status: M1b (headless QA complete at `fe73904`; live GUI verification deferred to [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)).
+Status: M1c (headless QA complete at `bc56356`; live GUI verification deferred to [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)).
 Shapes, frames and vector paths (pen tool, point and handle editing, destructive booleans, flatten) with rotation and
-analytic rounded clipping, groups, solid, linear and radial gradient fills, one stroke (dash patterns, caps, joins,
-miter limit), corner radius, opacity, one drop shadow, text (parley layout, own glyph atlas, inline on-canvas editing
-and IME sink), single and multi-selection, marquee selection, move, rotated resize, reorder, align and distribute, pan,
-zoom, undo/redo, `.kyan` v3 save and open (with M0 v1 and M1a v2 migration), PNG export. See
+analytic rounded clipping, groups, isolated group and frame opacity, solid, linear and radial gradient fills, PNG and
+JPEG image paints (`fill`, `fit`, `crop`, `tile`), one stroke (dash patterns, caps, joins, miter limit), corner radius,
+opacity, layer blur, masked background blur, one drop shadow (including on paths, text and images), text (parley layout,
+own glyph atlas, inline on-canvas editing and IME sink), single and multi-selection, marquee selection, move, rotated
+resize, reorder, align and distribute, pan, zoom, undo/redo, `.kyan` v4 save and open (embedded deduplicated base64
+images, with M0 v1, M1a v2 and M1b v3 migration), PNG export (with `visual_bounds` node crops). See
 [docs/architecture.md](docs/architecture.md) and [docs/m1-architecture.md](docs/m1-architecture.md) for scope and
 non-goals.
 
@@ -100,9 +103,9 @@ app="$PWD/target/apple-ship/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu"
 nsh.json  nsh.lock  apple-ship.toml  packaging/   nsh app manifest, lock, signing config
 App.tsx  App.test.tsx  DESIGN.md                  shell root, headless tests, shell design notes
 src/panels/{Toolbar,Layers,Inspector,Agent}.tsx   UI panels
-src/store/{editor,menu}.ts  src/ui/               signal wiring, File/Edit menu, controls and icons
-crates/kyanbasu-core/     document model, Command, Session (the only mutation path), undo, hit-test, tool machine, file I/O, text layout
-crates/kyanbasu-render/   wgpu scene renderer (SDF + lyon 4x MSAA paths), glyph atlas (swash + etagere), offscreen PNG export
+src/store/{editor,menu}.ts  src/ui/               signal wiring, File/Edit/Insert/Arrange menus, controls and icons
+crates/kyanbasu-core/     document model, Command, Session (the only mutation path), undo, hit-test, tool machine, file I/O, images, text layout
+crates/kyanbasu-render/   wgpu scene renderer (SDF, lyon 4x MSAA paths, effect layers, mipmapped images), glyph atlas (swash + etagere), offscreen PNG export
 crates/kyanbasu-agent/    MCP server on a Unix socket, stdio bridge, CLI client
 crates/kyanbasu-acp/      agent panel client, SDK connection lifecycle, permissions and transcript
 ext/kyanbasu-native/      nsh native module: Canvas component, `Kyanbasu` TSX module, --mcp / --cli entry
@@ -124,8 +127,8 @@ marquee-select (`Shift` adds). Drag outside a selection corner to rotate (`Shift
 `Shift+Cmd+G` ungroups, double-click enters a group one level and `Cmd+click` selects the deepest node. On the canvas,
 `Cmd+A` selects siblings or roots, `Alt+A/H/D/W/V/S` aligns left/center/right/top/middle/bottom, and `Alt+Shift+H/V`
 distributes horizontally or vertically. `Delete` removes the selection, arrows nudge 1 pt (10 with Shift), `Esc`
-cancels a drag, hold `Space` to pan. Scroll pans; Cmd + scroll or pinch zooms. Undo, redo, open, save, boolean
-(`Union`, `Subtract`, `Intersect`, `Exclude`), `Flatten` and arrange actions are in the File, Edit and Arrange menus
-and the inspector.
+cancels a drag, hold `Space` to pan. Scroll pans; Cmd + scroll or pinch zooms. Undo, redo, open, save, image import (`Insert -> Image…`), boolean
+(`Union`, `Subtract`, `Intersect`, `Exclude`), `Flatten`, effects (`Layer Blur`, `Background Blur`, `Drop shadow`) and
+arrange actions are in the File, Edit, Insert and Arrange menus and the inspector.
 
 The app opens with a demo frame, "Dusk".

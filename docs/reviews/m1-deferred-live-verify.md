@@ -55,33 +55,21 @@ Headless baseline: **passed at `fe73904`** (`2e27a83..fe73904`; `../acp-universe
 
 ## M1c — Effects (layer blur, background blur, text/path shadows, isolated opacity), images, schema v4
 
-Deferred until the combined live pass after M1d (display locked).
-
-- [ ] Open scratch copies of v1, v2 and v3 fixtures, save as the current version and reopen. Check the v3 ring hole, dashes, radial fill, rotations and rounded clip.
-- [ ] With the running app, import a local file via `--cli call import_image`, inspect the rectangle and undo it. Check that the panel accepts inline data and rejects a local path.
-- [ ] Insert PNG and JPEG files, exercise all image modes, undo/redo and reopen after moving the originals. Verify unsupported files leave the canvas unchanged.
-- [ ] Check Effects controls, text/path/image shadows, layer and background blur, isolated overlapping children in translucent frames and groups, and node export edges.
-- [ ] Check disabled editing during agent control and restored access after Stop.
+Headless baseline: **passed at `bc56356`** (`5b24e3c..bc56356`; `../acp-universe` at `06f8428` 44/44; `cargo test --workspace` 135 passed + `client` binary, 35/35 `kyanbasu-render` tests including 34 offscreen Metal pixel tests, native `cargo test` 3 passed, `nsh check` clean, `nsh test` 21/21, `lockdiff.py` `added=2 removed=0` for `zune-jpeg 0.5.17` + `zune-core 0.5.5` and frozen at `7afe402`).
 
 ### Compositing and export
-
-- [ ] On the live Metal canvas, scrub layer and background blur while panning and zooming. Inspect rounded rotated masks, path holes, text, and clipped descendants. Verify sharp selection handles, caret and pen overlays throughout.
-- [ ] Adjust opacity on frames and groups with overlapping opaque children. Check that overlaps stay uniform, including after undo/redo.
-- [ ] Rotate shadowed text and paths, change spread and offset, then compare the exported node PNG with the canvas for complete blur and shadow tails.
+- [ ] **Layer blur and masked background blur on Metal:** On the live Metal canvas, scrub `Layer Blur` and `Background Blur` (`0` to `256`, including `> 16σ` downsampled radii on odd-sized viewports and `> 2048` px glass masks) while panning and zooming; inspect rotated rounded masks (zero backdrop leakage outside corners), `evenodd` path holes, text, and clipped descendants; verify frosted glass with an enabled `Drop shadow` casts its shadow outside the glass without darkening the blurred interior (`bc56356`), and verify selection handles, caret, and pen overlays stay sharp at 1× throughout.
+- [ ] **Isolated Group and Frame opacity (U5):** Adjust opacity (`< 100%`, e.g. `50%`) on `Frame` and `Group` containers with overlapping opaque children (and on multi-image leaf stacks); verify overlaps composite uniformly as a single attenuated layer across live scrubs and `Cmd+Z` / `Shift+Cmd+Z` undo/redo.
+- [ ] **Text, path, and image shadows plus `visual_bounds` PNG export:** Toggle and edit `Drop shadow` (`X`, `Y`, `Blur`, `Spread`, color) on rotated `Text`, `Path` (including mitered strokes), and image-filled shapes in the Inspector; export via `export_png` (`Region::Node`) and `--cli snapshot` and visually confirm complete blur, miter, and shadow tails without edge clipping.
 
 ### Image rendering
+- [ ] **Scale modes, mipmaps, and tile seams:** Import non-square PNG and JPEG photos and compare `Fill`, `Fit`, affine-transformed `Crop`, and `Tile` on the live Metal canvas across zoom levels and 1×/2× display densities; check minification mip filtering and `Tile` repeat seams while panning.
+- [ ] **Clipped, stroked, and stacked image paints:** Compare live canvas rendering and PNG export for a rotated rounded photo with stroke and drop shadow, an image-filled `evenodd` path clipped by a rotated rounded frame, and stacked fills (`image + translucent image + solid`) combined with `Layer Blur` and isolated opacity; save, reopen, and compare again.
 
-- [ ] Import PNG and JPEG photos. Compare fill, fit, transformed crop and tile on the live canvas at different zoom levels and display densities. Check tile seams and minification while panning.
-- [ ] Compare canvas and PNG export for a rotated rounded photo with stroke and shadow, an image-filled path clipped by a rotated frame, and stacked fills with blur and isolated opacity. Save, reopen and compare again.
-
-### Desktop controls and persistence
-
-- [ ] Choose Insert → Image… and check the native panel filters PNG, JPG and JPEG. Cancel without changing history, then insert both formats and inspect selection and intrinsic size.
-- [ ] Switch a solid fill to Image. Try Fill, Fit, Crop and Tile on a non-square photo, adjust image opacity, replace the photo and undo/redo. Check that placement, other fills and scale mode survive replacement.
-- [ ] Add Layer Blur and Background Blur over colorful shapes. Toggle visibility, edit radius at 0 and 256, remove and undo. Verify zero backdrop leakage outside a rotated rounded mask. Groups should offer only Layer Blur under Effects.
-- [ ] Toggle shadows on Text and Path in the Inspector and inspect offsets live. At 50% Group and Frame opacity, verify that overlapping children composite uniformly.
-- [ ] Open a disposable copy of m1b-v3.kyan via File → Open, save as a new file, verify v4 and reopen. Save a document with repeated images, move the source files away and reopen to verify embedded content.
-- [ ] Connect an external MCP client, acquire control and run import_image. Verify the new image appears while Insert → Image… and all Inspector edits are disabled. Press Stop, confirm further client mutations are denied and edit the image locally.
+### Desktop controls, persistence, and live exclusive control
+- [ ] **`Insert -> Image…` and Inspector `Fill` / `Effects` controls:** Choose `Insert -> Image…` and confirm the native macOS open panel filters `png`, `jpg`, and `jpeg` (cancelling leaves history untouched; unsupported formats report an error without mutating the canvas); insert both PNG and JPEG at intrinsic `1 pt/px` size and verify selection and undo; switch a solid fill to `Image…`, test `Fill`/`Fit`/`Crop`/`Tile` and `Image opacity %`, run `Replace Image…` and confirm placement, sibling fills, scale mode, and opacity survive replacement; confirm `Group` selections offer `Layer Blur` under `Effects` while hiding `Background Blur` and `Drop shadow`.
+- [ ] **Schema v1–v3 -> v4 UI migration, embedded base64 round-trip, and save-time GC:** Open disposable scratch copies of `m0-v1.kyan`, `m1a-v2.kyan`, and `m1b-v3.kyan` (leaving committed fixtures untouched) via `File -> Open…`, inspect the v3 `evenodd` ring hole, dashes, radial fill, rotations, and rounded clip, save as new v4 `.kyan` files, and reopen; save a document containing repeated images, move or delete the original source files on disk, and reopen to verify self-contained embedded base64 images; delete an image node, save, verify the saved `.kyan` omits the deleted blob while `Cmd+Z` undo in the live session still restores the image cleanly.
+- [ ] **Live `--cli` / MCP / Agent panel `import_image`, path guard, and `Stop`:** Against the running app, import a local file via `Kyanbasu --cli call import_image` (inspect the created rectangle and undo it); in the in-app Agent panel, verify inline base64 `import_image` `data` succeeds while passing a local `path` is rejected with `user_only`; connect an external MCP client, call `begin_work` and `import_image`, confirm `Insert -> Image…` and all Inspector `Fill` / `Effects` / `Drop shadow` controls disable (`!canEdit()`) while `File -> Save` as viewer remains safe, click **Stop**, confirm further client writes return `stopped_by_user`, and edit the imported image locally.
 
 ---
 

@@ -3,7 +3,7 @@
 The running app serves 16 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/tools.rs`,
-`crates/kyanbasu-core/src/{command,model,snapshot,session}.rs`. The tool list and the example flows below are
+`crates/kyanbasu-core/src/{command,image,model,snapshot,session}.rs`. The tool list and the example flows below are
 exercised by `crates/kyanbasu-agent/tests/e2e.rs`.
 
 ## Connect
@@ -145,7 +145,7 @@ context, the next message starts a fresh session.
 
 On `kyanbasu_panel`, `save`, `open`, `export_png` or `import_image` with a path and any `dispatch` batch containing
 `save`, `open` or `new_document` fail with `error.kind = "user_only"`. Ask the user to perform the
-action. Inline PNG export remains available.
+action. Inline PNG export and base64 `import_image` data remain available.
 
 ## Conventions
 
@@ -318,14 +318,17 @@ Kyanbasu --cli call import_image '{"path":"/Users/me/photo.jpg","name":"Photo","
 
 The result is `{image, width, height, node_id}`. Import creates one undoable rectangle with
 one point per pixel and a single image fill. Coordinates default to (0, 0) relative to the
-parent or document root. Each v4 `.kyan` JSON file embeds original PNG or JPEG bytes as
-base64 in an `images` table keyed by `sha256:<hex>`. Repeated paints share the same entry.
-Opening the document needs no access to the original paths. Older v1–v3 files migrate on open.
+parent or document root. Each v4 `.kyan` JSON file embeds only the original PNG or JPEG bytes
+referenced by the saved document as base64 in an `images` table keyed by `sha256:<hex>`.
+Repeated paints share the same entry, while deleted images remain in memory only while
+undo/redo or an active edit references them. Opening the document needs no access to the
+original paths. Older v1–v3 files migrate on open.
 
-Validation paths include `image` for neither or both sources, `image.format` for unsupported
-formats, `image.size` above 32 MiB of file bytes, `image.data` for bad base64 or corrupt
-data, and `image.dimensions` for dimensions outside 1–8192 pixels per side. File read errors
-return `io`. Control errors follow the same rules as `dispatch`.
+Validation paths include `image` for neither or both sources (or an unknown/malformed hash),
+`image.format` for unsupported formats, `image.size` above 32 MiB of file bytes, `image.data`
+for bad base64, corrupt or indexed PNG data, or oversized JPEG headers (> 8192 pixels), and
+`image.dimensions` for PNG or decoded dimensions outside 1–8192 pixels per side. File read
+errors return `io`. Control errors follow the same rules as `dispatch`.
 
 To reuse the image, substitute the returned hash and node ID in this subsequent `dispatch` batch.
 
@@ -401,7 +404,8 @@ Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font
 `{"type":"linear_gradient","from":[x,y],"to":[x,y],"stops":[{"offset":0..1,"color":"#rrggbbaa"}, ...]}`.
 Use `radial_gradient` with the same fields for a radial fill.
 Gradient endpoints are node-relative 0..1 and must differ; at least 2 stops with non-decreasing offsets.
-Image paints use `{"type":"image","image":"sha256:<hex>","scale_mode":"fill","opacity":1}`.
+Image paints use `{"type":"image","image":"sha256:<hex>","scale_mode":"fill","opacity":1}` in `fills` or `stroke.paint`
+(the hash must already exist in the session's `ImageStore`, otherwise dispatch fails at `path: "image"`).
 Choose `fill` (default), `fit`, `crop` or `tile`. Optional `transform` takes six affine coefficients.
 Use `edit_paint.append_fill` to append an image or replace `fills` via `update_node` to change its mode.
 `get_node` and `query_nodes` return the hash and paint settings alongside the node effects.
@@ -418,7 +422,7 @@ defaulting to true. Set either to `null` to clear it. Groups cannot have backgro
 
 **`patch`**: any subset of the node fields above, plus `clip_content` (frames), `fill_rule` (paths) and the text fields (text nodes).
 Use `stroke_patch` to update individual fields on an existing stroke (fails with `validation` at `path: "stroke"` if the node has no stroke, or `path: "stroke_patch"` if `stroke` is also present).
-A missing key leaves the value unchanged. `stroke`, `shadow` and `line_height` accept explicit `null` to remove them.
+A missing key leaves the value unchanged. `stroke`, `shadow`, `layer_blur`, `background_blur` and `line_height` accept explicit `null` to remove them.
 Locked nodes accept only `{"locked": false}`.
 
 Stored text box sizes follow parley layout for `auto_width` and `auto_height` after each non-gesture batch and when a
@@ -437,10 +441,11 @@ without reading and replacing the whole style. The inspector uses these same ope
 {"type":"edit_paint","id":"panel","edit":{"fill_color":{"index":0,"color":"#112233ff","end":false}}}
 ```
 
-- `append_fill` takes a paint. `fill_mode` takes `{index, mode}` with `none` (remove), `solid`, `linear` or `radial`.
+- `append_fill` takes a paint. `fill_mode` takes `{index, mode}` with `none` (remove), `solid`, `linear` or `radial`
+  (switching an `image` slot to a non-`none` mode replaces it with default `#222233ff` ink stops).
   The first missing slot accepts a new fill or a no-op removal for mixed selections.
 - `fill_color` takes `{index, color, end}`. Set `end` to false for a solid or the first gradient stop,
-  true for the last gradient stop. Fill indices are zero-based positions at dispatch time.
+  true for the last gradient stop (`fill_color` and `stroke_color` reject `image` paints at `path: "paint"`). Fill indices are zero-based positions at dispatch time.
 - `stroke_enabled` adds a missing stroke or removes the stroke. `stroke_color` changes the solid color
   or first gradient stop. `stroke_width` and `stroke_align` take the corresponding stroke field values.
 - `shadow_visible` toggles visibility and creates a missing shadow when set to true. Use `shadow_color`,
@@ -577,7 +582,7 @@ For validation failures, inspect `error.kind.validation.path`.
 | `image`, `image.hash` | Invalid image reference, missing blob or embedded bytes that do not match their hash. |
 | `image.opacity`, `image.transform` | Opacity outside 0–1 or non-finite transform entries. |
 | `image.size`, `image.dimensions` | Encoded image exceeds 32 MiB or dimensions fall outside 1–8192 pixels per side. |
-| `image.format`, `image.data` | Unsupported format (only PNG and JPEG), invalid base64 or undecodable data. |
+| `image.format`, `image.data` | Unsupported format (only PNG and JPEG), invalid base64, corrupt or indexed PNG data, or oversized JPEG header (> 8192 pixels). |
 | `children` | Direct `create_node` of a group or with populated children. Use `group_nodes` or create children separately. |
 | `id` | Node ID must be 1–64 ASCII alphanumeric, `_` or `-` characters, or a text command targeted a non-text node. |
 | `ids` | Invalid selection, including non-groups for ungroup, non-rectangles/ellipses for `flatten_nodes`, or fewer than three nodes for automatic distribution (two with explicit spacing). |
@@ -604,7 +609,7 @@ layout failures, `io` for PNG write failures and `internal` for a failed worker 
 ### Rotation and export notes
 
 Dragging a `rotate` handle opens one `Rotate` gesture and creates one undo entry. Rotation is clockwise degrees in y-down space around the oriented box centre. Shift snaps a single node's local rotation angle, or a multi-selection delta, to 15 degrees. A rotated single-node resize projects the pointer into local axes and keeps the opposite handle fixed. Multi-node resize keeps uniform and 90-degree-relative members exact. Other relative angles use the approximation `w' = w·hypot(sx·cosφ, sy·sinφ)` and `h' = h·hypot(sx·sinφ, sy·cosφ)` with rotation unchanged, so no skew is introduced.
-Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. For a node region, `export_png` crops to world-space `visual_bounds`, including stroke extent, shadows and layer blur.
+Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. For a node region, `export_png` crops to world-space `visual_bounds`, including stroke/miter extent, rotated shadows and layer blur (plus visible descendants for groups and unclipped frames).
 
 ### Groups and arrange
 
