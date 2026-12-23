@@ -221,12 +221,12 @@ impl Document {
 
     fn depth(&self, id: &str) -> usize { let mut d=0; let mut p=self.nodes[id].parent.as_deref(); while let Some(x)=p { d+=1; p=self.nodes[x].parent.as_deref(); } d }
 
+    // Geometry reads include locked descendants. top_level checks edit targets and ancestors.
     fn world_transform(&self, id: &str) -> ResultOf<Affine> {
         let mut chain = vec![];
         let mut current = Some(id);
         while let Some(key) = current {
             let n = self.get(key)?;
-            if n.locked { return Err(DispatchError::new(ErrorKind::Locked, format!("{key} is locked"))); }
             chain.push(n);
             current = n.parent.as_deref();
         }

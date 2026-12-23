@@ -531,5 +531,5 @@ recovery cancel it and restore the press-time selection. Marquee changes never c
 surface keeps click and Shift-toggle selection and does not open a marquee.
 
 `hit_test` accepts optional `deep: true`. The default canvas hit promotes a child hit to the outermost group
-that has neither itself nor a descendant selected. Handle hits retain their selected target. A
+with no selected descendant. Selecting the group itself keeps it draggable as a unit. Handle hits retain their selected target. A
 double-click enters one level and Cmd-click (or `deep: true`) returns the deepest hit. Shift toggles the promoted id.

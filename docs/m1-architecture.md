@@ -555,7 +555,7 @@ These are not new commands:
      keeps click-select and Shift-toggle.
 6. **Group hit promotion** (`Scene::hit`).
    - A click hits the deepest item, then promotes it to the outermost group ancestor that is not *entered*. A group
-     is entered when the selection contains it or any of its descendants.
+     is entered only when a strict descendant is selected. Selecting the group itself keeps it draggable as a unit.
    - A double-click (clicks == 2) enters one level.
    - Cmd+click selects the deepest node.
    - Frames are not promoted (the M0 behaviour).

@@ -1643,3 +1643,37 @@ fn arrange_uses_world_extents_and_batch_independent_group_bounds() {
         same_corners(one.node(id).unwrap().corners, two.node(id).unwrap().corners);
     }
 }
+
+#[test]
+fn outer_bounds_use_the_rotated_inner_groups_child_union() {
+    for _ in 0..40 {
+        let s = Session::new();
+        batch(&s, json!([
+            {"type":"create_node","id":"a","node":{"kind":"rectangle","width":10,"height":10}},
+            {"type":"create_node","id":"b","node":{"kind":"rectangle","x":90,"y":90,"width":10,"height":10}},
+            {"type":"create_node","id":"c","node":{"kind":"rectangle","x":400,"width":10,"height":10}},
+            {"type":"group_nodes","ids":["a","b"],"id":"inner"},
+            {"type":"rotate_nodes","ids":["inner"],"by":45},
+            {"type":"group_nodes","ids":["inner","c"],"id":"outer"}
+        ]));
+        let bounds = |id| s.node(id).unwrap().bounds;
+        assert_eq!(bounds("outer"), bounds("a").union(bounds("b")).union(bounds("c")));
+    }
+}
+
+#[test]
+fn arrange_reads_locked_children_but_rejects_locked_targets() {
+    let s = Session::new();
+    batch(&s, json!([
+        {"type":"create_node","id":"a","node":{"kind":"rectangle"}},
+        {"type":"group_nodes","ids":["a"],"id":"g"},
+        {"type":"update_node","id":"a","patch":{"locked":true}},
+        {"type":"create_node","id":"b","node":{"kind":"rectangle","x":200,"y":20}},
+        {"type":"rotate_nodes","ids":["g"],"by":90},
+        {"type":"align_nodes","ids":["g","b"],"align":"top"},
+        {"type":"distribute_nodes","ids":["g","b"],"axis":"horizontal","spacing":10}
+    ]));
+    assert!(s.node("a").unwrap().node.locked);
+    let rotate = cmd(json!({"type":"rotate_nodes","ids":["a"],"by":90}));
+    assert_eq!(s.dispatch(Origin::Ui, vec![rotate], None).unwrap_err().kind, ErrorKind::Locked);
+}

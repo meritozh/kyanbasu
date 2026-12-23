@@ -904,3 +904,42 @@ fn modified_shortcuts_ignore_unlisted_keys_and_insufficient_selection() {
     assert_eq!(s.editor_state().selection, ["g"]);
     assert!(!s.history().can_undo);
 }
+
+#[test]
+fn dragging_a_selected_group_moves_the_whole_selection() {
+    for multi in [false, true] {
+        let s = grouped_pair();
+        down(&s, 20., 20., false);
+        up(&s, 20., 20.);
+        if multi {
+            s.dispatch(Origin::Ui, serde_json::from_value(serde_json::json!([
+                {"type":"create_node","id":"x","node":{"kind":"rectangle","x":200}},
+                {"type":"set_selection","ids":["g","x"]}
+            ])).unwrap(), None).unwrap();
+        }
+        let selected = s.editor_state().selection;
+        down(&s, 20., 20., false);
+        drag(&s, 60., 20.);
+        up(&s, 60., 20.);
+        assert_eq!(s.editor_state().selection, selected);
+        assert_eq!(s.node("a").unwrap().bounds.x, 40.);
+        assert_eq!(s.node("b").unwrap().bounds.x, 100.);
+        if multi {
+            assert_eq!(s.node("x").unwrap().bounds.x, 240.);
+        }
+    }
+}
+
+#[test]
+fn double_click_enters_only_one_nested_group() {
+    let s = grouped_pair();
+    s.dispatch(Origin::Ui, vec![Command::GroupNodes {
+        ids: vec!["g".into()], id: Some("outer".into()), name: None,
+    }], None).unwrap();
+    down(&s, 20., 20., false);
+    up(&s, 20., 20.);
+    assert_eq!(s.editor_state().selection, ["outer"]);
+    send(&s, PointerDown { x: 20., y: 20., clicks: 2, modifiers: Modifiers::default() });
+    up(&s, 20., 20.);
+    assert_eq!(s.editor_state().selection, ["g"]);
+}

@@ -299,6 +299,32 @@ test("Inspector and cmd+g group editable members and ungroup only selected group
   expect(app.dialogs()).toEqual([]);
 });
 
+test("agent control disables every Arrange action and Select All", async () => {
+  const app = await open("./tests/MenuProbe.tsx", { platform: "macos" });
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "child", node: { kind: "rectangle" } },
+    { type: "group_nodes", id: "group", ids: ["child"] },
+    { type: "create_node", id: "a", node: { kind: "rectangle" } },
+    { type: "create_node", id: "b", node: { kind: "rectangle" } },
+    { type: "set_selection", ids: ["group", "a", "b"] },
+  );
+  await app.waitFor("editable 3");
+  for (const disabled of [false, true]) {
+    if (disabled) {
+      expect(Kyanbasu.testAcquire("MenuProbe")).toBe(true);
+      await app.waitFor("viewer 3");
+    }
+    await app.rightClick("id:probe");
+    const actions = app.menu()!.filter(({ label }) => label.startsWith("Arrange > ") || label === "Edit > Select All");
+    expect(actions.length).toBe(13);
+    for (const item of actions) expect(item.disabled).toBe(disabled);
+    await app.closeMenu();
+  }
+  Kyanbasu.stop();
+  await app.waitFor("editable 3");
+});
+
 test("agent picker, read-only inspection and Stop with the panel hidden", async () => {
   const app = await open("./App.tsx", { platform: "macos", width: 1120, height: 600 });
   await app.waitFor("label:Choose agent");
@@ -310,15 +336,27 @@ test("agent picker, read-only inspection and Stop with the panel hidden", async 
   await app.type("label:Message", "Draft");
   expect(app.enabled("label:Send")).toBe(true);
   dispatch({ type: "new_document" });
+  const ids = ["art", "group", "other"];
   dispatch(
+    { type: "create_node", id: "child", node: { kind: "rectangle" } },
+    { type: "group_nodes", id: "group", name: "Bundle", ids: ["child"] },
+    { type: "create_node", id: "other", node: { kind: "rectangle" } },
     { type: "create_node", id: "art", node: { kind: "frame", name: "Page" } },
     { type: "create_node", id: "box", parent: "art", node: { kind: "rectangle", name: "Box", x: 12 } },
   );
+  dispatch({ type: "set_selection", ids });
   await app.waitFor("label:Expand Page");
+  await app.waitFor("3 selected");
+  const actions = ["Group", "Ungroup", "Distribute horizontal", "Distribute vertical"];
+  for (const label of actions) expect(app.enabled("label:" + label)).toBe(true);
   expect(Kyanbasu.testAcquire("Studio")).toBe(true);
   await app.waitFor("is working");
   expect(app.shows("Studio")).toBe(true);
   expect(app.enabled("label:Send")).toBe(false);
+  for (const label of actions) expect(app.enabled("label:" + label)).toBe(false);
+  const before = [...ids, "child"].map(node);
+  await app.keyboard.press("cmd+g");
+  expect([...ids, "child"].map(node)).toEqual(before);
   await app.press("label:Expand Page");
   await app.press("label:Box");
   await app.waitFor("label:X");

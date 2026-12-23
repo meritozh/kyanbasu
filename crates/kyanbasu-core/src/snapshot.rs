@@ -205,6 +205,7 @@ impl Scene {
             visible: true,
             locked: false,
         };
+        let mut group_ids = Vec::new();
         let mut stack: Vec<_> = doc.roots.iter().rev().map(|id| (id, root)).collect();
         while let Some((id, a)) = stack.pop() {
             let n = &doc.nodes[id];
@@ -282,7 +283,9 @@ impl Scene {
                     clip_aabb: a.clip_aabb,
                 },
             );
-            if visible && !matches!(n.kind, NodeKind::Group { .. }) {
+            if matches!(n.kind, NodeKind::Group { .. }) {
+                group_ids.push(id);
+            } else if visible {
                 list.push(DisplayItem {
                     node: n.clone(),
                     transform,
@@ -326,8 +329,8 @@ impl Scene {
                 stack.extend(children.iter().rev().map(|child| (child, next)));
             }
         }
-        let group_ids: Vec<_> = doc.nodes.iter().filter_map(|(id,n)| matches!(n.kind,NodeKind::Group{..}).then_some(id)).collect();
-        for id in group_ids {
+        // Reverse traversal ensures nested groups have their child bounds first.
+        for id in group_ids.into_iter().rev() {
             let children = doc.nodes[id].kind.children();
             if let Some(r) = children.iter().filter_map(|c| geometry.get(c).map(|g| g.aabb)).reduce(Rect::union) {
                 if let Some(g) = geometry.get_mut(id) { g.aabb = r; }
@@ -664,7 +667,7 @@ impl Scene {
         if groups.is_empty() { return hit; }
         let mut entered = std::collections::HashSet::new();
         for id in &state.selection {
-            let mut current = Some(id);
+            let mut current = self.parents.get(id).and_then(|(parent, _)| parent.as_ref());
             while let Some(key) = current {
                 if !entered.insert(key) { break; }
                 current = self.parents.get(key).and_then(|(parent, _)| parent.as_ref());
