@@ -201,7 +201,7 @@ fn pixels(
             },
         )
         .unwrap();
-    if format == TextureFormat::Bgra8Unorm {
+    if format.remove_srgb_suffix() == TextureFormat::Bgra8Unorm {
         for pixel in raw.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
@@ -487,6 +487,7 @@ fn overlay_tracks_camera_and_editor_without_document_edits() {
     assert_ne!(clean(270, 30), blue);
 }
 
+mod paths;
 mod text;
 
 #[test]

@@ -154,14 +154,19 @@ function title(value?: string) {
 }
 
 function colorOf(p?: Paint, end = false) {
-  if (p?.type === "linear_gradient") return p.stops[end ? p.stops.length - 1 : 0].color;
+  if (p && p.type !== "solid") return p.stops[end ? p.stops.length - 1 : 0].color;
   return p?.color;
 }
 
 function Fill(props: { index: number }) {
   const paint = (n: Node) => n.fills[props.index];
   const mode = () =>
-    common((n) => (paint(n)?.type === "linear_gradient" ? "Linear" : paint(n) ? "Solid" : "None"));
+    common((n) => {
+      const type = paint(n)?.type;
+      if (type === "radial_gradient") return "Radial";
+      return type === "linear_gradient" ? "Linear" : type ? "Solid" : "None";
+    });
+  const gradient = () => mode() === "Linear" || mode() === "Radial";
   function choose(next: string) {
     editPaint({ fill_mode: { index: props.index, mode: next.toLowerCase() } });
   }
@@ -170,17 +175,17 @@ function Fill(props: { index: number }) {
   }
   return (
     <View class="gap-2">
-      <Choices options={["None", "Solid", "Linear"]} value={mode()} onChoose={choose} />
-      <If when={mode() === "Solid" || mode() === "Linear"}>
+      <Choices options={["None", "Solid", "Linear", "Radial"]} value={mode()} onChoose={choose} />
+      <If when={mode() === "Solid" || gradient()}>
         <View class="flex-row">
           <Color
-            label={mode() === "Linear" ? "Start" : "Color"}
+            label={gradient() ? "Start" : "Color"}
             value={common((n) => colorOf(paint(n)))}
             commit={(c) => recolor(c, false)}
           />
         </View>
       </If>
-      <If when={mode() === "Linear"}>
+      <If when={gradient()}>
         <View class="flex-row">
           <Color
             label="End"

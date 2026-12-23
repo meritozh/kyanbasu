@@ -176,7 +176,7 @@ impl TextService {
         // The complete paint stack (including gradients) remains on the display item.
         let color = match n.fills.last() {
             Some(Paint::Solid { color }) => color_bytes(color),
-            Some(Paint::LinearGradient { stops, .. }) => color_bytes(&stops[0].color),
+            Some(Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. }) => color_bytes(&stops[0].color),
             None => [0; 4],
         };
         for line in layout.lines() {

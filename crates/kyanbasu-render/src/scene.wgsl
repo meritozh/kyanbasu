@@ -30,7 +30,7 @@ struct Brush {
     first: u32,
     count: u32,
     color: u32,
-    pad: u32,
+    radial: u32,
 }
 struct Stop { offset: f32, color: u32 }
 
@@ -98,6 +98,15 @@ struct Vertex {
     let pixel = world * camera.zoom + camera.translation;
     let clip = (pixel / camera.size * 2.0 - 1.0) * vec2f(1,-1);
     return Vertex(vec4f(clip,0,1), local, 0.5*size*camera.zoom, index, world);
+}
+
+@vertex fn pathVs(@location(0) point: vec2f, @builtin(instance_index) index: u32) -> Vertex {
+    let i = instances[index];
+    let world = mat2x2f(i.xform.xy, i.xform.zw)*point + i.xform_tail.xy;
+    let pixel = world * camera.zoom + camera.translation;
+    let clip = (pixel / camera.size * 2.0 - 1.0) * vec2f(1,-1);
+    let half = i.rect.zw * 0.5 * camera.zoom;
+    return Vertex(vec4f(clip,0,1), point*camera.zoom-half, half, index, world);
 }
 
 fn roundedBox(p: vec2f, h: vec2f, radii: vec4f) -> f32 {
@@ -173,7 +182,10 @@ fn paint(index: u32, p: vec2f, size: vec2f) -> vec4f {
     let b = brushes[index];
     if b.count == 0u { return premul(b.color); }
     let axis = (b.axis.zw-b.axis.xy)*size;
-    let t = dot(p-b.axis.xy*size,axis)/max(dot(axis,axis),1e-20);
+    let delta = p-b.axis.xy*size;
+    let denom = max(dot(axis,axis),1e-20);
+    var t = dot(delta,axis)/denom;
+    if b.radial != 0u { t = length(delta)/sqrt(denom); }
     var prev = stops[b.first];
     for(var j=1u; j<b.count; j++) {
         let next = stops[b.first+j];
@@ -198,6 +210,20 @@ fn clipCoverage(world: vec2f, first: u32) -> f32 {
         ci = c.parent;
     }
     return coverage;
+}
+
+fn fills(i: Instance, point: vec2f, size: vec2f) -> vec4f {
+    var fill = vec4f(0);
+    for(var j=0u; j<i.count; j++) {
+        let c = paint(i.first+j,point,size);
+        fill = c + fill*(1.0-c.a);
+    }
+    return fill;
+}
+
+@fragment fn pathFs(v: Vertex) -> @location(0) vec4f {
+    let i = instances[v.index];
+    return fills(i,v.local+v.halfSize,2.0*v.halfSize)*i.opacity*clipCoverage(v.world,i.clip);
 }
 
 @fragment fn fs(v: Vertex) -> @location(0) vec4f {
@@ -234,11 +260,7 @@ fn clipCoverage(world: vec2f, first: u32) -> f32 {
         }
         return premul(brushes[i.first].color)*(mask*i.opacity);
     }
-    var fill = vec4f(0);
-    for(var j=0u; j<i.count; j++) {
-        let c = paint(i.first+j,p+h,2.0*h);
-        fill = c + fill*(1.0-c.a);
-    }
+    let fill = fills(i,p+h,2.0*h);
     var color = fill*coverage;
     if i.stroke > 0.0 {
         let outer = saturate(0.5+(i.outer*camera.zoom-d)/aa);

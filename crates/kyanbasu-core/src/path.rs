@@ -73,7 +73,7 @@ pub(crate) fn refit(node: &NodeInit) -> Option<NodeInit> {
 fn visible(paint: &Paint) -> bool {
     match paint {
         Paint::Solid { color } => !color.ends_with("00"),
-        Paint::LinearGradient { stops, .. } => stops.iter().any(|s| !s.color.ends_with("00")),
+        Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. } => stops.iter().any(|s| !s.color.ends_with("00")),
     }
 }
 
@@ -278,7 +278,8 @@ pub(crate) fn edited(data: &str, ops: Vec<PathOp>) -> ResultOf<String> {
     Ok(svg)
 }
 
-pub(crate) fn outline(n: &NodeInit) -> ResultOf<BezPath> {
+/// Local outline for filling or boolean operations. Open path contours are closed.
+pub fn outline(n: &NodeInit) -> ResultOf<BezPath> {
     let rect = kurbo::Rect::new(0., 0., n.width, n.height);
     Ok(match &n.kind {
         NodeKind::Rectangle | NodeKind::Frame { .. } => {

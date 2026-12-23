@@ -1,5 +1,6 @@
 //! World-space instance stream. Only consecutive matching scissors and atlas pages may be batched.
 use crate::atlas::GlyphFrame;
+use crate::paths::{Mesh, Meshes};
 use bytemuck::{Pod, Zeroable};
 use kyanbasu_core::{DisplayItem, NodeKind, Overlay, Paint, Rect, StrokeAlign};
 use std::ops::Range;
@@ -40,7 +41,7 @@ pub(super) struct Brush {
     first: u32,
     count: u32,
     color: u32,
-    pad: u32,
+    radial: u32,
 }
 
 #[repr(C)]
@@ -51,6 +52,7 @@ pub(super) struct Stop {
 }
 
 pub(super) struct Batch {
+    pub mesh: Option<Mesh>,
     pub page: Option<usize>,
     pub clip: Option<Rect>,
     pub range: Range<u32>,
@@ -82,7 +84,7 @@ impl Brush {
             first: 0,
             count: 0,
             color: rgba(color),
-            pad: 0,
+            radial: 0,
         }
     }
 }
@@ -91,7 +93,8 @@ impl Stream {
     fn paint(&mut self, paint: &Paint) {
         let brush = match paint {
             Paint::Solid { color } => Brush::solid(color),
-            Paint::LinearGradient { from, to, stops } => {
+            Paint::LinearGradient { from, to, stops }
+            | Paint::RadialGradient { from, to, stops } => {
                 let first = self.stops.len() as u32;
                 self.stops.extend(stops.iter().map(|s| Stop {
                     offset: s.offset,
@@ -102,7 +105,7 @@ impl Stream {
                     first,
                     count: stops.len() as u32,
                     color: 0,
-                    pad: 0,
+                    radial: matches!(paint, Paint::RadialGradient { .. }) as u32,
                 }
             }
         };
@@ -115,6 +118,7 @@ impl Stream {
         let start = self.instances.len() as u32;
         self.instances.push(instance);
         if let Some(batch) = self.batches.last_mut()
+            && batch.mesh.is_none()
             && batch.clip == clip
             && (page.is_none() || batch.page.is_none() || batch.page == page)
         {
@@ -122,6 +126,7 @@ impl Stream {
             batch.range.end += 1;
         } else {
             self.batches.push(Batch {
+                mesh: None,
                 page,
                 clip,
                 range: start..start + 1,
@@ -129,8 +134,25 @@ impl Stream {
         }
     }
 
-    pub fn build(items: &[DisplayItem], glyphs: &mut GlyphFrame<'_>) -> Self {
+    fn path(&mut self, instance: Instance, clip: Option<Rect>, mesh: &Mesh) {
+        let start = self.instances.len() as u32;
+        self.instances.push(instance);
+        self.batches.push(Batch {
+            mesh: Some(mesh.clone()),
+            page: None,
+            clip,
+            range: start..start + 1,
+        });
+    }
+
+    pub fn build(
+        device: &nsh_gpu::wgpu::Device,
+        cache: &mut Meshes,
+        items: &[DisplayItem],
+        glyphs: &mut GlyphFrame<'_>,
+    ) -> Self {
         let mut stream = Self::default();
+        let mut current = Meshes::default();
         for item in items {
             let node = &item.node;
             if let Some(text) = &item.text {
@@ -169,10 +191,7 @@ impl Stream {
                 }
                 continue;
             }
-            // Paths need tessellation; never emit their selection box as an SDF rectangle.
-            if matches!(node.kind, NodeKind::Path { .. }) {
-                continue;
-            }
+            let path = matches!(node.kind, NodeKind::Path { .. });
             let bounds = [0., 0., item.size.0 as f32, item.size.1 as f32];
             let limit = bounds[2].min(bounds[3]) * 0.5;
             let mut shape = Instance {
@@ -184,7 +203,8 @@ impl Stream {
                 ..Default::default()
             };
 
-            if let Some(s) = &node.shadow
+            if !path
+                && let Some(s) = &node.shadow
                 && s.visible
                 && limit + s.spread > 0.
             {
@@ -213,6 +233,23 @@ impl Stream {
             for fill in &node.fills {
                 stream.paint(fill);
             }
+            if path || node.stroke.as_ref().is_some_and(|s| !s.dash.is_empty()) {
+                let meshes = current.take_or_build(cache, device, node);
+                if shape.count > 0 {
+                    if !path {
+                        stream.push(shape, item.clip_aabb);
+                    } else if let Some(fill) = &meshes.fill {
+                        stream.path(shape, item.clip_aabb, fill);
+                    }
+                }
+                if let (Some(s), Some(stroke)) = (&node.stroke, &meshes.stroke) {
+                    shape.first = stream.brushes.len() as u32;
+                    shape.count = 1;
+                    stream.paint(&s.paint);
+                    stream.path(shape, item.clip_aabb, stroke);
+                }
+                continue;
+            }
             if let Some(s) = &node.stroke {
                 shape.stroke = s.width;
                 shape.outer = match s.align {
@@ -226,6 +263,7 @@ impl Stream {
                 stream.push(shape, item.clip_aabb);
             }
         }
+        *cache = current;
         stream
     }
 }
@@ -256,13 +294,25 @@ mod tests {
         assert_eq!(stream.batches[0].page, None);
         assert_eq!(stream.batches[0].range, 0..2);
         for kind in [GLYPH, SHAPE, GLYPH] {
-            stream.push(Instance { kind, ..Default::default() }, None);
+            stream.push(
+                Instance {
+                    kind,
+                    ..Default::default()
+                },
+                None,
+            );
         }
         assert_eq!(stream.batches.len(), 1);
         assert_eq!(stream.batches[0].page, Some(7));
         assert_eq!(stream.batches[0].range, 0..5);
         stream.page = 8;
-        stream.push(Instance { kind: GLYPH, ..Default::default() }, None);
+        stream.push(
+            Instance {
+                kind: GLYPH,
+                ..Default::default()
+            },
+            None,
+        );
         assert_eq!(stream.batches.len(), 2);
     }
 }

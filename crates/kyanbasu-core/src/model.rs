@@ -44,6 +44,12 @@ pub enum Paint {
     Solid {
         color: String,
     },
+    /// Normalized center and radius endpoint, measured in local points.
+    RadialGradient {
+        from: [f32; 2],
+        to: [f32; 2],
+        stops: Vec<GradientStop>,
+    },
     LinearGradient {
         from: [f32; 2],
         to: [f32; 2],
@@ -601,7 +607,7 @@ impl Paint {
     fn validate(&self) -> ResultOf<()> {
         match self {
             Self::Solid { color: c } => require(color(c), "color"),
-            Self::LinearGradient { from, to, stops } => {
+            Self::LinearGradient { from, to, stops } | Self::RadialGradient { from, to, stops } => {
                 require(
                     from != to && from.iter().chain(to).copied().all(unit),
                     "gradient endpoints",

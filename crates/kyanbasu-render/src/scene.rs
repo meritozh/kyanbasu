@@ -12,33 +12,109 @@ pub struct DrawOptions {
     pub background: Option<[u8; 4]>,
 }
 
-fn pipeline(device: &Device, format: TextureFormat) -> RenderPipeline {
-    let shader = device.create_shader_module(nsh_gpu::wgpu::include_wgsl!("scene.wgsl"));
-    device.create_render_pipeline(&RenderPipelineDescriptor {
-        label: Some("Kyanbasu scene"),
-        layout: None,
-        vertex: VertexState {
-            module: &shader,
-            entry_point: Some("vs"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(FragmentState {
-            module: &shader,
-            entry_point: Some("fs"),
-            compilation_options: Default::default(),
-            targets: &[Some(ColorTargetState {
-                format,
-                blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: ColorWrites::ALL,
-            })],
+struct Pipelines {
+    single: RenderPipeline,
+    multi: RenderPipeline,
+    path: RenderPipeline,
+}
+fn pipelines(device: &Device, format: TextureFormat) -> Pipelines {
+    let entry = |binding, ty, visibility| BindGroupLayoutEntry {
+        binding,
+        ty,
+        visibility,
+        count: None,
+    };
+    let scene = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("Scene data"),
+        entries: &std::array::from_fn::<_, 5, _>(|i| {
+            entry(
+                i as u32,
+                BindingType::Buffer {
+                    ty: if i == 0 {
+                        BufferBindingType::Uniform
+                    } else {
+                        BufferBindingType::Storage { read_only: true }
+                    },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                if i < 2 {
+                    ShaderStages::VERTEX_FRAGMENT
+                } else {
+                    ShaderStages::FRAGMENT
+                },
+            )
         }),
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    })
+    });
+    let atlas = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("Glyph page"),
+        entries: &[
+            entry(
+                0,
+                BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                ShaderStages::FRAGMENT,
+            ),
+            entry(
+                1,
+                BindingType::Sampler(SamplerBindingType::Filtering),
+                ShaderStages::FRAGMENT,
+            ),
+        ],
+    });
+    let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        label: Some("Kyanbasu scene"),
+        bind_group_layouts: &[Some(&scene), Some(&atlas)],
+        immediate_size: 0,
+    });
+    let vertices = [Some(VertexBufferLayout {
+        array_stride: 8,
+        step_mode: VertexStepMode::Vertex,
+        attributes: &[VertexAttribute {
+            format: VertexFormat::Float32x2,
+            offset: 0,
+            shader_location: 0,
+        }],
+    })];
+    let shader = device.create_shader_module(nsh_gpu::wgpu::include_wgsl!("scene.wgsl"));
+    let make = |count, path: bool| {
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Kyanbasu scene"),
+            layout: Some(&layout),
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some(if path { "pathVs" } else { "vs" }),
+                buffers: if path { &vertices } else { &[] },
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some(if path { "pathFs" } else { "fs" }),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: MultisampleState {
+                count,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    Pipelines {
+        single: make(1, false),
+        multi: make(4, false),
+        path: make(4, true),
+    }
 }
 
 fn buffer(device: &Device, size: u64, usage: BufferUsages) -> Buffer {
@@ -98,6 +174,7 @@ fn upload<T: Pod>(device: &Device, queue: &Queue, buf: &mut Buffer, data: &[T]) 
 pub(super) fn pass<'a>(
     encoder: &'a mut CommandEncoder,
     view: &TextureView,
+    resolve_target: Option<&TextureView>,
     load: LoadOp<Color>,
 ) -> RenderPass<'a> {
     encoder.begin_render_pass(&RenderPassDescriptor {
@@ -105,10 +182,14 @@ pub(super) fn pass<'a>(
         color_attachments: &[Some(RenderPassColorAttachment {
             view,
             depth_slice: None,
-            resolve_target: None,
+            resolve_target,
             ops: Operations {
                 load,
-                store: StoreOp::Store,
+                store: if resolve_target.is_some() {
+                    StoreOp::Discard
+                } else {
+                    StoreOp::Store
+                },
             },
         })],
         ..Default::default()
@@ -151,7 +232,10 @@ pub struct SceneRenderer {
     pub(super) settling_wheel: bool,
     text_view: Option<(f32, bool)>,
     format: TextureFormat,
-    pipeline: RenderPipeline,
+    pipelines: Pipelines,
+    msaa: Option<((u32, u32), TextureView)>,
+    meshes: crate::paths::Meshes,
+    has_paths: bool,
     camera: Buffer,
     instances: Buffer,
     brushes: Buffer,
@@ -177,7 +261,10 @@ impl SceneRenderer {
             settling_wheel: false,
             text_view: None,
             format,
-            pipeline: pipeline(device, format),
+            pipelines: pipelines(device, format),
+            msaa: None,
+            meshes: Default::default(),
+            has_paths: false,
             camera: buffer(device, 32, BufferUsages::UNIFORM),
             instances: storage::<Instance>(device, 1),
             brushes: storage::<Brush>(device, 1),
@@ -206,7 +293,8 @@ impl SceneRenderer {
     ) {
         let format_changed = format != self.format;
         if format_changed {
-            self.pipeline = pipeline(device, format);
+            self.pipelines = pipelines(device, format);
+            self.msaa = None;
             self.format = format;
             self.bindings = None;
         }
@@ -245,10 +333,12 @@ impl SceneRenderer {
         };
         if changed {
             let mut frame = self.atlas.frame(device, queue, density, reuse);
-            let stream = Stream::build(&snapshot.display_list, &mut frame);
+            let stream =
+                Stream::build(device, &mut self.meshes, &snapshot.display_list, &mut frame);
             self.text_view = stream.has_text.then_some(text_view);
             self.atlas.trim();
             self.batches = stream.batches;
+            self.has_paths = self.batches.iter().any(|b| b.mesh.is_some());
             // Reserve space after the scene for outlines, handles and a marquee.
             let capacity = stream.instances.len() + 12;
             if self.instances.size() < (capacity * size_of::<Instance>()) as u64 {
@@ -277,7 +367,8 @@ impl SceneRenderer {
             }
             self.overlay = overlay;
         }
-        self.atlas.bind(device, &self.pipeline, format_changed);
+        self.atlas
+            .bind(device, &self.pipelines.single, format_changed);
         let bindings = self.bindings.get_or_insert_with(|| {
             let buffers = [
                 &self.camera,
@@ -292,14 +383,41 @@ impl SceneRenderer {
             });
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Kyanbasu scene"),
-                layout: &self.pipeline.get_bind_group_layout(0),
+                layout: &self.pipelines.single.get_bind_group_layout(0),
                 entries: &entries,
             })
         });
         {
             let clear = clear_color(opts.background.unwrap_or(snapshot.background));
-            let mut scene = pass(encoder, target, LoadOp::Clear(clear));
-            scene.set_pipeline(&self.pipeline);
+            let (view, resolve, shapes) = if self.has_paths {
+                if self.msaa.as_ref().is_none_or(|(size, _)| *size != size_px) {
+                    let texture = device.create_texture(&TextureDescriptor {
+                        label: Some("Kyanbasu 4x MSAA"),
+                        size: Extent3d {
+                            width: size_px.0,
+                            height: size_px.1,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 4,
+                        dimension: TextureDimension::D2,
+                        format,
+                        usage: TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    });
+                    self.msaa = Some((size_px, texture.create_view(&Default::default())));
+                }
+                (
+                    &self.msaa.as_ref().unwrap().1,
+                    Some(target),
+                    &self.pipelines.multi,
+                )
+            } else {
+                (target, None, &self.pipelines.single)
+            };
+            let mut scene = pass(encoder, view, resolve, LoadOp::Clear(clear));
+            scene.set_pipeline(shapes);
+            let mut path = false;
             scene.set_bind_group(0, &*bindings, &[]);
             let mut page = None;
             for batch in &self.batches {
@@ -314,12 +432,22 @@ impl SceneRenderer {
                     page = Some(required);
                 }
                 scene.set_scissor_rect(x, y, w, h);
-                scene.draw(0..6, batch.range.clone());
+                if path != batch.mesh.is_some() {
+                    path = batch.mesh.is_some();
+                    scene.set_pipeline(if path { &self.pipelines.path } else { shapes });
+                }
+                if let Some(mesh) = &batch.mesh {
+                    scene.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    scene.set_index_buffer(mesh.indices.slice(..), IndexFormat::Uint32);
+                    scene.draw_indexed(0..mesh.count, 0, batch.range.clone());
+                } else {
+                    scene.draw(0..6, batch.range.clone());
+                }
             }
         }
         if !self.overlay.is_empty() {
-            let mut ui = pass(encoder, target, LoadOp::Load);
-            ui.set_pipeline(&self.pipeline);
+            let mut ui = pass(encoder, target, None, LoadOp::Load);
+            ui.set_pipeline(&self.pipelines.single);
             ui.set_bind_group(0, &*bindings, &[]);
             ui.set_bind_group(1, self.atlas.binding(0), &[]);
             ui.draw(0..6, end..end + self.overlay.len() as u32);

@@ -8,6 +8,7 @@ pub enum FillMode {
     None,
     Solid,
     Linear,
+    Radial,
 }
 
 /// One inspector operation, resolved against the current draft inside dispatch.
@@ -47,7 +48,7 @@ impl Paint {
         match self {
             Self::Solid { color } if !end => Ok(color),
             Self::Solid { .. } => Err(DispatchError::invalid("paint", "expected a gradient")),
-            Self::LinearGradient { stops, .. } => {
+            Self::LinearGradient { stops, .. } | Self::RadialGradient { stops, .. } => {
                 // Validated gradients always have at least two stops.
                 let index = if end { stops.len() - 1 } else { 0 };
                 Ok(&mut stops[index].color)
@@ -70,25 +71,38 @@ impl NodeInit {
             self.fills.push(ink());
         }
         let paint = &mut self.fills[index];
-        *paint = match (mode, &*paint) {
-            (FillMode::Solid, Paint::LinearGradient { stops, .. }) => Paint::Solid {
+        let stops = match &*paint {
+            Paint::Solid { color } => vec![
+                GradientStop {
+                    offset: 0.,
+                    color: color.clone(),
+                },
+                GradientStop {
+                    offset: 1.,
+                    color: "#ffffffff".into(),
+                },
+            ],
+            Paint::LinearGradient { .. } if mode == FillMode::Linear => return Ok(()),
+            Paint::RadialGradient { .. } if mode == FillMode::Radial => return Ok(()),
+            Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. } => {
+                stops.clone()
+            }
+        };
+        *paint = match mode {
+            FillMode::None => unreachable!(),
+            FillMode::Solid => Paint::Solid {
                 color: stops[0].color.clone(),
             },
-            (FillMode::Linear, Paint::Solid { color }) => Paint::LinearGradient {
+            FillMode::Linear => Paint::LinearGradient {
                 from: [0., 0.],
                 to: [1., 1.],
-                stops: vec![
-                    GradientStop {
-                        offset: 0.,
-                        color: color.clone(),
-                    },
-                    GradientStop {
-                        offset: 1.,
-                        color: "#ffffffff".into(),
-                    },
-                ],
+                stops,
             },
-            _ => return Ok(()),
+            FillMode::Radial => Paint::RadialGradient {
+                from: [0.5, 0.5],
+                to: [1., 0.5],
+                stops,
+            },
         };
         Ok(())
     }

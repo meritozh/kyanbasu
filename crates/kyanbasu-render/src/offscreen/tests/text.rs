@@ -1,7 +1,7 @@
 use super::*;
 use crate::{SceneRenderer, atlas::Atlas};
 
-fn text(content: &str, x: f64, y: f64, font_size: f32) -> NodeInit {
+pub(super) fn text(content: &str, x: f64, y: f64, font_size: f32) -> NodeInit {
     NodeInit {
         x,
         y,

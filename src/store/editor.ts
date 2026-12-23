@@ -4,7 +4,7 @@ import { report } from "../ui/Controls";
 
 type Solid = { type: "solid"; color: string };
 type Gradient = {
-  type: "linear_gradient";
+  type: "linear_gradient" | "radial_gradient";
   from: number[];
   to: number[];
   stops: { offset: number; color: string }[];

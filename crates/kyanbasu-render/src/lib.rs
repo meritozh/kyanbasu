@@ -1,6 +1,7 @@
 //! Native GPU canvas and PNG export share the same frame path.
 mod atlas;
 mod offscreen;
+mod paths;
 mod scene;
 mod stream;
 
@@ -120,6 +121,7 @@ impl GpuRenderer for CanvasRenderer {
                 drop(scene::pass(
                     frame.encoder(),
                     &target,
+                    None,
                     wgpu::LoadOp::Clear(red),
                 ));
             }));

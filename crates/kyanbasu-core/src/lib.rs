@@ -27,6 +27,7 @@ pub use file::CURRENT_VERSION;
 pub use geometry::*;
 pub use model::*;
 pub use paint_edit::*;
+pub use path::outline as closed_outline;
 pub use session::*;
 pub use snapshot::*;
 pub use text::*;
