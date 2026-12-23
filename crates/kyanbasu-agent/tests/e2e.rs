@@ -138,7 +138,12 @@ async fn exercise(path: &Path, session: &Session) {
     };
     let dispatch = tools.iter().find(|t| t.name == "dispatch").unwrap();
     let schema = serde_json::to_string(&dispatch.input_schema).unwrap();
-    assert!(schema.contains("create_node"));
+    for command in [
+        "create_node", "rotate_nodes", "group_nodes", "ungroup_nodes", "align_nodes",
+        "distribute_nodes",
+    ] {
+        assert!(schema.contains(&format!("\"{command}\"")), "{command}");
+    }
     assert!(!schema.contains("set_control"));
     assert_eq!(
         error(&client, "dispatch", card()).await["kind"],
@@ -333,6 +338,78 @@ async fn exercise(path: &Path, session: &Session) {
     assert_eq!(state["meta"]["path"], json!(file));
     assert_eq!(state["control"], owner);
     assert_eq!(state["history"]["can_undo"], false);
+
+    let invalid = error(
+        &client,
+        "dispatch",
+        json!({"commands":[{"type":"create_node","node":{"kind":"group"}}]}),
+    )
+    .await;
+    assert_eq!(invalid["kind"]["validation"]["path"], "children");
+    ok(
+        &client,
+        "dispatch",
+        json!({"commands":[
+            {"type":"create_node","id":"board","node":{"kind":"frame","width":400,"height":300}},
+            {"type":"create_node","id":"card-a","parent":"board","node":{"kind":"frame","x":50,"width":100,"height":60}},
+            {"type":"create_node","id":"card-b","parent":"board","node":{"kind":"frame","x":200,"width":100,"height":60}},
+            {"type":"rotate_nodes","ids":["card-a"],"by":45},
+            {"type":"group_nodes","ids":["card-a","card-b"],"id":"cards"},
+            {"type":"align_nodes","ids":["cards"],"align":"middle","to":"parent"}
+        ]}),
+    )
+    .await;
+    let group = ok(&client, "get_node", json!({"id":"cards"})).await;
+    assert_eq!(group["kind"], "group");
+    assert_eq!(group["children"], json!(["card-a", "card-b"]));
+    let groups = ok(&client, "query_nodes", json!({"kind":"group"})).await;
+    assert_eq!(groups["nodes"], json!([group]));
+
+    // Both cards started at y=0. The aligned group centres them at y=150.
+    let rotated = ok(&client, "get_node", json!({"id":"card-a"})).await;
+    let unit = std::f64::consts::FRAC_1_SQRT_2;
+    for (i, (x, y)) in [(-20., -80.), (80., 20.), (20., 80.), (-80., -20.)]
+        .into_iter()
+        .enumerate()
+    {
+        let corner = &rotated["corners"][i];
+        assert!((corner["x"].as_f64().unwrap() - (100. + x * unit)).abs() < 1e-6);
+        assert!((corner["y"].as_f64().unwrap() - (150. + y * unit)).abs() < 1e-6);
+    }
+    let export = ok(
+        &client,
+        "export_png",
+        json!({"region":{"type":"node","id":"card-a"},"scale":1}),
+    )
+    .await;
+    for axis in ["width", "height"] {
+        let extent = rotated["bounds"][axis].as_f64().unwrap();
+        assert!((extent - 160. * unit).abs() < 1e-6);
+        assert_eq!(export[axis], extent.ceil() as u64);
+    }
+    // Lower the entire drag in one MCP dispatch. Fitting the group belongs to that same undo.
+    let before_drag = session.snapshot();
+    ok(
+        &client,
+        "simulate_input",
+        json!({"events":[
+            {"type":"pointer_down","x":250,"y":150,"clicks":1,"modifiers":{"meta":true}},
+            {"type":"pointer_move","x":280,"y":150},
+            {"type":"pointer_up","x":280,"y":150}
+        ]}),
+    )
+    .await;
+    assert_eq!(session.node("card-b").unwrap().bounds.x, 230.);
+    assert!((session.node("cards").unwrap().bounds.width
+        - before_drag.node("cards").unwrap().bounds.width - 30.).abs() < 1e-6);
+    ok(&client, "undo", json!({})).await;
+    for id in ["cards", "card-a", "card-b"] {
+        assert!(std::sync::Arc::ptr_eq(
+            &before_drag.document.nodes[id],
+            &session.snapshot().document.nodes[id],
+        ));
+    }
+    ok(&client, "undo", json!({})).await;
 
     let (stdin, input) = duplex(256);
     let (output, stdout) = duplex(256);

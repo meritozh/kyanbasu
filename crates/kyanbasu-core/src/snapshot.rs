@@ -305,7 +305,7 @@ impl Scene {
                     clips.push(Clip {
                         inv,
                         size: (width, height),
-                        radii: n.corner_radius,
+                        radii: n.corner_radius.map(|r| r.min(width.min(height) as f32 * 0.5)),
                         parent,
                     });
                     (
@@ -639,24 +639,45 @@ impl RenderSnapshot {
             p,
             true,
         );
-        if deep { result } else { result.map(|h| promote_group(&self.document, h)) }
+        if deep { result } else { result.map(|h| self.scene().promote(&self.state, h, false)) }
     }
 }
 impl Scene {
     pub(crate) fn hit(&self, state: &EditorState, p: Point) -> Option<Hit> {
-        hit(&self.list, &self.clips, &self.overlay(state), state, p, true).map(|h| promote_group_from_scene(self, h))
+        self.press_hit(state, p, false, false)
     }
-    pub(crate) fn hit_deep(&self, state: &EditorState, p: Point) -> Option<Hit> {
-        hit(&self.list, &self.clips, &self.overlay(state), state, p, true)
+
+    pub(crate) fn press_hit(&self, state: &EditorState, p: Point, deep: bool, double: bool) -> Option<Hit> {
+        let hit = hit(&self.list, &self.clips, &self.overlay(state), state, p, true)?;
+        Some(if deep { hit } else { self.promote(state, hit, double) })
     }
+
+    fn promote(&self, state: &EditorState, mut hit: Hit, double: bool) -> Hit {
+        if hit.handle.is_some() { return hit; }
+        let mut groups = Vec::new();
+        let mut current = Some(&hit.id);
+        while let Some(id) = current {
+            let Some((parent, group)) = self.parents.get(id) else { break };
+            if *group { groups.push(id); }
+            current = parent.as_ref();
+        }
+        if groups.is_empty() { return hit; }
+        let mut entered = std::collections::HashSet::new();
+        for id in &state.selection {
+            let mut current = Some(id);
+            while let Some(key) = current {
+                if !entered.insert(key) { break; }
+                current = self.parents.get(key).and_then(|(parent, _)| parent.as_ref());
+            }
+        }
+        if let Some(id) = groups.into_iter().rev().filter(|id| !entered.contains(*id)).nth(double as usize) {
+            hit.id = id.clone();
+        }
+        hit
+    }
+
     pub(crate) fn locked(&self, id: &str) -> bool {
         self.geometry[id].locked
-    }
-    pub(crate) fn rect(&self, id: &str) -> ResultOf<Rect> {
-        self.geometry
-            .get(id)
-            .map(|g| g.rect)
-            .ok_or_else(|| DispatchError::new(ErrorKind::NotFound, format!("unknown node {id}")))
     }
     pub(crate) fn transform(&self, id: &str) -> ResultOf<Affine> {
         self.geometry
@@ -686,11 +707,25 @@ impl Scene {
             .map(|item| item.node.id.clone())
     }
     pub(crate) fn marquee_hits(&self, doc: &Document, marquee: Rect) -> Vec<NodeId> {
-        self.geometry.iter().filter_map(|(id, g)| {
-            let n = doc.nodes.get(id)?;
-            if !g.visible || g.locked || matches!(n.kind, NodeKind::Group { .. }) { return None; }
-            obb_intersects_rect(g.transform, g.size, marquee).then_some(id.clone())
-        }).collect()
+        let mut hits = vec![];
+        let mut consider = |id: &NodeId| {
+            let g = &self.geometry[id];
+            if g.visible && !g.locked && obb_intersects_rect(g.transform, g.size, marquee) {
+                hits.push(id.clone());
+            }
+        };
+        for id in &doc.roots {
+            let r = self.geometry[id].aabb;
+            if let NodeKind::Frame { children, .. } = &doc.nodes[id].kind
+                && !(marquee.contains(Point { x: r.x, y: r.y })
+                    && marquee.contains(Point { x: r.x + r.width, y: r.y + r.height }))
+            {
+                for child in children { consider(child); }
+            } else {
+                consider(id);
+            }
+        }
+        hits
     }
 }
 
@@ -774,31 +809,6 @@ fn hit(
             handle: None,
         });
     result
-}
-
-fn promote_group(doc: &Document, mut hit: Hit) -> Hit {
-    let mut current = hit.id.clone();
-    let mut outermost = None;
-    while let Some(node) = doc.nodes.get(&current) {
-        if matches!(node.kind, NodeKind::Group { .. }) { outermost = Some(current.clone()); }
-        let Some(parent) = node.parent.clone() else { break };
-        current = parent;
-    }
-    if let Some(id) = outermost { hit.id = id; }
-    hit
-}
-
-fn promote_group_from_scene(scene: &Scene, hit: Hit) -> Hit {
-    // Scene geometry retains the immutable node arcs, including parent links.
-    let mut current = hit.id.clone();
-    let mut outermost = None;
-    while let Some((parent, is_group)) = scene.parents.get(&current) {
-        if *is_group { outermost = Some(current.clone()); }
-        let parent = parent.clone();
-        let Some(parent) = parent else { break };
-        current = parent;
-    }
-    if let Some(id) = outermost { Hit { id, ..hit } } else { hit }
 }
 
 fn clip_contains(clips: &[Clip], mut index: Option<u32>, p: Point) -> bool {

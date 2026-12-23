@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { Kyanbasu } from "kyanbasu-native";
 import { report } from "../ui/Controls";
 
@@ -13,6 +14,8 @@ export type Stroke = { paint: Paint; width: number; align: string };
 export type Shadow = { color: string; x: number; y: number; blur: number; spread: number; visible: boolean };
 export type Node = {
   id: string;
+  parent: string | null;
+  locked: boolean;
   name: string;
   kind: string;
   x: number;
@@ -80,8 +83,30 @@ export function endScrub(cancel = false) {
   if (Kyanbasu.scrubbing()) dispatch({ type: cancel ? "cancel_gesture" : "commit_gesture" });
 }
 
+function unlocked(node: Node): boolean {
+  while (!node.locked) {
+    if (!node.parent) return true;
+    const parent = Kyanbasu.node(node.parent) as Node | null;
+    if (!parent) return false;
+    node = parent;
+  }
+  return false;
+}
+
+export const canGroup = () => canEdit() && nodes().some(unlocked);
+export const canUngroup = () => canEdit() && nodes().some((n) => n.kind === "group" && unlocked(n));
+
 export function arrange(type: string, extra: Record<string, unknown> = {}) {
-  const ids = nodes().map((n) => n.id);
-  if (!canEdit() || !ids.length) return;
+  if (!canEdit()) return;
+  let selected = nodes();
+  if (type === "group_nodes") selected = selected.filter(unlocked);
+  if (type === "ungroup_nodes") selected = selected.filter((n) => n.kind === "group" && unlocked(n));
+  const ids = selected.map((n) => n.id);
+  if (!ids.length) return;
+  if (type === "group_nodes") {
+    const id = randomUUID();
+    dispatch({ type, ids, id }, { type: "set_selection", ids: [id] });
+    return;
+  }
   dispatch({ type, ids, ...extra });
 }

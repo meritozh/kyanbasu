@@ -749,3 +749,158 @@ fn pinch_and_modified_wheel_mark_zoom_activity_until_pinch_end() {
     );
     assert!(s.snapshot().state.zoom_activity.is_some());
 }
+
+fn scene_with(commands: serde_json::Value) -> Session {
+    Session::with_initial_commands(serde_json::from_value(commands).unwrap()).unwrap()
+}
+
+fn grouped_pair() -> Session {
+    scene_with(serde_json::json!([
+        {"type":"create_node","id":"a","node":{"kind":"rectangle","width":40,"height":40}},
+        {"type":"create_node","id":"b","node":{"kind":"rectangle","x":60,"width":40,"height":40}},
+        {"type":"group_nodes","id":"g","ids":["a","b"]}
+    ]))
+}
+
+#[test]
+fn group_promotion_entered_siblings_handles_and_single_undo() {
+    let s = grouped_pair();
+    down(&s, 20., 20., false);
+    assert_eq!(s.editor_state().selection, ["g"]);
+    assert_eq!(s.editor_state().gesture.unwrap().label, "Move");
+    up(&s, 20., 20.);
+    send(&s, PointerDown { x: 20., y: 20., clicks: 2, modifiers: Modifiers::default() });
+    up(&s, 20., 20.);
+    assert_eq!(s.editor_state().selection, ["a"]);
+    let sibling = s.node("a").unwrap().corners;
+    down(&s, 80., 20., false);
+    assert_eq!(s.editor_state().selection, ["b"]);
+    drag(&s, 120., 20.);
+    up(&s, 120., 20.);
+    assert_eq!(s.node("g").unwrap().bounds.width, 140.);
+    assert_eq!(s.node("a").unwrap().corners, sibling);
+    down(&s, 140., 40., false);
+    assert_eq!(s.editor_state().selection, ["b"]);
+    assert_eq!(s.editor_state().gesture.unwrap().label, "Resize");
+    send(&s, PointerCancel);
+    undo(&s);
+    assert_eq!(s.node("g").unwrap().bounds.width, 100.);
+    assert_eq!(s.node("b").unwrap().bounds.x, 60.);
+    assert!(!s.history().can_undo);
+
+    let s = grouped_pair();
+    send(
+        &s,
+        PointerDown {
+            x: 20.,
+            y: 20.,
+            clicks: 1,
+            modifiers: Modifiers { meta: true, ..Default::default() },
+        },
+    );
+    up(&s, 20., 20.);
+    assert_eq!(s.editor_state().selection, ["a"]);
+}
+
+#[test]
+fn group_resize_uses_frozen_leaf_geometry() {
+    let s = grouped_pair();
+    down(&s, 20., 20., false);
+    up(&s, 20., 20.);
+    down(&s, 0., 0., false);
+    drag(&s, -50., -20.);
+    drag(&s, -100., -40.);
+    assert_eq!(s.node("a").unwrap().bounds.x, -100.);
+    assert_eq!(s.node("b").unwrap().bounds.x, 20.);
+    up(&s, -100., -40.);
+    assert_eq!(s.node("a").unwrap().bounds.width, 80.);
+    assert_eq!(s.node("g").unwrap().bounds.width, 200.);
+}
+
+#[test]
+fn frame_handles_preserve_child_local_geometry_and_world_input() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"f","node":{"kind":"frame","width":100,"height":100}},
+        {"type":"create_node","id":"c","parent":"f","node":{"kind":"rectangle","x":10,"y":10,"width":20,"height":20}},
+        {"type":"set_selection","ids":["f"],"mode":"replace"}
+    ]));
+    down(&s, 0., 0., false);
+    up(&s, -50., -50.);
+    assert_eq!(s.node("c").unwrap().node.width, 20.);
+    assert_eq!(s.node("c").unwrap().node.x, 10.);
+    undo(&s);
+    down(&s, -6., -6., false);
+    up(&s, 106., -6.);
+    assert_eq!(s.node("c").unwrap().node.rotation, 0.);
+    assert_eq!(s.node("c").unwrap().world_rotation, 90.);
+    down(&s, 80., 20., false);
+    up(&s, 90., 20.);
+    key(&s, "ArrowRight", true, false);
+    let c = s.node("c").unwrap();
+    assert!((c.bounds.x - 81.).abs() < 1e-6);
+    assert!((c.bounds.y - 10.).abs() < 1e-6);
+    let id = draw(&s, "r", 30., 40., 20., 10.);
+    let drawn = s.node(&id).unwrap();
+    assert_eq!(drawn.node.parent.as_deref(), Some("f"));
+    assert!((drawn.corners[0].x - 30.).abs() < 1e-6);
+    assert!((drawn.corners[0].y - 40.).abs() < 1e-6);
+}
+
+#[test]
+fn marquee_uses_obb_document_order_direct_children_and_groups_as_units() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"diamond","node":{"kind":"rectangle","x":50,"y":50,"width":100,"height":100,"rotation":45}},
+        {"type":"create_node","id":"frame","node":{"kind":"frame","x":200,"width":200,"height":200}},
+        {"type":"create_node","id":"nested","parent":"frame","node":{"kind":"frame","width":100,"height":100}},
+        {"type":"create_node","id":"child","parent":"nested","node":{"kind":"rectangle","width":20,"height":20}}
+    ]));
+    down(&s, 0., 0., false);
+    up(&s, 40., 40.);
+    assert!(s.editor_state().selection.is_empty());
+    down(&s, 0., 0., false);
+    up(&s, 150., 150.);
+    assert_eq!(s.editor_state().selection, ["diamond"]);
+    down(&s, 190., -10., true);
+    drag(&s, 230., 30.);
+    assert_eq!(s.editor_state().selection, ["diamond", "nested"]);
+    key(&s, "Escape", true, false);
+    assert_eq!(s.editor_state().selection, ["diamond"]);
+    down(&s, 190., -10., false);
+    drag(&s, 230., 30.);
+    down(&s, -10., -10., false);
+    up(&s, 410., 210.);
+    assert_eq!(s.editor_state().selection, ["diamond", "frame"]);
+    assert!(!s.history().can_undo);
+    let s = grouped_pair();
+    down(&s, -10., -10., false);
+    up(&s, 10., 10.);
+    assert_eq!(s.editor_state().selection, ["g"]);
+}
+
+#[test]
+fn rotated_rounded_clip_rejects_child_corner() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"f","node":{"kind":"frame","width":100,"height":100,"rotation":45,"clip_content":true,"corner_radius":[100,100,100,100]}},
+        {"type":"create_node","id":"c","parent":"f","node":{"kind":"rectangle","width":100,"height":100}}
+    ]));
+    let hit = |y| s.snapshot().hit_test(Point { x: 50., y }, Space::World).map(|h| h.id);
+    assert_ne!(hit(-15.).as_deref(), Some("c"));
+    assert_eq!(hit(50.).as_deref(), Some("c"));
+}
+
+#[test]
+fn modified_shortcuts_ignore_unlisted_keys_and_insufficient_selection() {
+    let s = grouped_pair();
+    let cmd = Modifiers { meta: true, ..Default::default() };
+    let alt = Modifiers { alt: true, ..Default::default() };
+    let press = |key: &str, modifiers| send(&s, Key { key: key.into(), down: true, modifiers });
+    press("a", alt);
+    press("a", cmd);
+    press("h", Modifiers { shift: true, ..alt });
+    press("Backspace", cmd);
+    press("r", cmd);
+    press("f", alt);
+    assert_eq!(s.editor_state().tool, Tool::Select);
+    assert_eq!(s.editor_state().selection, ["g"]);
+    assert!(!s.history().can_undo);
+}

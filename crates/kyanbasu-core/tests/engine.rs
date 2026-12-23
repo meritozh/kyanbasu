@@ -64,15 +64,25 @@ fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
 
 #[test]
 fn group_commands_keep_the_default_exclusive_control_gate() {
-    let s = Session::new();
-    apply(&s, rect(Some("a")));
-    let c = Command::GroupNodes { ids: vec!["a".into()], id: None, name: None };
-    let owner = AgentRef { id: "agent".into(), name: "Agent".into(), kind: AgentKind::External };
-    s.acquire(owner.clone()).unwrap();
-    assert!(matches!(s.dispatch(Origin::Ui, vec![c.clone()], None).unwrap_err().kind, ErrorKind::AgentWorking { .. }));
-    assert!(matches!(s.dispatch(Origin::Agent { client: "other".into() }, vec![c.clone()], None).unwrap_err().kind, ErrorKind::AgentWorking { .. }));
-    s.revoke();
-    assert!(matches!(s.dispatch(Origin::Agent { client: owner.id }, vec![c], None).unwrap_err().kind, ErrorKind::StoppedByUser));
+    for c in [
+        cmd(json!({"type":"group_nodes","ids":["a"]})),
+        cmd(json!({"type":"ungroup_nodes","ids":["a"]})),
+        cmd(json!({"type":"align_nodes","align":"top","ids":["a"]})),
+        cmd(json!({"type":"distribute_nodes","axis":"vertical","ids":["a","b","c"]})),
+        cmd(json!({"type":"rotate_nodes","by":90,"ids":["a"]})),
+        cmd(json!({"type":"update_node","id":"a","patch":{"rotation":30}})),
+    ] {
+        let s = Session::new();
+        let owner = external("agent");
+        let denied = |origin| s.dispatch(origin, vec![c.clone()], None).unwrap_err().kind;
+        let agent = Origin::Agent { client: owner.id.clone() };
+        assert_eq!(denied(agent.clone()), ErrorKind::NotInControl);
+        s.acquire(owner).unwrap();
+        assert!(matches!(denied(Origin::Ui), ErrorKind::AgentWorking { .. }));
+        assert!(matches!(denied(Origin::Agent { client: "other".into() }), ErrorKind::AgentWorking { .. }));
+        s.revoke();
+        assert_eq!(denied(agent), ErrorKind::StoppedByUser);
+    }
 }
 
 #[test]
@@ -109,7 +119,7 @@ fn wire_commands() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        5
     );
     assert!(schema.to_string().contains("create_node"));
 }
@@ -236,7 +246,7 @@ proptest! {
     }
 
     #[test]
-    fn undo_redo_structural(steps in prop::collection::vec((0u8..3, -5000i32..5000), 1..32)) {
+    fn undo_redo_structural(steps in prop::collection::vec((0u8..6, -5000i32..5000), 1..32)) {
         let s = Session::new();
         batch(
             &s,
@@ -265,6 +275,21 @@ proptest! {
                 }
                 1 => {
                     apply(&s, Command::DuplicateNodes { ids: vec!["moving".into()] });
+                }
+                2 => {
+                    apply(&s, cmd(json!({"type":"rotate_nodes","ids":["moving"],"by":x})));
+                }
+                3 => {
+                    apply(&s, cmd(json!({"type":"align_nodes","ids":["moving"],"align":"left"})));
+                }
+                4 => {
+                    if let Some(group) = before.document.nodes["moving"].parent.as_ref()
+                        .filter(|p| matches!(before.document.nodes[*p].kind, NodeKind::Group { .. }))
+                    {
+                        apply(&s, Command::UngroupNodes { ids: vec![group.clone()] });
+                    } else {
+                        apply(&s, cmd(json!({"type":"group_nodes","ids":["moving"]})));
+                    }
                 }
                 _ => {
                     s.dispatch(
@@ -453,7 +478,10 @@ fn file_roundtrip_and_staging() {
     ] {
         fs::write(&path, bad.to_string()).unwrap();
         let before = s.snapshot();
-        assert!(s.dispatch(Origin::Ui, vec![open.clone()], None).is_err());
+        let err = s.dispatch(Origin::Ui, vec![open.clone()], None).unwrap_err();
+        if bad["version"] == 99 {
+            assert_eq!(err.kind, ErrorKind::Validation { path: "version".into() });
+        }
         assert!(Arc::ptr_eq(&before, &s.snapshot()));
     }
     fs::write(&path, &bytes).unwrap();
@@ -475,6 +503,15 @@ fn m0_v1_fixture_opens_node_by_node() {
         .unwrap();
     let snapshot = s.snapshot();
     assert_eq!(snapshot.document.version, 2);
+    let dir = tempfile::tempdir().unwrap();
+    let migrated = dir.path().join("v2.kyan");
+    apply(&s, Command::Save { path: Some(migrated.clone()) });
+    let bytes = fs::read(&migrated).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 2);
+    apply(&s, Command::Open { path: migrated.clone() });
+    assert_eq!(snapshot.document, s.snapshot().document);
+    apply(&s, Command::Save { path: None });
+    assert_eq!(bytes, fs::read(migrated).unwrap());
     assert_eq!(
         snapshot.document.roots,
         [
@@ -1452,4 +1489,157 @@ fn rotate_nodes_obeys_exclusive_control_gate() {
     assert!(matches!(s.dispatch(Origin::Agent { client: "other".into() }, vec![rotate()], None).unwrap_err().kind, ErrorKind::AgentWorking { .. }));
     s.dispatch(Origin::Agent { client: owner.id }, vec![rotate()], None).unwrap();
     assert_eq!(s.node("box").unwrap().node.rotation, 45.);
+}
+
+fn same_corners(a: [Point; 4], b: [Point; 4]) {
+    for (p, q) in a.into_iter().zip(b) {
+        assert!((p.x - q.x).abs() < 1e-9 && (p.y - q.y).abs() < 1e-9, "{p:?} vs {q:?}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    #[test]
+    fn group_in_painter_order(parent in -180..180, angle in -180..180, x in -500..500) {
+        let s = Session::new();
+        batch(&s, json!([
+            {"type":"create_node","id":"a","node":{"kind":"rectangle","rotation":angle,"x":x}},
+            {"type":"create_node","id":"f","node":{"kind":"frame","rotation":parent,"x":150}},
+            {"type":"create_node","id":"b","parent":"f","node":{"kind":"rectangle","rotation":angle}},
+            {"type":"create_node","id":"mid","parent":"f","node":{"kind":"ellipse"}},
+            {"type":"create_node","id":"c","parent":"f","node":{"kind":"rectangle","x":200}},
+            {"type":"create_node","id":"last","parent":"f","node":{"kind":"ellipse"}}
+        ]));
+        let before = s.snapshot();
+        apply(&s, cmd(json!({"type":"group_nodes","id":"g","ids":["c","b","a"]})));
+        let grouped = s.snapshot();
+        assert_eq!(grouped.document.nodes["f"].kind.children(), ["mid","g","last"]);
+        assert_eq!(grouped.document.nodes["g"].kind.children(), ["a","b","c"]);
+        apply(&s, Command::Undo);
+        for (id, n) in &before.document.nodes {
+            prop_assert!(Arc::ptr_eq(n, &s.snapshot().document.nodes[id]));
+        }
+        apply(&s, Command::Redo);
+        for (id, n) in &grouped.document.nodes {
+            prop_assert!(Arc::ptr_eq(n, &s.snapshot().document.nodes[id]));
+        }
+        apply(&s, cmd(json!({"type":"ungroup_nodes","ids":["g"]})));
+        for id in ["a","b","c"] {
+            let original = before.node(id).unwrap().corners;
+            same_corners(original, grouped.node(id).unwrap().corners);
+            same_corners(original, s.node(id).unwrap().corners);
+        }
+    }
+}
+
+#[test]
+fn group_fit_is_atomic_and_idempotent() {
+    for angle in [0, 30] {
+        let s = Session::new();
+        batch(
+            &s,
+            json!([
+                {"type":"create_node","id":"a","node":{"kind":"rectangle"}},
+                {"type":"create_node","id":"b","node":{"kind":"rectangle","x":200}},
+                {"type":"group_nodes","id":"g","ids":["a","b"]}
+            ]),
+        );
+        apply(&s, cmd(json!({"type":"rotate_nodes","ids":["g"],"by":angle})));
+        let before = s.snapshot();
+        apply(&s, begin());
+        apply(&s, edit("a", 50.));
+        apply(&s, Command::CommitGesture);
+        let after = s.snapshot();
+        same_corners(before.node("b").unwrap().corners, after.node("b").unwrap().corners);
+        assert!(
+            (before.document.nodes["g"].width - after.document.nodes["g"].width - 50.).abs() < 1e-9
+        );
+        apply(&s, Command::Undo);
+        for (id, n) in &before.document.nodes {
+            assert!(Arc::ptr_eq(n, &s.snapshot().document.nodes[id]));
+        }
+        apply(&s, Command::Redo);
+        apply(&s, rect(Some("unrelated")));
+        for (id, n) in &after.document.nodes {
+            assert!(Arc::ptr_eq(n, &s.snapshot().document.nodes[id]));
+        }
+        apply(&s, cmd(json!({"type":"delete_nodes","ids":["a","b"]})));
+        assert!(s.node("g").is_none());
+        assert_eq!(
+            s.dispatch(Origin::Ui, vec![rect(Some("g"))], None).unwrap_err().kind,
+            ErrorKind::DuplicateId
+        );
+        apply(&s, Command::Undo);
+        assert_eq!(s.node("g").unwrap().node.kind.children(), ["a", "b"]);
+    }
+}
+
+#[test]
+fn auto_width_gesture_restores_text_and_rotates_about_measured_center() {
+    let s = Session::new();
+    apply(
+        &s,
+        cmd(
+            json!({"type":"create_node","id":"t","node":{"kind":"text","content":"i","sizing":"auto_width"}}),
+        ),
+    );
+    let initial = s.node("t").unwrap().node;
+    batch(
+        &s,
+        json!([
+            {"type":"begin_gesture","label":"Type"},
+            {"type":"update_node","id":"t","patch":{"content":"a much wider string"}},
+            {"type":"commit_gesture"}
+        ]),
+    );
+    let wide = s.node("t").unwrap().node;
+    assert!(wide.width > initial.width);
+    apply(&s, Command::Undo);
+    assert!(Arc::ptr_eq(&initial, &s.node("t").unwrap().node));
+    apply(&s, Command::Redo);
+    assert!(Arc::ptr_eq(&wide, &s.node("t").unwrap().node));
+    apply(&s, cmd(json!({"type":"rotate_nodes","ids":["t"],"by":90})));
+    let [a, _, b, _] = s.node("t").unwrap().corners;
+    assert!((a.x + b.x - 2. * wide.x - wide.width).abs() < 1e-9);
+    assert!((a.y + b.y - 2. * wide.y - wide.height).abs() < 1e-9);
+}
+
+#[test]
+fn arrange_uses_world_extents_and_batch_independent_group_bounds() {
+    let run = |split| {
+        let s = Session::new();
+        batch(
+            &s,
+            json!([
+                {"type":"create_node","id":"f","node":{"kind":"frame","rotation":30}},
+                {"type":"create_node","id":"a","parent":"f","node":{"kind":"rectangle","width":30,"height":25}},
+                {"type":"create_node","id":"b","node":{"kind":"rectangle","x":120,"width":42,"rotation":27}},
+                {"type":"create_node","id":"c","node":{"kind":"rectangle","x":430,"y":-200}}
+            ]),
+        );
+        let a = s.node("a").unwrap().node;
+        apply(&s, cmd(json!({"type":"align_nodes","ids":["a","c"],"align":"top"})));
+        let moved = s.node("a").unwrap();
+        assert!((moved.bounds.y + 200.).abs() < 1e-9);
+        assert!(moved.node.x != a.x && moved.node.y != a.y);
+        let bounds = || ["a", "b", "c"].map(|id| s.node(id).unwrap().bounds);
+        let old = bounds();
+        apply(&s, cmd(json!({"type":"distribute_nodes","ids":["c","a","b"],"axis":"horizontal"})));
+        let [a, b, c] = bounds();
+        assert_eq!((a, c), (old[0], old[2]));
+        assert!(((b.x - a.x - a.width) - (c.x - b.x - b.width)).abs() < 1e-9);
+        let group = cmd(json!({"type":"group_nodes","ids":["a","b"],"id":"g"}));
+        let align = cmd(json!({"type":"align_nodes","ids":["g","c"],"align":"right"}));
+        if split {
+            apply(&s, group);
+            apply(&s, align);
+        } else {
+            s.dispatch(Origin::Ui, vec![group, align], None).unwrap();
+        }
+        s
+    };
+    let (one, two) = (run(false), run(true));
+    for id in ["a", "b", "c", "g"] {
+        same_corners(one.node(id).unwrap().corners, two.node(id).unwrap().corners);
+    }
 }

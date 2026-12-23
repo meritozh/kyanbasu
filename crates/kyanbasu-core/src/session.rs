@@ -656,7 +656,17 @@ impl Session {
         // Lower against the current draft (including earlier commands in this
         // batch), then apply through the same validation and history path.
         let mut pending: VecDeque<_> = cmds.into_iter().enumerate().collect();
-        let normalize_after = pending.iter().any(|(_, c)| matches!(c, Command::CommitGesture));
+        let normalize = |draft: &mut Draft| {
+            let mut text = self.text.lock();
+            let service = text.get_or_insert_with(TextService::new);
+            let changed = Arc::make_mut(&mut draft.version.doc).normalize(&Default::default(), service);
+            if changed {
+                draft.version.token = draft.next_token;
+                draft.next_token += 1;
+            }
+            changed
+        };
+        let mut needs_fit = false;
         while let Some((i, mut cmd)) = pending.pop_front() {
             if let Some(g) = &draft.state.gesture {
                 let owner = g.origin == origin;
@@ -708,6 +718,10 @@ impl Session {
                 Command::BeginGesture {
                     label: gesture_label,
                 } => {
+                    if needs_fit {
+                        rebuild |= normalize(&mut draft);
+                        needs_fit = false;
+                    }
                     entries.extend(Entry::between(
                         &base,
                         &draft.version,
@@ -729,6 +743,10 @@ impl Session {
                     let start = draft.gesture_start.take().unwrap();
                     let cancel = matches!(cmd, Command::CancelGesture);
                     draft.state.finish_gesture(cancel);
+                    if !cancel && draft.version.token != start.token {
+                        rebuild |= normalize(&mut draft);
+                    }
+                    needs_fit = false;
                     let entry = Entry::between(&start, &draft.version, g.label, g.origin);
                     if cancel {
                         if let Some(entry) = entry {
@@ -799,18 +817,13 @@ impl Session {
                         .map_err(|e| e.at(i))?;
                     draft.version.token = draft.next_token;
                     draft.next_token += 1;
+                    needs_fit = true;
                     rebuild = true;
                 }
             }
         }
-        if (rebuild || normalize_after) && draft.state.gesture.is_none() {
-            let mut text = self.text.lock();
-            let service = text.get_or_insert_with(TextService::new);
-            if Arc::make_mut(&mut draft.version.doc).normalize(&Default::default(), service) {
-                draft.version.token = draft.next_token;
-                draft.next_token += 1;
-                rebuild = true;
-            }
+        if needs_fit && draft.state.gesture.is_none() {
+            rebuild |= normalize(&mut draft);
         }
         if rebuild {
             draft.version.doc.validate().map_err(|e| e.at(count - 1))?;

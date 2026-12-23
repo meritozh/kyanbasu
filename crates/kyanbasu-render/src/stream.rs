@@ -51,7 +51,7 @@ pub(super) struct Stop {
 }
 
 pub(super) struct Batch {
-    pub page: usize,
+    pub page: Option<usize>,
     pub clip: Option<Rect>,
     pub range: Range<u32>,
 }
@@ -110,15 +110,15 @@ impl Stream {
     }
 
     fn push(&mut self, instance: Instance, clip: Option<Rect>) {
-        // Shapes never sample the glyph atlas. Keep them on page zero so a
-        // preceding glyph cannot split or rebind an otherwise shape-only run.
-        let page = (instance.kind == GLYPH).then_some(self.page).unwrap_or(0);
+        // Only glyphs constrain the atlas page of a batch.
+        let page = (instance.kind == GLYPH).then_some(self.page);
         let start = self.instances.len() as u32;
         self.instances.push(instance);
         if let Some(batch) = self.batches.last_mut()
             && batch.clip == clip
-            && batch.page == page
+            && (page.is_none() || batch.page.is_none() || batch.page == page)
         {
+            batch.page = batch.page.or(page);
             batch.range.end += 1;
         } else {
             self.batches.push(Batch {
@@ -150,6 +150,7 @@ impl Stream {
                         stream.push(
                             Instance {
                                 kind: GLYPH,
+                                clip: item.clip.unwrap_or(0),
                                 rect: [
                                     quad.rect[0] - origin[0],
                                     quad.rect[1] - origin[1],
@@ -248,8 +249,17 @@ mod tests {
             None,
         );
         assert_eq!(stream.batches.len(), 1);
-        assert_eq!(stream.batches[0].page, 0);
+        assert_eq!(stream.batches[0].page, None);
         assert_eq!(stream.batches[0].range, 0..2);
+        for kind in [GLYPH, SHAPE, GLYPH] {
+            stream.push(Instance { kind, ..Default::default() }, None);
+        }
+        assert_eq!(stream.batches.len(), 1);
+        assert_eq!(stream.batches[0].page, Some(7));
+        assert_eq!(stream.batches[0].range, 0..5);
+        stream.page = 8;
+        stream.push(Instance { kind: GLYPH, ..Default::default() }, None);
+        assert_eq!(stream.batches.len(), 2);
     }
 }
 

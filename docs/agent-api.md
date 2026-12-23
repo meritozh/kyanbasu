@@ -193,7 +193,7 @@ Document tree with nested `children`. `depth: 1` returns root nodes only.
 
 ### `query_nodes { ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit? }`
 
-Search in document order. All filters are ANDed. `kind` is `frame | rectangle | ellipse | text`. `intersects` is a world
+Search in document order. All filters are ANDed. `kind` is `frame | group | rectangle | ellipse | text`. `intersects` is a world
 `{x,y,width,height}`. Returns `{"nodes":[NodeInfo]}`, where `NodeInfo` is the node's fields plus `bounds` (world rect)
 and `text_metrics` (null for non-text; `{width, height, lines:[{baseline, height, advance, offset}]}` for text). It also
 contains `world_transform`, `world_rotation`, and `corners` in clockwise TL, TR, BR, BL order.
@@ -204,7 +204,9 @@ contains `world_transform`, `world_rotation`, and `corners` in clockwise TL, TR,
 
 ### `get_node { id }`
 
-One `NodeInfo`. An unknown ID returns a `not_found` error.
+One `NodeInfo`. An unknown ID returns a `not_found` error. Both read tools return groups as
+`kind:"group"` with `children` in paint order. Use the derived world `bounds` for geometry.
+The stored group box can lag child edits until the batch or gesture commits.
 
 ### `dispatch { commands, expected_rev?, label? }`
 
@@ -257,7 +259,7 @@ A change of hover target still advances `seq` and updates the canvas. Batches co
 `set_hover` or `pointer_move` without a drag do not occupy ring entries. Poll with the response's top-level
 `seq` even if `changes` is empty. Gaps alone do not require resync. Read `get_editor_state` for current hover.
 
-### `hit_test { x, y, space }`
+### `hit_test { x, y, space, deep? }`
 
 `space` is `view` or `world`. Returns `{"hit": null | {"id": "...", "handle": null | "rotate" | "top_left" | "top" | "top_right" | "right" | "bottom_right" | "bottom" | "bottom_left" | "left"}}`. Same function the mouse uses: resize handles win first, then the four rotate corner zones, then the topmost visible, unlocked node. Rotate zones are quarter-annuli 4–16 view pixels outside the oriented selection corners.
 
@@ -333,17 +335,21 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 
 | Command | Parameters |
 |---|---|
-| `create_node` | `id?`, `parent?` (a frame; omit for a root), `index?`, `node` (below) |
+| `create_node` | `id?`, `parent?` (frame or group, omit for a root), `index?`, `node` (below) |
 | `delete_nodes` | `ids` |
 | `update_node` | `id`, `patch` (below) |
 | `edit_paint` | `id`, `edit` (one operation below) |
 | `move_nodes` | `ids`, `parent?`, `index?`, `preserve_world` (reparent and reorder, preserving rotated world geometry) |
 | `rotate_nodes` | `ids`, `by`, `pivot?` (clockwise degrees in y-down space; default is the union world AABB centre) |
+| `group_nodes` | `ids`, `id?`, `name?` |
+| `ungroup_nodes` | `ids` (groups only) |
+| `align_nodes` | `ids`, `align`, `to?` (`selection` or `parent`) |
+| `distribute_nodes` | `ids`, `axis` (`horizontal` or `vertical`), `spacing?` |
 | `duplicate_nodes` | `ids` |
 | `set_document_name` | `name` |
 
 **`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true) |
-`rectangle` | `ellipse` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
+`group` (read back only, create with `group_nodes`) | `rectangle` | `ellipse` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
 `[tl,tr,br,bl]` (frames and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `shadow`
 (not on text).
 
@@ -444,7 +450,7 @@ failure such as `stale_revision`. Match on `error.kind` and read `error.message`
 |---|---|
 | `"not_found"` | unknown node id |
 | `"locked"` | node or an ancestor is locked |
-| `"invalid_parent"` | parent is not a frame, or is inside the moved subtree |
+| `"invalid_parent"` | parent is neither a frame nor a group, or is inside the moved subtree |
 | `"duplicate_id"` | id is in use or retired |
 | `{"validation":{"path":"opacity"}}` | invalid value; `path` names the field |
 | `"not_in_control"` | external clients must call `begin_work` first. Panel agents must wait for a user message |
@@ -456,6 +462,19 @@ failure such as `stale_revision`. Match on `error.kind` and read `error.message`
 | `"no_active_gesture"` | commit without an owned gesture, including after cancellation, or cancel with no open gesture |
 | `"io"` | file open/save failure |
 | `"not_implemented"` | reserved |
+
+Rotation and arrange commands return `"locked"` for locked targets or ancestors.
+For validation failures, inspect `error.kind.validation.path`.
+
+| Path | Meaning |
+|---|---|
+| `version` | Unsupported file version. For “saved by a newer Kyanbasu”, open with a newer build. |
+| `group` | Groups cannot have fills, stroke, shadow or nonzero corner radii. |
+| `children` | Direct `create_node` of a group or with populated children. Use `group_nodes` or create children separately. |
+| `ids` | Invalid selection, including non-groups for ungroup or fewer than three nodes for automatic distribution (two with explicit spacing). |
+| `to` | Parent alignment requested for a root. |
+| `by`, `pivot` | Rotation angle and world pivot coordinates must be finite. |
+| `spacing` | Explicit spacing must be finite and non-negative. |
 
 `begin_work` returns `busy` during a user gesture. Nested gestures, history and file commands
 are also blocked while a gesture is open. Check `get_editor_state` before retrying a blocked edit.
@@ -486,8 +505,14 @@ or using an explicit non-negative `spacing`. All four commands are undoable docu
 For example, a deterministic agent batch is
 
 ```json
-[{"type":"group_nodes","ids":["card-a","card-b"],"id":"cards"},
- {"type":"align_nodes","ids":["cards"],"align":"center","to":"parent"}]
+{"commands":[
+    {"type":"create_node","id":"board","node":{"kind":"frame","width":400,"height":300}},
+    {"type":"create_node","id":"card-a","parent":"board","node":{"kind":"frame","x":50,"width":100,"height":60}},
+    {"type":"create_node","id":"card-b","parent":"board","node":{"kind":"frame","x":200,"width":100,"height":60}},
+    {"type":"rotate_nodes","ids":["card-a"],"by":45},
+    {"type":"group_nodes","ids":["card-a","card-b"],"id":"cards"},
+    {"type":"align_nodes","ids":["cards"],"align":"middle","to":"parent"}
+]}
 ```
 
 The same JSON is accepted by the CLI as `Kyanbasu --cli call dispatch '<json>'`.
@@ -499,10 +524,12 @@ Translation-only text keeps the four horizontal atlas subpixel bins and snaps it
 two-point-or-more drag from the body of an unselected root frame with children, opens a `Select` gesture. Each move
 replaces the selection with the press-time base plus nodes whose oriented bounding box intersects the marquee. The
 intersection is an OBB/SAT test, so an AABB corner miss does not select a rotated node. Shift keeps the press-time
-selection as the additive base. A click on a frame still selects the frame. `acquire` reports
+selection as the additive base. Groups count as units. A root frame is selected only when fully enclosed,
+otherwise its direct children are candidates. Hidden and locked nodes are excluded. A click on a frame still selects the frame. `acquire` reports
 `{"busy":{"gesture_label":"Select"}}` while the marquee is active. Escape, pointer cancel and lost-pointer-up
 recovery cancel it and restore the press-time selection. Marquee changes never create an undo entry. The viewer input
 surface keeps click and Shift-toggle selection and does not open a marquee.
 
-`hit_test` accepts optional `deep: true`. The default canvas hit promotes a child hit to the outermost group. A
+`hit_test` accepts optional `deep: true`. The default canvas hit promotes a child hit to the outermost group
+that has neither itself nor a descendant selected. Handle hits retain their selected target. A
 double-click enters one level and Cmd-click (or `deep: true`) returns the deepest hit. Shift toggles the promoted id.

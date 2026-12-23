@@ -1,7 +1,7 @@
 import { effect } from "nsh";
-import { Menu, pickSavePath } from "nsh/desktop";
+import { Menu, type MenuItem, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
-import { arrange, canEdit, dispatch, docMeta, history, selection } from "./editor";
+import { arrange, canEdit, canGroup, canUngroup, dispatch, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 async function file(action: "new" | "open" | "save" | "saveAs") {
@@ -27,8 +27,14 @@ async function file(action: "new" | "open" | "save" | "saveAs") {
 }
 
 export function installMenu() {
-  effect(() =>
-    Menu.setApplicationMenu([
+  effect(() => Menu.setApplicationMenu(applicationMenu(selection)));
+}
+
+export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
+  const transform = (type: string, extra: Record<string, unknown>) => {
+    if (canEdit()) dispatch({ type, ids: selectedIds(), ...extra });
+  };
+  return [
       { label: "Kyanbasu", submenu: [{ role: "about" }, { role: "hide" }, { role: "quit" }] },
       {
         label: "File",
@@ -65,23 +71,22 @@ export function installMenu() {
       {
         label: "Arrange",
         submenu: [
-          { label: "Group", shortcut: "cmd+g", disabled: !canEdit() || selection().length < 1, onSelect: () => dispatch({ type: "group_nodes", ids: selection() }) },
-          { label: "Ungroup", shortcut: "cmd+shift+g", disabled: !canEdit() || !selection().length, onSelect: () => dispatch({ type: "ungroup_nodes", ids: selection() }) },
+          { label: "Group", shortcut: "cmd+g", disabled: !canGroup(), onSelect: () => arrange("group_nodes") },
+          { label: "Ungroup", shortcut: "cmd+shift+g", disabled: !canUngroup(), onSelect: () => arrange("ungroup_nodes") },
           { type: "separator" },
-          ...(["left", "center", "right", "top", "middle", "bottom"] as const).map((align) => ({ label: "Align " + align, disabled: !canEdit() || !selection().length, onSelect: () => arrange("align_nodes", { align }) })),
-          ...(["horizontal", "vertical"] as const).map((axis) => ({ label: "Distribute " + axis, disabled: !canEdit() || selection().length < 3, onSelect: () => arrange("distribute_nodes", { axis }) })),
+          ...(["left", "center", "right", "top", "middle", "bottom"] as const).map((align) => ({ label: "Align " + align, disabled: !canEdit() || !selectedIds().length, onSelect: () => transform("align_nodes", { align }) })),
+          ...(["horizontal", "vertical"] as const).map((axis) => ({ label: "Distribute " + axis, disabled: !canEdit() || selectedIds().length < 3, onSelect: () => transform("distribute_nodes", { axis }) })),
           {
             label: "Rotate 90° CW",
-            disabled: !canEdit() || selection().length === 0,
-            onSelect: () => dispatch({ type: "rotate_nodes", ids: selection(), by: 90 }),
+            disabled: !canEdit() || selectedIds().length === 0,
+            onSelect: () => transform("rotate_nodes", { by: 90 }),
           },
           {
             label: "Rotate 90° CCW",
-            disabled: !canEdit() || selection().length === 0,
-            onSelect: () => dispatch({ type: "rotate_nodes", ids: selection(), by: -90 }),
+            disabled: !canEdit() || selectedIds().length === 0,
+            onSelect: () => transform("rotate_nodes", { by: -90 }),
           },
         ],
       },
-    ]),
-  );
+  ];
 }

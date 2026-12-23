@@ -691,7 +691,7 @@ fn rounded_rotated_frame_clips_child_at_corner() {
         100,
     );
     assert_eq!(pixel(&raw, 100, 50, 50)[3], 255);
-    assert_eq!(pixel(&raw, 100, 27, 27)[3], 0);
+    assert_eq!(pixel(&raw, 100, 35, 21)[3], 0);
 }
 
 #[test]

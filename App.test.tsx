@@ -1,5 +1,6 @@
 import { expect, open, test, type App } from "nsh/test";
 import { Kyanbasu } from "kyanbasu-native";
+import { applicationMenu } from "./src/store/menu";
 import type { Node } from "./src/store/editor";
 
 function dispatch(...commands: object[]) {
@@ -216,6 +217,88 @@ test("one undo restores both stroke widths and keeps an intervening paint change
   expect(app.dialogs()).toEqual([]);
 });
 
+// Headless nsh exposes application shortcuts, but only context menus support chooseMenuItem.
+function chooseMenu(label: string, ids: string[]) {
+  for (const menu of applicationMenu(() => ids)) {
+    if (!("submenu" in menu)) continue;
+    for (const item of menu.submenu ?? []) {
+      if (item && "label" in item && item.label === label && item.onSelect && !item.disabled)
+        return item.onSelect();
+    }
+  }
+  throw new Error("Missing or disabled menu item " + label);
+}
+
+test("Arrange menu and Inspector act on the selection", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 960 });
+  dispatch({ type: "new_document" });
+  const ids = ["box", "dot", "end"];
+  dispatch(...ids.map((id, i) => ({
+    type: "create_node", id, node: { kind: "rectangle", name: id, x: i * i * 50, y: i * i * 50, width: 20, height: 20 },
+  })));
+  await app.waitFor("box");
+  chooseMenu("Select All", []);
+  await app.waitFor("3 selected");
+  for (const menu of [false, true]) {
+    for (const axis of ["horizontal", "vertical"]) {
+      const label = "Distribute " + axis;
+      if (menu) chooseMenu(label, ids);
+      else await app.press("label:" + label);
+      expect(node("dot")[axis === "horizontal" ? "x" : "y"]).toBe(100);
+      dispatch({ type: "undo" });
+    }
+    for (const [i, align] of ["left", "center", "right", "top", "middle", "bottom"].entries()) {
+      if (menu) chooseMenu("Align " + align, ids);
+      else await app.press("label:" + align);
+      expect(node("dot")[i < 3 ? "x" : "y"]).toBe((i % 3) * 100);
+      dispatch({ type: "undo" });
+    }
+  }
+  chooseMenu("Rotate 90° CW", ids);
+  expect(node().rotation).toBe(90);
+  chooseMenu("Rotate 90° CCW", ids);
+  expect(node().rotation).toBe(0);
+  expect(app.dialogs()).toEqual([]);
+});
+
+test("Inspector and cmd+g group editable members and ungroup only selected groups", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 960 });
+  await app.waitFor("Untitled");
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "box", node: { kind: "rectangle", name: "Box" } },
+    { type: "create_node", id: "art", node: { kind: "frame" } },
+    { type: "create_node", id: "dot", parent: "art", node: { kind: "ellipse" } },
+    { type: "create_node", id: "other", node: { kind: "rectangle", name: "Other" } },
+    { type: "update_node", id: "art", patch: { locked: true } },
+  );
+  for (const shortcut of [false, true]) {
+    dispatch({ type: "set_selection", ids: ["box", "art", "dot"] });
+    await app.waitFor("label:Other");
+    await app.waitFor("3 selected");
+    expect(app.enabled("label:Ungroup")).toBe(false);
+    if (shortcut) await app.keyboard.press("cmd+g");
+    else await app.press("label:Group");
+    expect(app.dialogs()).toEqual([]);
+    await app.waitFor("label:Expand Group");
+    const group = node().parent!;
+    expect(node(group).kind).toBe("group");
+    expect(node("art").parent).toBeNull();
+    expect(node("dot").parent).toBe("art");
+    expect(app.enabled("label:Ungroup")).toBe(true);
+    await app.press("label:Expand Group");
+    await app.waitFor("label:Box");
+    await app.press("label:Toggle selection Other");
+    await app.waitFor("2 selected");
+    if (shortcut) await app.keyboard.press("cmd+shift+g");
+    else await app.press("label:Ungroup");
+    await app.waitUntil(() => !app.shows("label:Collapse Group"));
+    expect(node().parent).toBeNull();
+    expect(node(group)).toBeNull();
+  }
+  expect(app.dialogs()).toEqual([]);
+});
+
 test("agent picker, read-only inspection and Stop with the panel hidden", async () => {
   const app = await open("./App.tsx", { platform: "macos", width: 1120, height: 600 });
   await app.waitFor("label:Choose agent");
@@ -241,12 +324,14 @@ test("agent picker, read-only inspection and Stop with the panel hidden", async 
   await app.waitFor("label:X");
   expect(app.value("label:X")).toBe("12");
   for (const label of ["Frame", "Undo", "Rename layer", "Lock Box", "Hide Box", "Name", "X", "Rotation °",
-    "Scrub opacity", "Add fill", "Solid", "Add stroke", "Turn on"]) {
+    "Group", "Ungroup", "left", "center", "right", "top", "middle", "bottom",
+    "Distribute horizontal", "Distribute vertical", "Scrub opacity", "Add fill", "Solid", "Add stroke", "Turn on"]) {
     expect(app.enabled("label:" + label)).toBe(false);
   }
   app.onDialog(() => "OK");
-  for (const shortcut of ["cmd+n", "cmd+o", "cmd+z"]) await app.keyboard.press(shortcut);
+  for (const shortcut of ["cmd+n", "cmd+o", "cmd+z", "cmd+g", "cmd+shift+g"]) await app.keyboard.press(shortcut);
   expect(app.dialogs()).toEqual([]);
+  expect(node().parent).toBe("art");
   await app.keyboard.press("cmd+s");
   expect(app.dialogs().length).toBe(1);
   await app.press("label:Agent");

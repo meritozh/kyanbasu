@@ -4,6 +4,7 @@ const paths = {
   select: "M4 3l16 8-7 2-2 7z",
   rectangle: "M4 4h16v16H4z",
   ellipse: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z",
+  group: "M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5M7 7h10v10H7z",
   frame: "M7 2v20M17 2v20M2 7h20M2 17h20",
   text: "M4 7V4h16v3M12 4v16M8 20h8",
   hand: "M6 13V6a2 2 0 0 1 4 0v5-7a2 2 0 0 1 4 0v7-5a2 2 0 0 1 4 0v6-3a1.5 1.5 0 0 1 3 0v6a7 7 0 0 1-7 7h-2q-3 0-5-3l-5-7q0-3 4 1Z",

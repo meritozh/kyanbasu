@@ -124,7 +124,6 @@ pub enum NodeKind {
         #[serde(default = "yes")]
         clip_content: bool,
     },
-    #[schemars(skip)]
     Group {
         #[serde(default)]
         children: Vec<NodeId>,

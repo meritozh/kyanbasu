@@ -34,7 +34,7 @@ struct Drag {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
-pub(crate) enum Action {
+enum Action {
     Pan,
     Marquee {
         start_world: Point,
@@ -57,7 +57,6 @@ pub(crate) enum Action {
     },
     Transform {
         nodes: Vec<Target>,
-        bounds: Rect,
         #[serde(skip)]
         #[schemars(skip)]
         box_transform: Affine,
@@ -72,7 +71,6 @@ pub(crate) enum Action {
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 struct Target {
     id: NodeId,
-    rect: Rect,
     local: Point,
     #[serde(skip)]
     #[schemars(skip)]
@@ -290,7 +288,7 @@ impl EditorState {
                         drag.update(drag.last, modifiers.shift, modifiers.alt, false, doc, scene, &mut out)?;
                     }
                 } else if down {
-                    self.shortcut(&key, doc, &mut out)?;
+                    self.shortcut(&key, doc, scene, &mut out)?;
                 }
             }
         }
@@ -311,8 +309,12 @@ impl EditorState {
         }
     }
 
-    fn shortcut(&self, key: &str, doc: &Document, out: &mut Vec<Command>) -> ResultOf<()> {
-        if self.input.modifiers.meta && key == "a" {
+    fn shortcut(&self, key: &str, doc: &Document, scene: &Scene, out: &mut Vec<Command>) -> ResultOf<()> {
+        let m = self.input.modifiers;
+        if m.ctrl || (m.meta && (m.alt || m.shift || key != "a")) {
+            return Ok(());
+        }
+        if m.meta {
             let parent = self.selection.first().and_then(|id| doc.get(id).ok()).and_then(|n| n.parent.clone());
             let ids = if let Some(parent) = parent {
                 doc.get(&parent)?.kind.children().to_vec()
@@ -323,16 +325,22 @@ impl EditorState {
             out.push(select(ids));
             return Ok(());
         }
-        if self.input.modifiers.alt {
-            if self.input.modifiers.shift && matches!(key, "h" | "v") {
-                out.push(Command::DistributeNodes { ids: self.selection.clone(), axis: if key == "h" { DistributionAxis::Horizontal } else { DistributionAxis::Vertical }, spacing: None });
+        if m.alt {
+            let ids: Vec<_> = self.selection.iter().filter(|id| !scene.locked(id)).cloned().collect();
+            if ids.is_empty() { return Ok(()); }
+            let ids = doc.top_level(&ids)?;
+            if m.shift {
+                if ids.len() < 3 || !matches!(key, "h" | "v") { return Ok(()); }
+                out.push(Command::DistributeNodes { ids, axis: if key == "h" { DistributionAxis::Horizontal } else { DistributionAxis::Vertical }, spacing: None });
                 return Ok(());
             }
             let align = match key { "a" => Some(Align::Left), "d" => Some(Align::Right), "w" => Some(Align::Top), "s" => Some(Align::Bottom), "h" => Some(Align::Center), "v" => Some(Align::Middle), _ => None };
-            if let Some(align) = align {
-                out.push(Command::AlignNodes { ids: self.selection.clone(), align, to: None });
-                return Ok(());
+            if let Some(align) = align
+                && (ids.len() > 1 || doc.get(&ids[0])?.parent.is_some())
+            {
+                out.push(Command::AlignNodes { ids, align, to: None });
             }
+            return Ok(());
         }
         let tool = match key {
             "v" => Tool::Select,
@@ -359,9 +367,10 @@ impl EditorState {
                 };
                 for id in doc.top_level(&self.selection)? {
                     let n = doc.get(&id)?;
+                    let delta = parent_inverse(scene, doc, &id)?.linear_apply(Vec2 { x: dx, y: dy });
                     let patch = NodePatch {
-                        x: Some(n.x + dx),
-                        y: Some(n.y + dy),
+                        x: Some(n.x + delta.x),
+                        y: Some(n.y + delta.y),
                         ..Default::default()
                     };
                     out.push(Command::UpdateNode { id, patch });
@@ -413,15 +422,13 @@ impl EditorState {
                 },
             ),
             Tool::Select => {
-                let raw_hit = scene.hit_deep(self, p);
-                let Some(Hit { id: raw_id, handle }) = raw_hit.clone() else {
+                let Some(Hit { id, handle }) = scene.press_hit(self, p, self.input.modifiers.meta, clicks == 2) else {
                     self.input.drag = Some(Drag { start, last: start, camera: self.camera, action: Action::Marquee {
                         start_world: p, current_world: p, press_selection: self.selection.clone(), base_selection: self.input.modifiers.shift.then(|| self.selection.clone()).unwrap_or_default(), click: None, active: false,
                     }});
                     out.push(Command::BeginGesture { label: "Select".into() });
                     return Ok(());
                 };
-                let id = promote_hit(doc, &raw_id, self.input.modifiers.meta, clicks >= 2);
                 if handle.is_none() && self.input.modifiers.shift {
                     out.push(Command::SetSelection {
                         ids: vec![id],
@@ -433,7 +440,7 @@ impl EditorState {
                 let body_marquee = handle.is_none()
                     && !selected
                     && doc.get(&id)?.parent.is_none()
-                    && !doc.get(&id)?.kind.children().is_empty();
+                    && matches!(&doc.get(&id)?.kind, NodeKind::Frame { children, .. } if !children.is_empty());
                 if body_marquee {
                     out.push(select(vec![id.clone()]));
                     self.input.drag = Some(Drag { start, last: start, camera: self.camera, action: Action::Marquee {
@@ -457,10 +464,12 @@ impl EditorState {
                     vec![id.clone()]
                 };
                 let top_ids = doc.top_level(&ids)?;
-                let mut transform_ids = top_ids.clone();
-                if handle.is_some() {
-                    for key in &top_ids {
-                        collect_descendants(doc, key, &mut transform_ids);
+                let mut transform_ids = vec![];
+                for key in &top_ids {
+                    if handle.is_some() && handle != Some(Handle::Rotate) {
+                        resize_targets(doc, key, &mut transform_ids);
+                    } else {
+                        transform_ids.push(key.clone());
                     }
                 }
                 let mut nodes = vec![];
@@ -468,7 +477,6 @@ impl EditorState {
                     if scene.locked(&key) { continue; }
                     let n = doc.get(&key)?;
                     nodes.push(Target {
-                        rect: scene.rect(&key)?,
                         local: Point { x: n.x, y: n.y },
                         id: key.clone(),
                         transform: scene.transform(&key)?,
@@ -501,7 +509,6 @@ impl EditorState {
                     if handle.is_some() { "Resize" } else { "Move" },
                     Action::Transform {
                         nodes,
-                        bounds,
                         box_transform: box_bounds.transform,
                         box_size: box_bounds.size,
                         handle,
@@ -534,10 +541,14 @@ fn selectable(doc: &Document, id: &str) -> bool {
     true
 }
 
-fn collect_descendants(doc: &Document, id: &str, out: &mut Vec<NodeId>) {
-    for child in doc.nodes[id].kind.children() {
-        out.push(child.clone());
-        collect_descendants(doc, child, out);
+// Groups fit at commit. Frames resize as units and keep child-local geometry.
+fn resize_targets(doc: &Document, id: &NodeId, out: &mut Vec<NodeId>) {
+    if let NodeKind::Group { children } = &doc.nodes[id].kind {
+        for child in children {
+            resize_targets(doc, child, out);
+        }
+    } else {
+        out.push(id.clone());
     }
 }
 
@@ -619,7 +630,6 @@ impl Drag {
             }
             Action::Transform {
                 nodes,
-                bounds,
                 box_transform,
                 box_size,
                 handle,
@@ -635,7 +645,7 @@ impl Drag {
                 *moved = true;
                 if let Some(h) = *handle
                     && h != Handle::Rotate
-                    && nodes.len() == 1
+                    && nodes.len() == 1 && nodes[0].transform == *box_transform && nodes[0].size == *box_size
                 {
                     let target = &nodes[0];
                     let n = doc.get(&target.id)?;
@@ -666,39 +676,16 @@ impl Drag {
                     }
                     return Ok(());
                 }
-                let r = match *handle {
-                    None => Rect {
-                        x: bounds.x + x,
-                        y: bounds.y + y,
-                        ..*bounds
-                    },
-                    Some(h) => resized(*bounds, h, x, y, shift),
-                };
-                let (sx, sy) = (r.width / bounds.width, r.height / bounds.height);
                 for target in nodes {
-                    let a = target.rect;
+                    let delta = target.parent_inv.linear_apply(Vec2 { x, y });
                     let n = doc.get(&target.id)?;
-                    let mut patch = NodePatch {
-                        x: Some(target.local.x + (r.x - bounds.x) + (a.x - bounds.x) * (sx - 1.)),
-                        y: Some(target.local.y + (r.y - bounds.y) + (a.y - bounds.y) * (sy - 1.)),
+                    let patch = NodePatch {
+                        x: Some(target.local.x + delta.x),
+                        y: Some(target.local.y + delta.y),
                         ..Default::default()
                     };
-                    if handle.is_some() {
-                        patch.width = Some((a.width * sx).max(0.01));
-                        patch.height = Some((a.height * sy).max(0.01));
-                        if matches!(n.kind, NodeKind::Text { .. }) {
-                            patch.sizing = Some(TextSizing::Fixed);
-                        }
-                    }
-                    if patch.x != Some(n.x)
-                        || patch.y != Some(n.y)
-                        || patch.width.is_some_and(|v| v != n.width)
-                        || patch.height.is_some_and(|v| v != n.height)
-                    {
-                        out.push(Command::UpdateNode {
-                            id: target.id.clone(),
-                            patch,
-                        });
+                    if patch.x != Some(n.x) || patch.y != Some(n.y) {
+                        out.push(Command::UpdateNode { id: target.id.clone(), patch });
                     }
                 }
             }
@@ -708,14 +695,12 @@ impl Drag {
 }
 
 fn parent_inverse(scene: &Scene, doc: &Document, id: &str) -> ResultOf<Affine> {
-    let n = doc.get(id)?;
-    let world = scene.transform(id)?;
-    let (width, height) = scene.size(id)?;
-    let local = Affine::translate(n.x + width / 2., n.y + height / 2.)
-        .mul(Affine::rotate_deg(n.rotation))
-        .mul(Affine::translate(-width / 2., -height / 2.));
-    let parent_world = world.mul(local.inverse().ok_or_else(|| DispatchError::new(ErrorKind::Validation { path: "transform".into() }, "singular transform"))?);
-    parent_world.inverse().ok_or_else(|| DispatchError::new(ErrorKind::Validation { path: "transform".into() }, "singular transform"))
+    inverse_for_parent(scene, doc.get(id)?.parent.as_deref())
+}
+
+fn inverse_for_parent(scene: &Scene, parent: Option<&str>) -> ResultOf<Affine> {
+    let Some(id) = parent else { return Ok(Affine::IDENTITY); };
+    scene.transform(id)?.inverse().ok_or_else(|| DispatchError::invalid("transform", "singular transform"))
 }
 
 fn rotated_resize_patch(
@@ -810,21 +795,6 @@ fn select(ids: Vec<NodeId>) -> Command {
     }
 }
 
-fn promote_hit(doc: &Document, id: &NodeId, deepest: bool, double_click: bool) -> NodeId {
-    if deepest { return id.clone(); }
-    let mut chain = vec![id.clone()];
-    let mut parent = doc.nodes.get(id).and_then(|n| n.parent.clone());
-    while let Some(p) = parent {
-        chain.push(p.clone());
-        parent = doc.nodes.get(&p).and_then(|n| n.parent.clone());
-    }
-    let groups: Vec<_> = chain.iter().filter(|key| matches!(doc.nodes[*key].kind, NodeKind::Group { .. })).cloned().collect();
-    let Some(outer) = groups.last() else { return id.clone(); };
-    if !double_click { return outer.clone(); }
-    // A double click enters one level into the outermost group.
-    chain.iter().rev().skip_while(|key| *key != outer).nth(1).cloned().unwrap_or_else(|| id.clone())
-}
-
 fn create(
     tool: Tool,
     r: Rect,
@@ -832,11 +802,8 @@ fn create(
     scene: &Scene,
     out: &mut Vec<Command>,
 ) -> ResultOf<()> {
-    let origin = parent
-        .as_deref()
-        .map(|id| scene.rect(id))
-        .transpose()?
-        .unwrap_or_default();
+    let inverse = inverse_for_parent(scene, parent.as_deref())?;
+    let centre = inverse.apply(Point { x: r.x + r.width / 2., y: r.y + r.height / 2. });
     let kind = match tool {
         Tool::Frame => NodeKind::Frame {
             children: vec![],
@@ -864,8 +831,9 @@ fn create(
     let node = NodeInit {
         kind,
         name: format!("{tool:?}"),
-        x: r.x - origin.x,
-        y: r.y - origin.y,
+        x: centre.x - r.width / 2.,
+        y: centre.y - r.height / 2.,
+        rotation: inverse.rotation_deg(),
         width: r.width,
         height: r.height,
         fills: vec![Paint::Solid {

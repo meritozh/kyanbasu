@@ -320,3 +320,45 @@ fn horizontal_bins_move_ink_by_quarter_pixels() {
         assert!((pair[1] - pair[0] - 0.25).abs() < 0.03, "{centers:?}");
     }
 }
+
+#[test]
+fn glyphs_obey_rotated_clip_with_oversized_corner_radius() {
+    let session = Session::new();
+    session
+        .dispatch(
+            Origin::Ui,
+            vec![
+                Command::SetViewportSize { width: 100., height: 100. },
+                create(
+                    "frame",
+                    None,
+                    NodeInit {
+                        x: 25.,
+                        y: 25.,
+                        width: 50.,
+                        height: 50.,
+                        rotation: 45.,
+                        corner_radius: [100.; 4],
+                        fills: vec![],
+                        kind: NodeKind::Frame { clip_content: true, children: vec![] },
+                        ..Default::default()
+                    },
+                ),
+                create("ink", Some("frame"), text("MMMMMMMMMMMM", -40., 7., 32.)),
+            ],
+            None,
+        )
+        .unwrap();
+    let Some(mut export) = exporter(&session) else { return };
+    let raw = read(export.gpu().unwrap(), &session, 1., TextureFormat::Rgba8Unorm, 100, 100);
+    let mut ink = 0;
+    for y in 0..100 {
+        for x in 0..100 {
+            if pixel(&raw, 100, x, y)[3] > 0 {
+                ink += 1;
+                assert!((x as f64 - 49.5).hypot(y as f64 - 49.5) < 26., "leak at {x},{y}");
+            }
+        }
+    }
+    assert!(ink > 100);
+}

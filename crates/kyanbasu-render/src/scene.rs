@@ -307,9 +307,11 @@ impl SceneRenderer {
                 if w == 0 || h == 0 {
                     continue;
                 }
-                if page != Some(batch.page) {
-                    scene.set_bind_group(1, self.atlas.binding(batch.page), &[]);
-                    page = Some(batch.page);
+                // The pipeline requires a binding even for an initial shape-only draw.
+                let required = batch.page.or(page).unwrap_or(0);
+                if page != Some(required) {
+                    scene.set_bind_group(1, self.atlas.binding(required), &[]);
+                    page = Some(required);
                 }
                 scene.set_scissor_rect(x, y, w, h);
                 scene.draw(0..6, batch.range.clone());
