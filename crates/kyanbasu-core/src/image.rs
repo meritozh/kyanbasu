@@ -67,6 +67,10 @@ impl ImageStore {
         self.0.read().get(hash).cloned()
     }
 
+    pub(crate) fn prune(&self, live: &std::collections::HashSet<&String>) {
+        self.0.write().retain(|hash, _| live.contains(hash));
+    }
+
     pub(crate) fn merge(&self, other: Self) {
         let mut map = self.0.write();
         for (hash, data) in other.0.into_inner() {

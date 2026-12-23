@@ -92,25 +92,29 @@ fn embedded_images_are_file_local_and_history_reachable() {
         json!({"type":"create_node","id":"r","node":{"kind":"rectangle","fills":[paint,paint]}});
     assert!(run(&Session::new(), create.clone()).is_err());
     run(&s, create).unwrap();
-    let save = || {
+    let save = |present: bool| {
         run(&s, json!({"type":"save","path":path})).unwrap();
         let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(file["images"].as_object().unwrap().len(), 1);
+        assert!(s.images().get(&unused).is_none());
+        assert!(s.images().get(&h).is_some());
+        assert_eq!(file["images"].as_object().map_or(0, |table| table.len()), usize::from(present));
         assert!(file["images"].get(&unused).is_none());
-        assert!(file["images"][&h].is_string());
+        assert_eq!(file["images"][&h].is_string(), present);
         file
     };
     run(&s, json!({"type":"undo"})).unwrap();
-    save();
+    save(false);
     run(&s, json!({"type":"redo"})).unwrap();
-    let file = save();
+    let file = save(true);
     let reopened = Session::new();
     let open = json!({"type":"open","path":path});
     run(&reopened, open.clone()).unwrap();
     assert_eq!(reopened.snapshot().document, s.snapshot().document);
     assert_eq!(reopened.images().get(&h).unwrap().encoded, png(1));
     run(&s, json!({"type":"delete_nodes","ids":["r"]})).unwrap();
-    save();
+    save(false);
+    run(&s, json!({"type":"undo"})).unwrap();
+    assert_eq!(s.snapshot().document, reopened.snapshot().document);
     let before = reopened.snapshot();
     for table in [
         json!({}),
@@ -211,4 +215,30 @@ fn visual_bounds_include_path_miter_and_group_blur() {
     )
     .unwrap();
     assert_eq!(s.snapshot().visual_bounds("g").unwrap(), ring);
+}
+
+#[test]
+fn centered_mesh_strokes_include_miters_even_with_inside_alignment() {
+    for mut node in [
+        json!({"kind":"path","path":"M0 0H50V50Z"}),
+        json!({"kind":"rectangle"}),
+    ] {
+        let session = Session::new();
+        let mut stroke = Stroke {
+            width: 8.,
+            join: StrokeJoin::Miter,
+            miter_limit: 3.,
+            ..Default::default()
+        };
+        if node["kind"] == "rectangle" {
+            stroke.dash = vec![8., 4.];
+        }
+        node["stroke"] = json!(stroke);
+        run(&session, json!({"type":"create_node","id":"r","node":node})).unwrap();
+        let snap = session.snapshot();
+        let bounds = snap.node("r").unwrap().bounds;
+        let visual = snap.visual_bounds("r").unwrap();
+        assert_eq!(visual.x, bounds.x - 12.);
+        assert_eq!(visual.width, bounds.width + 24.);
+    }
 }

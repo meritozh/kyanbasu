@@ -214,12 +214,15 @@ fn layer_bounds(n: &Node, r: Rect) -> Rect {
 fn effect_bounds(n: &Node, transform: Affine, r: Rect) -> Rect {
     let stroke = n.stroke.as_ref().map_or(0., |s| {
         let half = f64::from(s.width) * 0.5;
+        // Lyon tessellates both paths and dashed primitives about the centerline.
+        let mesh = matches!(n.kind, NodeKind::Path { .. }) || !s.dash.is_empty();
         let extent = match s.align {
+            _ if mesh => half,
             StrokeAlign::Inside => 0.,
             StrokeAlign::Center => half,
             StrokeAlign::Outside => half * 2.,
         };
-        if s.join == StrokeJoin::Miter && matches!(n.kind, NodeKind::Path { .. }) {
+        if mesh && s.join == StrokeJoin::Miter {
             extent * f64::from(s.miter_limit.max(1.))
         } else {
             extent

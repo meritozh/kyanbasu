@@ -356,3 +356,64 @@ fn nested_layer_blur_respects_ancestor_clip() {
         assert!((5..64).contains(&a(84)));
     });
 }
+
+#[test]
+fn odd_backdrop_edges_preserve_opaque_color() {
+    // At 1x the padded capture starts at (1, 1), leaving 159 x 159 texels.
+    let session = scene(vec![
+        create("base", None, rect(0., 0., 160., 160.)),
+        create(
+            "glass",
+            None,
+            NodeInit {
+                fills: vec![],
+                background_blur: blur(40.),
+                ..rect(61., 61., 100., 100.)
+            },
+        ),
+    ]);
+    check(&session, |raw, s| {
+        let last = 160 * s - 1;
+        assert_eq!(pixel(raw, 160 * s, last, last)[3], 255);
+    });
+}
+
+#[test]
+fn frosted_glass_excludes_its_own_shadow() {
+    for path in [false, true] {
+        let mut glass = NodeInit {
+            fills: vec![],
+            shadow: Some(DropShadow {
+                x: 20.,
+                color: "#000000ff".into(),
+                ..shadow()
+            }),
+            background_blur: blur(12.),
+            ..rect(30., 30., 80., 80.)
+        };
+        if path {
+            glass.kind = NodeKind::Path {
+                path: "M0 0H80V80H0Z".into(),
+                fill_rule: FillRule::EvenOdd,
+            };
+            glass.fills = vec![solid("#ffffff80")];
+            glass.layer_blur = blur(2.);
+        }
+        let session = scene(vec![
+            create(
+                "base",
+                None,
+                NodeInit {
+                    fills: vec![solid("#ffffffff")],
+                    ..rect(0., 0., 160., 160.)
+                },
+            ),
+            create("glass", None, glass),
+        ]);
+        check(&session, |raw, s| {
+            let red = |x| pixel(raw, 160 * s, x * s, 70 * s)[0];
+            assert!(red(70) >= 250, "interior {}", red(70));
+            assert!(red(120) < 180, "exterior {}", red(120));
+        });
+    }
+}

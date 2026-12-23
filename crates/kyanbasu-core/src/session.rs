@@ -521,17 +521,15 @@ impl Session {
                     });
                 }
                 Command::Save { path } => {
-                    let (path, document, refs) = {
+                    let (path, document) = {
                         let mut editor = self.editor.lock();
                         self.check_gate(&mut editor, &origin, &cmds)?;
                         let path = path
                             .or_else(|| editor.current.meta.path.clone())
                             .ok_or_else(|| DispatchError::invalid("path", "save needs a path"))?;
-                        let refs = editor.undo.iter().chain(&editor.redo)
-                            .flat_map(Entry::image_refs).cloned().collect();
-                        (path, editor.current.save_document(&origin), refs)
+                        (path, editor.current.save_document(&origin))
                     };
-                    document.save(&path, &self.images, refs)?;
+                    document.save(&path, &self.images)?;
                     return self.with_editor(|editor| {
                         self.check_gate(editor, &origin, &cmds)?;
                         if !Arc::ptr_eq(&editor.current.save_document(&origin), &document) {
@@ -540,14 +538,29 @@ impl Session {
                                 "document changed while saving",
                             ));
                         }
-                        self.apply_locked_prepared(
+                        // A viewer save must not evict an agent's pending import.
+                        let viewer = !matches!(origin, Origin::Agent { .. })
+                            && matches!(editor.current.state.control, Controller::Agent(_));
+                        let result = self.apply_locked_prepared(
                             editor,
                             origin,
                             cmds,
                             expected_rev,
                             label,
                             Some(PreparedFile::Save { path, document }),
-                        )
+                        )?;
+                        if !viewer {
+                            let draft = &editor.current;
+                            let live = std::iter::once(&draft.version)
+                                .chain(&draft.gesture_start)
+                                .chain(draft.state.text_edit.iter().map(|edit| &edit.base))
+                                .flat_map(|v| v.doc.nodes.values())
+                                .flat_map(|node| node.image_refs())
+                                .chain(editor.undo.iter().chain(&editor.redo).flat_map(Entry::image_refs))
+                                .collect();
+                            self.images.prune(&live);
+                        }
+                        Ok(result)
                     });
                 }
                 _ => {}

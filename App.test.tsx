@@ -548,6 +548,13 @@ test("Insert Image creates and selects an undoable rectangle", async () => {
   await app.waitFor("image");
   dispatch({ type: "undo" });
   await app.waitFor("editable 0");
+  expect(Kyanbasu.testAcquire("Insert menu")).toBe(true);
+  await app.waitFor("viewer 0");
+  await app.rightClick("id:probe");
+  expect(app.menu()!.find((item) => item.label === "Insert > Image…")?.disabled).toBe(true);
+  await app.closeMenu();
+  Kyanbasu.stop();
+  await app.waitFor("editable 0");
 });
 
 test("image replacement keeps scale and opacity, undoes and respects control", async () => {

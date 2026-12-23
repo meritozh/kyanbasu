@@ -572,7 +572,12 @@ For validation failures, inspect `error.kind.validation.path`.
 | Path | Meaning |
 |---|---|
 | `version` | Unsupported file version. For “saved by a newer Kyanbasu”, open with a newer build. |
-| `group` | Groups cannot have fills, stroke, shadow or nonzero corner radii. |
+| `group` | Groups cannot have fills, stroke, shadow, background blur or nonzero corner radii. |
+| `layer_blur`, `background_blur` | Radius must be finite and in 0–256. |
+| `image`, `image.hash` | Invalid image reference, missing blob or embedded bytes that do not match their hash. |
+| `image.opacity`, `image.transform` | Opacity outside 0–1 or non-finite transform entries. |
+| `image.size`, `image.dimensions` | Encoded image exceeds 32 MiB or dimensions fall outside 1–8192 pixels per side. |
+| `image.format`, `image.data` | Unsupported format (only PNG and JPEG), invalid base64 or undecodable data. |
 | `children` | Direct `create_node` of a group or with populated children. Use `group_nodes` or create children separately. |
 | `id` | Node ID must be 1–64 ASCII alphanumeric, `_` or `-` characters, or a text command targeted a non-text node. |
 | `ids` | Invalid selection, including non-groups for ungroup, non-rectangles/ellipses for `flatten_nodes`, or fewer than three nodes for automatic distribution (two with explicit spacing). |
@@ -596,10 +601,10 @@ layout failures, `io` for PNG write failures and `internal` for a failed worker 
 {"error":{"kind":"export","message":"invalid region or scale"}}
 ```
 
-### M1a rotation and export notes
+### Rotation and export notes
 
 Dragging a `rotate` handle opens one `Rotate` gesture and creates one undo entry. Rotation is clockwise degrees in y-down space around the oriented box centre. Shift snaps a single node's local rotation angle, or a multi-selection delta, to 15 degrees. A rotated single-node resize projects the pointer into local axes and keeps the opposite handle fixed. Multi-node resize keeps uniform and 90-degree-relative members exact. Other relative angles use the approximation `w' = w·hypot(sx·cosφ, sy·sinφ)` and `h' = h·hypot(sx·sinφ, sy·cosφ)` with rotation unchanged, so no skew is introduced.
-Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. `export_png` for a rotated node uses the axis-aligned bounds of its four transformed corners.
+Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. For a node region, `export_png` crops to world-space `visual_bounds`, including stroke extent, shadows and layer blur.
 
 ### Groups and arrange
 

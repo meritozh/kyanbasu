@@ -14,7 +14,9 @@ pub(super) enum Op {
         radius: f32,
         clip: u32,
     },
-    Pop,
+    Pop {
+        exclude: Option<Range<usize>>,
+    },
     Backdrop {
         bounds: Rect,
         radius: f32,
@@ -278,7 +280,7 @@ impl Stream {
                     stream.ops.push(Op::Draw(pending..stream.batches.len()));
                 }
                 for _ in active.drain(common..) {
-                    stream.ops.push(Op::Pop);
+                    stream.ops.push(Op::Pop { exclude: None });
                 }
                 for n in &chain[common..] {
                     active.push(n.id.as_str());
@@ -294,7 +296,7 @@ impl Stream {
             }
             let isolated = active.last().is_some_and(|id| *id == node.id);
             let opacity = if isolated { 1. } else { node.opacity };
-            stream.item(
+            let analytic = stream.item(
                 device,
                 cache,
                 &mut current,
@@ -306,6 +308,7 @@ impl Stream {
             );
             if special {
                 let end = stream.batches.len();
+                let mut exclude = None;
                 let mut mask = pending..end;
                 if backdrop > 0. {
                     if item.text.is_none() {
@@ -333,6 +336,18 @@ impl Stream {
                         }
                         mask = end..stream.batches.len();
                     }
+                    let backdrop_index = stream.ops.len() - usize::from(isolated);
+                    // Composite only the exterior shadow. Sampling it into the
+                    // backdrop would darken the glass even if drawn first.
+                    if analytic || shadow.is_some() {
+                        exclude = Some(mask.clone());
+                        stream.ops.push(Op::Push {
+                            bounds: snapshot.visual_bounds(&node.id).unwrap(),
+                            opacity: 1.,
+                            radius: 0.,
+                            clip,
+                        });
+                    }
                     let op = Op::Backdrop {
                         bounds: item.aabb,
                         radius: backdrop,
@@ -340,9 +355,7 @@ impl Stream {
                         opacity: node.opacity,
                     };
                     // Sample the parent before opening the item's isolated layer.
-                    stream
-                        .ops
-                        .insert(stream.ops.len() - usize::from(isolated), op);
+                    stream.ops.insert(backdrop_index, op);
                 }
                 if let Some(s) = shadow {
                     let mut shadow = s.clone();
@@ -356,6 +369,13 @@ impl Stream {
                         clip,
                     });
                 }
+                if analytic {
+                    stream.ops.push(Op::Draw(pending..pending + 1));
+                    pending += 1;
+                }
+                if exclude.is_some() {
+                    stream.ops.push(Op::Pop { exclude });
+                }
                 stream.ops.push(Op::Draw(pending..end));
                 pending = stream.batches.len();
                 stream.barrier = true;
@@ -365,7 +385,9 @@ impl Stream {
             if pending < stream.batches.len() {
                 stream.ops.push(Op::Draw(pending..stream.batches.len()));
             }
-            stream.ops.extend(active.iter().map(|_| Op::Pop));
+            stream
+                .ops
+                .extend(active.iter().map(|_| Op::Pop { exclude: None }));
         }
         *cache = current;
         stream
@@ -382,7 +404,7 @@ impl Stream {
         glyphs: &mut GlyphFrame<'_>,
         opacity: f32,
         raster_shadow: bool,
-    ) {
+    ) -> bool {
         let stream = self;
         let node = &item.node;
         let projected = projection
@@ -422,7 +444,7 @@ impl Stream {
                     );
                 });
             }
-            return;
+            return false;
         }
         let path = matches!(node.kind, NodeKind::Path { .. });
         let bounds = [0., 0., item.size.0 as f32, item.size.1 as f32];
@@ -436,6 +458,7 @@ impl Stream {
             ..Default::default()
         };
 
+        let mut separate_shadow = false;
         if !path
             && !raster_shadow
             && let Some(s) = &node.shadow
@@ -459,6 +482,10 @@ impl Stream {
             shadow.xform = item.transform.coefficients().map(|v| v as f32);
             shadow.clip = item.clip.unwrap_or(0);
             stream.push(shadow, item.clip_aabb);
+            if radius(node.background_blur) > 0. {
+                separate_shadow = true;
+                stream.barrier = true;
+            }
         }
         shape.first = stream.brushes.len() as u32;
         shape.xform = item.transform.coefficients().map(|v| v as f32);
@@ -503,7 +530,7 @@ impl Stream {
                 stream.paint(&s.paint);
                 stream.path(shape, item.clip_aabb, stroke);
             }
-            return;
+            return separate_shadow;
         }
         if let Some(s) = node.stroke.as_ref().filter(|s| s.width > 0.) {
             if has_image && matches!(s.paint, Paint::Image { .. }) {
@@ -522,6 +549,7 @@ impl Stream {
         if shape.count > 0 || shape.stroke > 0. {
             stream.push(shape, item.clip_aabb);
         }
+        separate_shadow
     }
 }
 

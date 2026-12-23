@@ -86,12 +86,12 @@ impl Document {
             })
             .collect()
     }
-    pub(crate) fn save(&self, path: &Path, store: &ImageStore, mut refs: BTreeSet<String>) -> ResultOf<()> {
+    pub(crate) fn save(&self, path: &Path, store: &ImageStore) -> ResultOf<()> {
         require(
             path.extension().is_some_and(|ext| ext == "kyan"),
             "path.extension",
         )?;
-        refs.extend(self.nodes.values().flat_map(|n| n.image_refs()).cloned());
+        let refs: BTreeSet<_> = self.nodes.values().flat_map(|n| n.image_refs()).cloned().collect();
         let mut images = BTreeMap::new();
         for hash in refs {
             let data = store.get(&hash).ok_or_else(|| DispatchError::invalid("image", "missing blob"))?;

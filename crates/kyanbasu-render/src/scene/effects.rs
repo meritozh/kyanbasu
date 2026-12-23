@@ -94,6 +94,7 @@ struct Filter<'a> {
     vertical: bool,
     clamp: bool,
     shadow: Option<&'a kyanbasu_core::DropShadow>,
+    exclude: Option<&'a Surface>,
     backdrop: Option<(&'a Surface, &'a Surface)>,
     opacity: Option<f32>,
     clip: u32,
@@ -282,7 +283,7 @@ impl Frame<'_> {
                 tint[i] *= tint[3];
             }
         }
-        let (mask, original) = f.backdrop.unwrap_or((src, src));
+        let (mask, original) = f.backdrop.unwrap_or((f.exclude.unwrap_or(src), src));
         let tile = [
             (mask.area.origin[0] - dst.origin[0]) / dst.step,
             (mask.area.origin[1] - dst.origin[1]) / dst.step,
@@ -310,7 +311,7 @@ impl Frame<'_> {
             f.stop as f32,
             tile[0],
             tile[1],
-            0.,
+            f.exclude.is_some() as u8 as f32,
             0.,
         ]);
         let views = [src.view(), mask.view(), original.view()];
@@ -354,7 +355,14 @@ impl Frame<'_> {
             let mut a = src.area;
             a.step *= 2.;
             a.size = (a.size.0.div_ceil(2), a.size.1.div_ceil(2));
-            src = self.filter(&src, a, Filter::default())?;
+            src = self.filter(
+                &src,
+                a,
+                Filter {
+                    clamp,
+                    ..Default::default()
+                },
+            )?;
         }
         for (sigma, spread) in [
             (0., spread * self.density / src.area.step),
@@ -479,8 +487,15 @@ impl Frame<'_> {
                     dst = layer;
                     stop = *clip;
                 }
-                Op::Pop => {
+                Op::Pop { exclude } => {
                     let (parent, outer, radius, opacity) = stack.pop().unwrap();
+                    let coverage = if let Some(mask) = exclude {
+                        let coverage = self.surface(dst.area, 1)?;
+                        self.draw(&coverage, mask.clone(), true, stop, true)?;
+                        Some(coverage)
+                    } else {
+                        None
+                    };
                     let blurred = self.blur(dst, radius, 0., false)?;
                     self.blit(
                         &blurred,
@@ -488,6 +503,7 @@ impl Frame<'_> {
                         parent.area,
                         LoadOp::Load,
                         Filter {
+                            exclude: coverage.as_ref(),
                             opacity: Some(opacity),
                             clip: stop,
                             stop: outer,
@@ -557,7 +573,14 @@ impl Frame<'_> {
                         );
                         copy
                     } else {
-                        self.filter(&dst, a, Filter::default())?
+                        self.filter(
+                            &dst,
+                            a,
+                            Filter {
+                                clamp: true,
+                                ..Default::default()
+                            },
+                        )?
                     };
 
                     let mut blurred = self.blur(original.clone(), *radius, 0., true)?;

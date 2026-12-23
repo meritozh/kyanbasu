@@ -63,24 +63,18 @@ Deferred until the combined live pass after M1d (display locked).
 - [ ] Check Effects controls, text/path/image shadows, layer and background blur, isolated overlapping children in translucent frames and groups, and node export edges.
 - [ ] Check disabled editing during agent control and restored access after Stop.
 
----
-
-## M1d — Auto layout, components, schema v5
-
-_Pending M1d headless implementation and QA; live checks will be populated by the M1d docs node prior to the combined live verification pass._
-
-## M1c — Compositing and export (deferred until after M1d)
+### Compositing and export
 
 - [ ] On the live Metal canvas, scrub layer and background blur while panning and zooming. Inspect rounded rotated masks, path holes, text, and clipped descendants. Verify sharp selection handles, caret and pen overlays throughout.
 - [ ] Adjust opacity on frames and groups with overlapping opaque children. Check that overlaps stay uniform, including after undo/redo.
 - [ ] Rotate shadowed text and paths, change spread and offset, then compare the exported node PNG with the canvas for complete blur and shadow tails.
 
-## M1c — Image rendering (deferred until after M1d)
+### Image rendering
 
 - [ ] Import PNG and JPEG photos. Compare fill, fit, transformed crop and tile on the live canvas at different zoom levels and display densities. Check tile seams and minification while panning.
 - [ ] Compare canvas and PNG export for a rotated rounded photo with stroke and shadow, an image-filled path clipped by a rotated frame, and stacked fills with blur and isolated opacity. Save, reopen and compare again.
 
-## M1c — Desktop controls and persistence (deferred until after M1d)
+### Desktop controls and persistence
 
 - [ ] Choose Insert → Image… and check the native panel filters PNG, JPG and JPEG. Cancel without changing history, then insert both formats and inspect selection and intrinsic size.
 - [ ] Switch a solid fill to Image. Try Fill, Fit, Crop and Tile on a non-square photo, adjust image opacity, replace the photo and undo/redo. Check that placement, other fills and scale mode survive replacement.
@@ -88,3 +82,9 @@ _Pending M1d headless implementation and QA; live checks will be populated by th
 - [ ] Toggle shadows on Text and Path in the Inspector and inspect offsets live. At 50% Group and Frame opacity, verify that overlapping children composite uniformly.
 - [ ] Open a disposable copy of m1b-v3.kyan via File → Open, save as a new file, verify v4 and reopen. Save a document with repeated images, move the source files away and reopen to verify embedded content.
 - [ ] Connect an external MCP client, acquire control and run import_image. Verify the new image appears while Insert → Image… and all Inspector edits are disabled. Press Stop, confirm further client mutations are denied and edit the image locally.
+
+---
+
+## M1d — Auto layout, components, schema v5
+
+_Pending M1d headless implementation and QA; live checks will be populated by the M1d docs node prior to the combined live verification pass._

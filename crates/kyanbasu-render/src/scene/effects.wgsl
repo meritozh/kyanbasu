@@ -39,7 +39,7 @@ fn clipped(world:vec2f)->f32 {
     let xy=p.src.xy+pos.xy*p.src.z;
     let uv=xy/size;
     let coverage=clipped(p.world.xy+pos.xy*p.world.z);
-    if any(xy<vec2f(0)) || any(xy>=size) {discard;}
+    if p.src.w==0 && (any(xy<vec2f(0)) || any(xy>=size)) {discard;}
     var color=textureSampleLevel(image,linear,uv,0);
     let sigma=p.filterInfo.x;
     let spread=p.filterInfo.y;
@@ -70,6 +70,7 @@ fn clipped(world:vec2f)->f32 {
         color=vec4f(alpha);
     }
     if p.mode.x>0 {color=p.tint*color.a;}
+    if p.tile.z>0 {color*=1.0-textureSampleLevel(mask,linear,uv,0).a;}
     color*=coverage;
     if p.mode.y>0 {
         let a=textureLoad(mask,vec2i(pos.xy-p.tile.xy),0).a;
