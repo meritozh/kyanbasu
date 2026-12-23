@@ -103,7 +103,7 @@ pub(crate) fn measure_leaves(doc: &mut Document, measure: &mut dyn Measure) -> b
     changed
 }
 
-fn extent(n: &Node, axis: usize) -> f64 {
+pub(crate) fn extent(n: &Node, axis: usize) -> f64 {
     let (s, c) = n.rotation.to_radians().sin_cos();
     size(n)[axis] * c.abs() + size(n)[1 - axis] * s.abs()
 }

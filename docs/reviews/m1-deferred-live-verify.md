@@ -78,3 +78,5 @@ Headless baseline: **passed at `bc56356`** (`5b24e3c..bc56356`; `../acp-universe
 - [ ] Open scratch copies of all four v1–v4 fixtures, save as v5 and reopen. Check the v4 ring hole and dashes, rotated rounded clip, isolated opacity, text shadow, both blurs and all four image modes.
 - [ ] Resize a nested layout frame with fill-width text and hug height. Check wrapping, padding, rotated child bounds, hidden and absolute children, and min/max constraints against agent reads after gesture commit. Undo and redo, then save and reopen.
 - [ ] With an external agent in control, verify layout editing is disabled. Stop the agent and verify local editing resumes.
+- [ ] Drag flow children in horizontal, vertical, wrapped and rotated frames at several zoom levels. Check insertion line orientation, Escape, release, single undo, and drag-out preserving pointer offset and rotation.
+- [ ] Add and remove Auto Layout in the Inspector. Check direction, gaps, all padding sides, alignment, wrap, sizing choices and clearing limits. Verify X/Y unlock on Absolute and resizing a hug/fill edge fixes only that axis. Repeat drag and resize attempts during agent ownership.

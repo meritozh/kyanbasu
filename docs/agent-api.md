@@ -455,6 +455,43 @@ Editing a missing color, width, alignment or shadow field fails with `validation
 For whole-style replacements with `update_node` or edits that depend on a particular fill ordering,
 send `expected_rev` to guard the read.
 
+### Auto Layout (v5)
+
+Set a frame's `layout` to `{}` to enable horizontal flow with zero gaps and padding,
+start alignment and no wrapping. Supply the complete layout object when changing settings.
+Omitted fields take defaults. Use `null` to remove layout and change any hug axes on
+that frame to fixed in the same patch.
+
+- `direction` accepts `horizontal` or `vertical`. Use nonnegative `gap`, `padding`
+  in top, right, bottom, left order, and `counter_gap` between lines when `wrap` is true.
+- `primary_align` accepts `start`, `center`, `end` or `space_between`.
+  `counter_align` accepts `start`, `center` or `end`.
+- `layout_sizing` contains `horizontal` and `vertical`, each defaulting to `fixed`.
+  Use `hug` for text or layout frames and `fill` for children in flow.
+  An explicit width or height update switches that axis from hug or fill to fixed.
+- `layout_positioning` defaults to `auto`. In a layout frame an explicit x or y update
+  on an auto child fails validation at `x` or `y` with "managed by auto layout".
+  Use `move_nodes` to reorder (index after removal), or set `layout_positioning` to
+  `absolute` in the coordinate patch. Hidden and absolute children stay out of flow.
+- Set nonnegative `min_width`, `max_width`, `min_height`, `max_height` or clear each with
+  `null`. Minimums cannot exceed maximums.
+
+For example, dispatch this batch and read the settled geometry after it succeeds.
+During a gesture, layout settles at commit. A canvas reorder shows an insertion line
+until release, and Escape cancels the preview.
+
+```json
+{
+  "commands": [
+    {"type":"create_node","id":"row","node":{"kind":"frame","width":320,"height":60,
+      "layout":{"direction":"horizontal","gap":8,"padding":[10,12,10,12],"counter_align":"center"}}},
+    {"type":"create_node","id":"icon","parent":"row","node":{"kind":"rectangle","width":24,"height":24}},
+    {"type":"create_node","id":"body","parent":"row","node":{"kind":"rectangle","height":40,
+      "layout_sizing":{"horizontal":"fill","vertical":"fixed"},"min_width":80}}
+  ]
+}
+```
+
 ### Paths and destructive booleans
 
 MCP and CLI use the same `dispatch` commands. A `path` node requires finite, non-degenerate SVG

@@ -647,7 +647,7 @@ pub(super) fn overlays(o: &Overlay) -> Vec<Instance> {
             ..Default::default()
         });
     }
-    for (a, b) in &o.stems {
+    for (a, b) in o.stems.iter().chain(&o.insertion_bar) {
         let (x, y) = (b.x - a.x, b.y - a.y);
         let length = x.hypot(y);
         if length == 0. {

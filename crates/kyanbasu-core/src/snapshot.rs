@@ -41,6 +41,7 @@ pub struct Overlay {
     pub active_anchor: Option<Point>,
     pub knobs: Vec<Point>,
     pub stems: Vec<(Point, Point)>,
+    pub insertion_bar: Option<(Point, Point)>,
     pub hover: Option<OrientedBox>,
     pub selection: Option<OrientedBox>,
     pub handles: Vec<(Handle, Point)>,
@@ -579,6 +580,7 @@ impl Scene {
         let mut overlay = self.overlay(&state);
         overlay.creation_preview = state.input.preview();
         overlay.marquee = state.input.marquee();
+        overlay.insertion_bar = state.input.insertion_bar();
         overlay.path_overlay(&state, &document, self);
         RenderSnapshot {
             rev,

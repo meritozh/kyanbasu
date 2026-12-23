@@ -1134,3 +1134,150 @@ fn inline_text_pointer_history_cancel_and_viewer() {
     assert_eq!(s.editor_state().selection, [id]);
     assert!(s.editor_state().text_edit.is_none());
 }
+
+fn flow_scene(direction: &str, rotation: f64) -> Session {
+    scene_with(serde_json::json!([
+        {"type":"create_node","id":"f","node":{"kind":"frame","width":200,"height":200,"rotation":rotation,"layout":{"direction":direction,"gap":10}}},
+        {"type":"create_node","parent":"f","id":"a","node":{"kind":"rectangle","width":40,"height":40}},
+        {"type":"create_node","parent":"f","id":"b","node":{"kind":"rectangle","width":40,"height":40}},
+        {"type":"set_selection","ids":["a"]}
+    ]))
+}
+
+#[test]
+fn flow_drag_previews_without_mutation_then_reorders_once() {
+    for (direction, rotation, x, y, u, v) in [
+        ("horizontal", 0., 20., 20., 110., 20.),
+        ("vertical", 0., 20., 20., 20., 110.),
+        ("horizontal", 90., 180., 20., 180., 110.),
+    ] {
+        let s = flow_scene(direction, rotation);
+        let order = || s.snapshot().document.nodes["f"].kind.children().to_vec();
+        for cancel in [true, false] {
+            down(&s, x, y, false);
+            drag(&s, u, v);
+            let (p, q) = s.snapshot().overlay.insertion_bar.unwrap();
+            assert_eq!((p.x - q.x).abs() < 0.001, u == 110.);
+            assert_eq!(order(), ["a", "b"]);
+            if cancel {
+                key(&s, "Escape", true, false);
+            } else {
+                up(&s, u, v);
+                assert_eq!(order(), ["b", "a"]);
+                assert!(s.snapshot().overlay.insertion_bar.is_none());
+                undo(&s);
+            }
+            assert!(s.snapshot().overlay.insertion_bar.is_none());
+            assert_eq!(order(), ["a", "b"]);
+            assert!((s.node("a").unwrap().bounds.x - (x - 20.)).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn flow_drag_out_preserves_world_orientation_and_grab_offset() {
+    let s = flow_scene("horizontal", 90.);
+    down(&s, 175., 20., false);
+    drag(&s, 175., 100.);
+    drag(&s, 230., 100.);
+    assert!(s.snapshot().overlay.insertion_bar.is_none());
+    up(&s, 230., 100.);
+    let snapshot = s.snapshot();
+    let a = &snapshot.document.nodes["a"];
+    assert!(a.parent.is_none());
+    assert!((a.x - 215.).abs() < 0.001 && (a.y - 80.).abs() < 0.001);
+    assert_eq!(a.rotation, 90.);
+    undo(&s);
+    assert_eq!(
+        s.snapshot().document.nodes["a"].parent.as_deref(),
+        Some("f")
+    );
+}
+
+#[test]
+fn flow_resize_only_fixes_changed_axis() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"f","node":{"kind":"frame","width":200,"height":200,"layout":{}}},
+        {"type":"create_node","parent":"f","id":"a","node":{"kind":"frame","layout":{},"layout_sizing":{"horizontal":"fill","vertical":"hug"}}},
+        {"type":"create_node","parent":"a","id":"b","node":{"kind":"rectangle","width":40,"height":40}},
+        {"type":"set_selection","ids":["a"]}
+    ]));
+    down(&s, 200., 20., false);
+    drag(&s, 170., 20.);
+    up(&s, 170., 20.);
+    let sizing = || s.snapshot().document.nodes["a"].layout_sizing;
+    assert_eq!(sizing().horizontal, SizingMode::Fixed);
+    assert_eq!(sizing().vertical, SizingMode::Hug);
+    down(&s, 85., 40., false);
+    up(&s, 85., 65.);
+    assert_eq!(sizing().vertical, SizingMode::Fixed);
+    assert_eq!(s.node("a").unwrap().bounds.height, 65.);
+}
+
+#[test]
+fn viewer_cannot_start_flow_reorder_or_resize() {
+    let s = flow_scene("horizontal", 0.);
+    let rev = s.snapshot().rev;
+    acquire(&s);
+    for x in [20., 40.] {
+        down(&s, x, 20., false);
+        drag(&s, 120., 20.);
+        assert!(s.editor_state().gesture.is_none());
+        assert!(s.snapshot().overlay.insertion_bar.is_none());
+        up(&s, 120., 20.);
+        assert_eq!(s.snapshot().rev, rev);
+    }
+}
+
+#[test]
+fn wrapped_flow_indexes_include_absolute_siblings_but_skip_their_geometry() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"f","node":{"kind":"frame","width":100,"height":120,"layout":{"gap":10,"counter_gap":10,"wrap":true}}},
+        {"type":"create_node","parent":"f","id":"a","node":{"kind":"rectangle","width":40,"height":40}},
+        {"type":"create_node","parent":"f","id":"b","node":{"kind":"rectangle","width":40,"height":40}},
+        {"type":"create_node","parent":"f","id":"abs","node":{"kind":"rectangle","layout_positioning":"absolute","x":50,"y":50,"width":40,"height":40}},
+        {"type":"create_node","parent":"f","id":"c","node":{"kind":"rectangle","width":40,"height":40}},
+        {"type":"set_selection","ids":["a"]}
+    ]));
+    down(&s, 20., 20., false);
+    drag(&s, 60., 70.);
+    let (a, b) = s.snapshot().overlay.insertion_bar.unwrap();
+    assert_eq!((a.x, a.y, b.y), (40., 50., 90.));
+    up(&s, 60., 70.);
+    assert_eq!(
+        s.snapshot().document.nodes["f"].kind.children(),
+        ["b", "abs", "c", "a"]
+    );
+}
+
+#[test]
+fn flow_mutations_obey_control_and_stop_clears_preview() {
+    let s = flow_scene("horizontal", 0.);
+    let mutations: Vec<Command> = serde_json::from_value(serde_json::json!([
+        {"type":"update_node","id":"f","patch":{"layout":{"gap":20}}},
+        {"type":"update_node","id":"a","patch":{"layout_sizing":{"horizontal":"fill"},"min_width":5}},
+        {"type":"move_nodes","ids":["a"],"parent":"f","index":1,"preserve_world":true}
+    ])).unwrap();
+    for cmd in &mutations {
+        assert_eq!(s.dispatch(agent(), vec![cmd.clone()], None).unwrap_err().kind,
+            ErrorKind::NotInControl);
+    }
+    acquire(&s);
+    for cmd in &mutations {
+        assert!(matches!(s.dispatch(Origin::Ui, vec![cmd.clone()], None).unwrap_err().kind,
+            ErrorKind::AgentWorking { .. }));
+    }
+    let events = vec![
+        PointerDown { x: 20., y: 20., clicks: 1, modifiers: Modifiers::default() },
+        PointerMove { x: 120., y: 20., modifiers: Modifiers::default() },
+    ];
+    s.dispatch(agent(), events.into_iter().map(|event| Command::Input { event }).collect(), None).unwrap();
+    assert!(s.snapshot().overlay.insertion_bar.is_some());
+    s.revoke().unwrap();
+    assert!(s.snapshot().overlay.insertion_bar.is_none());
+    for cmd in mutations {
+        assert_eq!(s.dispatch(agent(), vec![cmd], None).unwrap_err().kind,
+            ErrorKind::StoppedByUser);
+    }
+    assert_eq!(s.snapshot().document.nodes["f"].kind.children(), ["a", "b"]);
+}

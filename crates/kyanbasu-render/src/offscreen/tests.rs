@@ -951,3 +951,90 @@ fn inline_marks_follow_text_and_never_leak_into_exports() {
 }
 mod effects;
 mod images;
+
+#[test]
+fn insertion_bar_follows_rotated_flow_and_stays_thin() {
+    for rotation in [0_f64, 30.] {
+        let child = NodeInit {
+            width: 40.,
+            height: 40.,
+            ..Default::default()
+        };
+        let session = Session::with_initial_commands(vec![
+            create(
+                "f",
+                None,
+                NodeInit {
+                    x: 50.,
+                    y: 50.,
+                    width: 200.,
+                    height: 200.,
+                    rotation,
+                    kind: NodeKind::Frame {
+                        children: vec![],
+                        clip_content: true,
+                        layout: Some(AutoLayout {
+                            gap: 10.,
+                            ..Default::default()
+                        }),
+                    },
+                    ..Default::default()
+                },
+            ),
+            create("a", Some("f"), child.clone()),
+            create("b", Some("f"), child),
+            Command::SetSelection {
+                ids: vec!["a".into()],
+                mode: SelectionMode::Replace,
+            },
+        ])
+        .unwrap();
+        let Some(mut export) = exporter(&session) else {
+            return;
+        };
+        let (sin, cos) = rotation.to_radians().sin_cos();
+        let world = |x: f64, y: f64| {
+            (
+                150. + cos * (x - 100.) - sin * (y - 100.),
+                150. + sin * (x - 100.) + cos * (y - 100.),
+            )
+        };
+        let (x, y) = world(20., 20.);
+        let modifiers = Modifiers::default();
+        let press = InputEvent::PointerDown {
+            x,
+            y,
+            clicks: 1,
+            modifiers,
+        };
+        let (x, y) = world(110., 20.);
+        for event in [press, InputEvent::PointerMove { x, y, modifiers }] {
+            session
+                .dispatch(Origin::Input, vec![Command::Input { event }], None)
+                .unwrap();
+        }
+        let raw = export
+            .gpu()
+            .unwrap()
+            .read(
+                session.snapshot(),
+                (600, 600),
+                2.,
+                offscreen_format(),
+                DrawOptions {
+                    overlays: true,
+                    background: Some([0; 4]),
+                },
+            )
+            .unwrap();
+        for y in [8., 20., 32.] {
+            let accent = |x| {
+                let (u, v) = world(x, y);
+                let [r, _, b, _] = pixel(&raw, 600, (u * 2.) as u32, (v * 2.) as u32);
+                b.saturating_sub(r)
+            };
+            assert!(accent(90.) > 50);
+            assert_eq!(accent(92.), 0);
+        }
+    }
+}

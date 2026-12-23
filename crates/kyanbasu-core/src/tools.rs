@@ -72,6 +72,8 @@ enum Action {
         handle: Option<Handle>,
         click: Option<NodeId>,
         moved: bool,
+        #[serde(skip)]
+        insertion_bar: Option<(Point, Point)>,
     },
 }
 
@@ -100,6 +102,12 @@ struct RotateTarget {
 }
 
 impl InputState {
+    pub(crate) fn insertion_bar(&self) -> Option<(Point, Point)> {
+        match &self.drag.as_ref()?.action {
+            Action::Transform { insertion_bar, .. } => *insertion_bar,
+            _ => None,
+        }
+    }
     pub(crate) fn preview(&self) -> Option<Rect> {
         match &self.drag.as_ref()?.action {
             Action::Draw { preview, .. } => *preview,
@@ -507,7 +515,10 @@ impl EditorState {
                     (selected && self.selection.len() > 1 && handle.is_none()).then(|| id.clone());
                 // The hit itself is unlocked. Layer selection can also include
                 // locked siblings or descendants of locked frames.
-                let ids = if selected {
+                // A flow drag targets the pressed child, even in a mixed selection.
+                let flow_drag = handle.is_none() && self.selection.len() > 1
+                    && self.selection.iter().any(|key| flow_parent(doc, &doc.nodes[key]).is_some());
+                let ids = if selected && !flow_drag {
                     self.selection
                         .iter()
                         .filter(|key| !scene.locked(key))
@@ -568,6 +579,7 @@ impl EditorState {
                         handle,
                         click,
                         moved: false,
+                        insertion_bar: None,
                     },
                 )
             }
@@ -667,7 +679,8 @@ impl Drag {
                     let d = Point { x: target.centre_world.x - pivot.x, y: target.centre_world.y - pivot.y };
                     let centre = Point { x: pivot.x + cos * d.x - sin * d.y, y: pivot.y + sin * d.x + cos * d.y };
                     let local = target.parent_inv.apply(centre);
-                    out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch { x: Some(local.x - target.size.0 / 2.), y: Some(local.y - target.size.1 / 2.), rotation: Some(target.rotation + turn), ..Default::default() } });
+                    let free = flow_parent(doc, doc.get(&target.id)?).is_none();
+                    out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch { x: free.then_some(local.x - target.size.0 / 2.), y: free.then_some(local.y - target.size.1 / 2.), rotation: Some(target.rotation + turn), ..Default::default() } });
                 }
             }
             Action::Draw {
@@ -694,6 +707,7 @@ impl Drag {
                 handle,
                 click,
                 moved,
+                insertion_bar,
             } => {
                 if !*moved && dx.hypot(dy) < 2. {
                     if end && let Some(id) = click.take() {
@@ -702,14 +716,38 @@ impl Drag {
                     return Ok(());
                 }
                 *moved = true;
+                if handle.is_none() && let [target] = nodes.as_slice()
+                    && let Some(frame) = flow_parent(doc, doc.get(&target.id)?)
+                {
+                    let local = target.parent_inv.apply(self.camera.view_to_world(p));
+                    if local.x >= 0. && local.x <= frame.width && local.y >= 0. && local.y <= frame.height {
+                        let Some((index, a, b)) = insertion(doc, frame, &target.id, local) else { return Ok(()) };
+                        let world = scene.transform(&frame.id)?;
+                        *insertion_bar = Some((world.apply(a), world.apply(b)));
+                        if end && frame.kind.children()[index] != target.id {
+                            out.push(Command::MoveNodes { ids: vec![target.id.clone()], parent: Some(frame.id.clone()), index: Some(index), preserve_world: true });
+                        }
+                    } else {
+                        *insertion_bar = None;
+                        if end {
+                            let centre = target.transform.apply(Point { x: target.size.0 / 2., y: target.size.1 / 2. });
+                            out.push(Command::MoveNodes { ids: vec![target.id.clone()], parent: None, index: None, preserve_world: true });
+                            out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch {
+                                x: Some(centre.x + x - target.size.0 / 2.), y: Some(centre.y + y - target.size.1 / 2.), ..Default::default()
+                            } });
+                        }
+                    }
+                    return Ok(());
+                }
                 if let Some(h) = *handle
                     && h != Handle::Rotate
                     && nodes.len() == 1 && nodes[0].transform == *box_transform && nodes[0].size == *box_size
                 {
                     let target = &nodes[0];
                     let n = doc.get(&target.id)?;
-                    let patch = rotated_resize_patch(target, n, h, x, y, shift, alt);
-                    if patch.x != Some(n.x) || patch.y != Some(n.y) || patch.width != Some(n.width) || patch.height != Some(n.height) {
+                    let mut patch = rotated_resize_patch(target, n, h, x, y, shift, alt);
+                    resize_axes(doc, n, &mut patch);
+                    if patch.width.is_some() || patch.height.is_some() {
                         out.push(Command::UpdateNode { id: target.id.clone(), patch });
                     }
                     return Ok(());
@@ -731,7 +769,9 @@ impl Drag {
                         let quarter = ((phi.to_degrees() / 90.).round() * 90. - phi.to_degrees()).abs() < 1e-7;
                         let (width, height) = if quarter && cos.abs() < 1e-7 { (target.size.0 * sy.abs(), target.size.1 * sx.abs()) } else if quarter { (target.size.0 * sx.abs(), target.size.1 * sy.abs()) } else { (target.size.0 * (sx * cos).hypot(sy * sin), target.size.1 * (sx * sin).hypot(sy * cos)) };
                         let local = target.parent_inv.apply(world_centre);
-                        out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch { x: Some(local.x - width / 2.), y: Some(local.y - height / 2.), width: Some(width.max(0.01)), height: Some(height.max(0.01)), sizing: matches!(n.kind, NodeKind::Text { .. }).then_some(TextSizing::Fixed), ..Default::default() } });
+                        let mut patch = NodePatch { x: Some(local.x - width / 2.), y: Some(local.y - height / 2.), width: Some(width.max(0.01)), height: Some(height.max(0.01)), sizing: matches!(n.kind, NodeKind::Text { .. }).then_some(TextSizing::Fixed), ..Default::default() };
+                        resize_axes(doc, n, &mut patch);
+                        out.push(Command::UpdateNode { id: target.id.clone(), patch });
                     }
                     return Ok(());
                 }
@@ -751,6 +791,76 @@ impl Drag {
         }
         Ok(())
     }
+}
+
+fn flow_parent<'a>(doc: &'a Document, n: &Node) -> Option<&'a Node> {
+    let parent = doc.get(n.parent.as_deref()?).ok()?;
+    (n.layout_positioning == LayoutPositioning::Auto && parent.layout().is_some()).then_some(parent)
+}
+
+fn resize_axes(doc: &Document, n: &Node, patch: &mut NodePatch) {
+    if flow_parent(doc, n).is_some() {
+        patch.x = None;
+        patch.y = None;
+    }
+    if patch.width.is_some_and(|w| (w - n.width).abs() < 1e-9) {
+        patch.width = None;
+    }
+    if patch.height.is_some_and(|h| (h - n.height).abs() < 1e-9) {
+        patch.height = None;
+    }
+}
+
+// Nearest flow box on the pointer's line. MoveNodes indexes the full list after detach.
+fn insertion(
+    doc: &Document,
+    frame: &Node,
+    dragged: &str,
+    p: Point,
+) -> Option<(usize, Point, Point)> {
+    let layout = frame.layout().unwrap();
+    let a = usize::from(layout.direction == LayoutDirection::Vertical);
+    let b = 1 - a;
+    let pointer = [p.x, p.y];
+    let mut best = (f64::INFINITY, f64::INFINITY);
+    let mut result = None;
+    let mut removed = 0;
+    for (i, id) in frame.kind.children().iter().enumerate() {
+        let n = &doc.nodes[id];
+        if !n.visible || n.layout_positioning == LayoutPositioning::Absolute {
+            continue;
+        }
+        let centre = [n.x + n.width / 2., n.y + n.height / 2.];
+        let half = layout::extent(n, b) / 2.;
+        let delta = pointer[a] - centre[a];
+        let cross = if layout.wrap {
+            ((pointer[b] - centre[b]).abs() - half).max(0.)
+        } else {
+            0.
+        };
+        let score = (cross, (delta.abs() - layout::extent(n, a) / 2.).max(0.));
+        if score < best {
+            best = score;
+            let after = delta > 0.;
+            let edge = centre[a] + (if after { 0.5 } else { -0.5 }) * layout::extent(n, a);
+            let point = |v| {
+                if a == 0 {
+                    Point { x: edge, y: v }
+                } else {
+                    Point { x: v, y: edge }
+                }
+            };
+            result = Some((
+                i - removed + usize::from(after && id != dragged),
+                point(centre[b] - half),
+                point(centre[b] + half),
+            ));
+        }
+        if id == dragged {
+            removed = 1;
+        }
+    }
+    result
 }
 
 fn parent_inverse(scene: &Scene, doc: &Document, id: &str) -> ResultOf<Affine> {

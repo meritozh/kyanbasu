@@ -29,7 +29,23 @@ export type Stroke = {
   miter_limit: number;
 };
 export type Shadow = { color: string; x: number; y: number; blur: number; spread: number; visible: boolean };
+export type AutoLayout = {
+  direction: string;
+  gap: number;
+  padding: number[];
+  primary_align: string;
+  counter_align: string;
+  wrap: boolean;
+  counter_gap: number;
+};
 export type Node = {
+  layout?: AutoLayout | null;
+  layout_sizing?: { horizontal: string; vertical: string };
+  layout_positioning?: string;
+  min_width?: number | null;
+  max_width?: number | null;
+  min_height?: number | null;
+  max_height?: number | null;
   id: string;
   parent: string | null;
   locked: boolean;
@@ -68,6 +84,10 @@ export const [layers, selection, inspector, history, toolCamera, docMeta, contro
 
 export const canEdit = () => control().owner === "user";
 export const nodes = () => inspector() as Node[];
+
+export function hasLayoutParent(n: Node) {
+  return !!n.parent && !!(Kyanbasu.node(n.parent) as Node | null)?.layout;
+}
 
 type Command = { type: string; [key: string]: unknown };
 export function dispatch(...commands: Command[]) {

@@ -638,3 +638,57 @@ test("blur controls, text and path shadows, and group limits", async () => {
   await app.press("label:Add Layer Blur");
   expect(node("group").layer_blur?.visible).toBe(true);
 });
+
+test("Auto Layout frame, flow child limits and viewer controls", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 2000 });
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "art", node: { kind: "frame", width: 300, height: 200 } },
+    { type: "create_node", id: "box", parent: "art", node: { kind: "rectangle" } },
+    { type: "set_selection", ids: ["art"] },
+  );
+  await app.waitFor("label:Add Auto Layout");
+  await app.press("label:Add Auto Layout");
+  await app.waitFor("label:Vertical");
+  await app.press("label:Vertical");
+  await change(app, "Gap", "12");
+  await change(app, "T", "8");
+  await app.press("label:Space Between");
+  await app.press("label:Center >> nth=1");
+  await app.press("label:Wrap");
+  await change(app, "Counter Gap", "4");
+  expect(node("art").layout).toEqual({
+    direction: "vertical", gap: 12, padding: [8, 0, 0, 0], primary_align: "space_between",
+    counter_align: "center", wrap: true, counter_gap: 4,
+  });
+  await app.press("label:Hug >> nth=0");
+  expect(node("art").layout_sizing?.horizontal).toBe("hug");
+  expect(Kyanbasu.testAcquire("Frame layout")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Remove Auto Layout", "Horizontal", "Gap", "T", "Space Between", "Wrap", "Counter Gap"])
+    expect(app.enabled("label:" + label)).toBe(false);
+  await app.press("label:Stop >> nth=0");
+  dispatch({ type: "set_selection", ids: ["box"] });
+  await app.waitFor("label:Absolute");
+  expect(app.shows("label:Hug")).toBe(false);
+  expect(app.enabled("label:X")).toBe(false);
+  expect(app.enabled("label:Y")).toBe(false);
+  await app.press("label:Fill >> nth=1");
+  expect(node().layout_sizing?.vertical).toBe("fill");
+  await app.press("label:Absolute");
+  expect(node().layout_positioning).toBe("absolute");
+  expect(app.enabled("label:X")).toBe(true);
+  await change(app, "Min Width", "10");
+  await change(app, "Max Height", "90");
+  expect(node().min_width).toBe(10);
+  expect(node().max_height).toBe(90);
+  expect(Kyanbasu.testAcquire("Child sizing")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Auto", "Absolute", "Fixed >> nth=0", "Fill >> nth=1", "Min Width", "Max Height"])
+    expect(app.enabled("label:" + label)).toBe(false);
+  await app.press("label:Stop >> nth=0");
+  dispatch({ type: "set_selection", ids: ["art"] });
+  await app.waitFor("label:Remove Auto Layout");
+  await app.press("label:Remove Auto Layout");
+  expect(!!node("art").layout).toBe(false);
+});

@@ -4,6 +4,7 @@ import { Action, Field, PercentSlider, report, Section } from "../ui/Controls";
 import {
   applyPath, canApplyPath, pathActions,
   canEdit, inlineInput, chooseImage, editImage, patchSelection, type ImagePaint, type Blur,
+  hasLayoutParent, type AutoLayout,
   canGroup,
   canUngroup,
   docMeta,
@@ -24,10 +25,10 @@ function common<T extends Value>(read: (n: Node) => T): T | undefined {
   return selected.every((n) => read(n) === first) ? first : undefined;
 }
 
-function Numeric(props: { label: string; value?: number; commit: (v: number) => void }) {
+function Numeric(props: { readonly?: boolean; label: string; value?: number; commit: (v: number) => void }) {
   return (
     <Field
-      readonly={!canEdit()}
+      readonly={!canEdit() || !!props.readonly}
       label={props.label}
       value={props.value === undefined ? undefined : Number(props.value.toFixed(4))}
       onCommit={(text) => {
@@ -77,6 +78,7 @@ function Choices(props: { options: string[]; value?: string; onChoose: (value: s
 }
 
 function Layout() {
+  const managed = computed(() => nodes().some((n) => n.layout_positioning !== "absolute" && hasLayoutParent(n)));
   const opacity = () => common((n) => n.opacity * 100);
   const setOpacity = (value: number, scrub = false) => edit({ opacity: value / 100 }, scrub);
   cleanup(() => endScrub(true));
@@ -86,8 +88,8 @@ function Layout() {
         <Field readonly={!canEdit()} label="Name" value={common((n) => n.name)} onCommit={(name) => edit({ name })} />
       </View>
       <View class="flex-row gap-2">
-        <Numeric label="X" value={common((n) => n.x)} commit={(x) => edit({ x })} />
-        <Numeric label="Y" value={common((n) => n.y)} commit={(y) => edit({ y })} />
+        <Numeric readonly={managed()} label="X" value={common((n) => n.x)} commit={(x) => edit({ x })} />
+        <Numeric readonly={managed()} label="Y" value={common((n) => n.y)} commit={(y) => edit({ y })} />
       </View>
       <View class="flex-row gap-2">
         <Numeric label="W" value={common((n) => n.width)} commit={(width) => edit({ width })} />
@@ -115,6 +117,97 @@ function Layout() {
         onEnd={() => endScrub()}
       />
     </Section>
+  );
+}
+
+const fixed = { horizontal: "fixed", vertical: "fixed" };
+
+function FrameLayout() {
+  const layout = () => nodes()[0]?.layout;
+  function update(changes: Partial<AutoLayout>) {
+    patchSelection((n) => n.layout ? { layout: { ...n.layout, ...changes } } : {});
+  }
+  function toggle() {
+    patchSelection((n) => {
+      if (!n.layout) return { layout: {
+        direction: "horizontal", padding: [0, 0, 0, 0], gap: 0, primary_align: "start",
+        counter_align: "start", wrap: false, counter_gap: 0,
+      } };
+      const { horizontal, vertical } = n.layout_sizing ?? fixed;
+      return { layout: null, layout_sizing: {
+        horizontal: horizontal === "hug" ? "fixed" : horizontal,
+        vertical: vertical === "hug" ? "fixed" : vertical,
+      } };
+    });
+  }
+  return (
+    <Section title="Auto Layout">
+      <Action label={layout() ? "Remove Auto Layout" : "Add Auto Layout"} disabled={!canEdit()} onPress={toggle} />
+      <If when={!!layout()}>
+        <Text class="text-xs text-muted-foreground">Direction</Text>
+        <Choices options={["Horizontal", "Vertical"]} value={title(layout()?.direction)}
+          onChoose={(v) => update({ direction: v.toLowerCase() })} />
+        <Numeric label="Gap" value={layout()?.gap} commit={(gap) => update({ gap })} />
+        <Text class="text-xs text-muted-foreground">Padding</Text>
+        {[0, 2].map((start) => (
+          <View class="flex-row gap-2">
+            {[start, start + 1].map((i) => (
+              <Numeric label={["T", "R", "B", "L"][i]} value={layout()?.padding[i]} commit={(v) =>
+                patchSelection((n) => n.layout ? { layout: { ...n.layout,
+                  padding: n.layout.padding.map((old, index) => i === index ? v : old) } } : {})} />
+            ))}
+          </View>
+        ))}
+        <Text class="text-xs text-muted-foreground">Primary Align</Text>
+        <Choices options={["Start", "Center", "End"]} value={title(layout()?.primary_align)}
+          onChoose={(v) => update({ primary_align: v.toLowerCase() })} />
+        <View class="flex-row"><Action label="Space Between" disabled={!canEdit()} variant="choice"
+          selected={layout()?.primary_align === "space_between"} onPress={() => update({ primary_align: "space_between" })} /></View>
+        <Text class="text-xs text-muted-foreground">Counter Align</Text>
+        <Choices options={["Start", "Center", "End"]} value={title(layout()?.counter_align)}
+          onChoose={(v) => update({ counter_align: v.toLowerCase() })} />
+        <View class="flex-row"><Action label="Wrap" variant="choice" disabled={!canEdit()} selected={layout()?.wrap}
+          onPress={() => update({ wrap: !layout()?.wrap })} /></View>
+        <Numeric label="Counter Gap" value={layout()?.counter_gap} commit={(counter_gap) => update({ counter_gap })} />
+      </If>
+    </Section>
+  );
+}
+
+function Sizing() {
+  const node = () => nodes()[0];
+  const child = computed(() => !!node() && hasLayoutParent(node()));
+  const hug = () => !!node()?.layout || node()?.kind === "text";
+  const options = () => ["Fixed", ...(hug() ? ["Hug"] : []), ...(child() ? ["Fill"] : [])];
+  return (
+    <If when={child() || hug()}>
+      <Section title="Sizing">
+        {(["horizontal", "vertical"] as const).map((axis) => (
+          <View class="gap-1">
+            <Text class="text-xs text-muted-foreground">{title(axis)} sizing</Text>
+            <Choices options={options()} value={title(node()?.layout_sizing?.[axis] ?? "fixed")}
+              onChoose={(v) => patchSelection((n) => ({
+                layout_sizing: { ...(n.layout_sizing ?? fixed), [axis]: v.toLowerCase() },
+              }))} />
+          </View>
+        ))}
+        <If when={child()}>
+          <Text class="text-xs text-muted-foreground">Positioning</Text>
+          <Choices options={["Auto", "Absolute"]} value={title(node()?.layout_positioning ?? "auto")}
+            onChoose={(v) => edit({ layout_positioning: v.toLowerCase() })} />
+        </If>
+        {(["min_width", "max_width", "min_height", "max_height"] as const).map((key) => (
+          <View class="flex-row">
+            <Field readonly={!canEdit()} label={key.split("_").map(title).join(" ")} value={node()?.[key] ?? ""}
+              onCommit={(v) => {
+                if (!v.trim()) edit({ [key]: null });
+                else if (Number.isFinite(Number(v))) edit({ [key]: Number(v) });
+                else report("Enter a number or clear the limit.");
+              }} />
+          </View>
+        ))}
+      </Section>
+    </If>
   );
 }
 
@@ -383,6 +476,10 @@ function Properties() {
   return (
     <Scroll class="flex-1" testID="properties">
       <Layout />
+      <If when={nodes().length === 1}>
+        <If when={nodes()[0]?.kind === "frame"}><FrameLayout /></If>
+        <Sizing />
+      </If>
       <Arrange />
       <Section title="Path">
         <Each of={pathActions}>{(label) => (
