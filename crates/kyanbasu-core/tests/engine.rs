@@ -2031,3 +2031,39 @@ fn component_nested_overrides_are_per_copy() {
     assert!(s.node(&a).unwrap().node.source.is_none());
     assert_eq!(s.node(&b).unwrap().node.source.as_deref(), Some("a"));
 }
+
+#[test]
+fn instance_radius_does_not_block_flatten() {
+    let s = component_session();
+    let key = child(&s, "i");
+    batch(
+        &s,
+        json!([{"type":"update_node","id":key,"patch":{"corner_radius":[16,16,16,16],"opacity":0.4}}]),
+    );
+    batch(&s, json!([{"type":"flatten_nodes","ids":["a"]}]));
+    let copy = s.node(&key).unwrap().node;
+    assert!(matches!(copy.kind, NodeKind::Path { .. }));
+    assert_eq!(copy.corner_radius, [0.; 4]);
+    assert_eq!(copy.opacity, 0.4);
+}
+
+#[test]
+fn instance_hug_does_not_block_layout_removal() {
+    let s = component_session();
+    batch(
+        &s,
+        json!([{"type":"update_node","id":"m","patch":{"layout":{}}}]),
+    );
+    batch(
+        &s,
+        json!([{"type":"update_node","id":"i","patch":{"layout_sizing":{"horizontal":"hug","vertical":"fill"}}}]),
+    );
+    batch(
+        &s,
+        json!([{"type":"update_node","id":"m","patch":{"layout":null}}]),
+    );
+    let copy = s.node("i").unwrap().node;
+    assert!(copy.layout().is_none());
+    assert_eq!(copy.layout_sizing.horizontal, SizingMode::Fixed);
+    assert_eq!(copy.layout_sizing.vertical, SizingMode::Fill);
+}

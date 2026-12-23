@@ -5,7 +5,7 @@ fn mode(n: &Node, axis: usize) -> SizingMode {
     [n.layout_sizing.horizontal, n.layout_sizing.vertical][axis]
 }
 
-fn bound(n: &Node, axis: usize, value: f64) -> f64 {
+pub(crate) fn bound(n: &Node, axis: usize, value: f64) -> f64 {
     let (min, max) = [(n.min_width, n.max_width), (n.min_height, n.max_height)][axis];
     value
         .max(min.unwrap_or(0.))
@@ -30,12 +30,34 @@ fn resize(doc: &mut Document, id: &str, mut dims: [f64; 2]) -> bool {
     if let NodeKind::Path { path, .. } = &mut props.kind
         && let Ok(curve) = crate::path::parse(path)
     {
-        *path = (kurbo::Affine::scale_non_uniform(dims[0] / props.width, dims[1] / props.height)
-            * curve)
-            .to_svg();
+        let bounds = kurbo::Shape::bounding_box(&curve);
+        let sx = if bounds.width() == 0. {
+            1.
+        } else {
+            dims[0] / props.width
+        };
+        let sy = if bounds.height() == 0. {
+            1.
+        } else {
+            dims[1] / props.height
+        };
+        if sx != 1. || sy != 1. {
+            *path = (kurbo::Affine::scale_non_uniform(sx, sy) * curve).to_svg();
+        }
     }
     [props.width, props.height] = dims;
     true
+}
+
+pub(crate) fn text_axes(n: &Node, sizing: TextSizing) -> [bool; 2] {
+    let horizontal = mode(n, 0);
+    let vertical = mode(n, 1);
+    [
+        horizontal == SizingMode::Hug
+            || (horizontal == SizingMode::Fixed && sizing == TextSizing::AutoWidth),
+        vertical == SizingMode::Hug
+            || (vertical == SizingMode::Fixed && sizing != TextSizing::Fixed),
+    ]
 }
 
 // Pass 0 and constrained remeasurement share the same text service. A fill
@@ -44,12 +66,7 @@ fn measure_node(doc: &mut Document, id: &str, measure: &mut dyn Measure) -> bool
     let n = &doc.nodes[id];
     let mut dims = size(n);
     if let NodeKind::Text { sizing, .. } = n.kind {
-        let horizontal = mode(n, 0);
-        let vertical = mode(n, 1);
-        let width = horizontal == SizingMode::Hug
-            || (horizontal == SizingMode::Fixed && sizing == TextSizing::AutoWidth);
-        let height = vertical == SizingMode::Hug
-            || (vertical == SizingMode::Fixed && sizing != TextSizing::Fixed);
+        let [width, height] = text_axes(n, sizing);
         if width || height {
             let mut probe = (**n).clone();
             probe.props.max_width = None;
@@ -112,7 +129,7 @@ fn fills(parent: &Node, n: &Node, a: usize) -> bool {
     mode(parent, a) != SizingMode::Hug && mode(n, a) == SizingMode::Fill
 }
 
-pub(crate) fn group_size(doc: &Document, n: &Node, intrinsic: [f64; 2]) -> [f64; 2] {
+pub(crate) fn intrinsic_size(doc: &Document, n: &Node, intrinsic: [f64; 2]) -> [f64; 2] {
     let parent = n.parent.as_ref().map(|id| &doc.nodes[id]);
     std::array::from_fn(|axis| {
         if n.visible

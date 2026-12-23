@@ -549,6 +549,15 @@ impl EditorState {
                         size: (n.width, n.height),
                     });
                 }
+                // Instance structure follows the main. Keep the selection above,
+                // but never start a reorder that cannot commit.
+                if handle.is_none() && let [target] = nodes.as_slice()
+                {
+                    let n = doc.get(&target.id)?;
+                    if n.source.is_some() && flow_parent(doc, n).is_some() {
+                        return Ok(());
+                    }
+                }
                 let bounds = scene.bounds(Some(&top_ids)).unwrap();
                 let box_bounds = scene.selection_box(self).unwrap_or(OrientedBox { transform: Affine::translate(bounds.x, bounds.y), size: (bounds.width, bounds.height) });
                 if handle == Some(Handle::Rotate) {

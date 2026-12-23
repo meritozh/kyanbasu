@@ -271,11 +271,14 @@ impl Scene {
             let mut width = n.width;
             let mut height = n.height;
             if let (NodeKind::Text { sizing, .. }, Some(l)) = (&n.kind, &layout) {
-                if *sizing == TextSizing::AutoWidth {
-                    width = (l.metrics.width as f64).max(0.01);
+                // During gestures auto axes can change before normalization.
+                // A wrapped line's advance cannot recover its allocated width.
+                let [auto_width, auto_height] = layout::text_axes(n, *sizing);
+                if auto_width && !n.max_width.is_some_and(|max| n.width >= max) {
+                    width = layout::bound(n, 0, l.metrics.width as f64);
                 }
-                if *sizing != TextSizing::Fixed {
-                    height = (l.metrics.height as f64).max(0.01);
+                if auto_height {
+                    height = layout::bound(n, 1, l.metrics.height as f64);
                 }
             }
             let local = Affine::translate(n.x + width / 2., n.y + height / 2.)

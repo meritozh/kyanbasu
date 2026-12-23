@@ -482,7 +482,8 @@ that frame to fixed in the same patch.
 
 For example, dispatch this batch and read the settled geometry after it succeeds.
 During a gesture, layout settles at commit. A canvas reorder shows an insertion line
-until release, and Escape cancels the preview.
+until release, and Escape cancels the preview. Dragging an in-flow instance descendant
+selects it without starting a reorder.
 
 ```json
 {
@@ -523,6 +524,8 @@ After commit the tree follows main additions, removals and reordering. Editing a
 fields on its outer instance, for example `"overrides":{"tile":["width","fills"]}`.
 Root overrides use the main id. Text edits pin `content`, path edits pin `path` and image changes
 pin the whole `fills` array. Each stroke, shadow, blur and layout object is a separate field.
+When the main flattens a rectangle to a path, sync skips its radius override. If the copy loses
+Auto Layout, any unsupported `hug` axis becomes `fixed`.
 Use `{"type":"reset_overrides","ids":["copy"],"fields":["fills"]}` to inherit fills again across
 that subtree. Omit `fields` to reset all fields. Detaching freezes the current frame and children,
 retaining nested instances and their local edits. Include a nested root in the same detach to freeze it too.

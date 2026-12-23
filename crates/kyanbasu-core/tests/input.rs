@@ -1281,3 +1281,22 @@ fn flow_mutations_obey_control_and_stop_clears_preview() {
     }
     assert_eq!(s.snapshot().document.nodes["f"].kind.children(), ["a", "b"]);
 }
+
+#[test]
+fn instance_flow_child_selects_without_reorder() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"f","node":{"kind":"frame","width":200,"height":100,"layout":{}}},
+        {"type":"create_node","parent":"f","id":"a","node":{"kind":"rectangle","width":40,"height":40}},
+        {"type":"create_component","ids":["f"]},
+        {"type":"create_instance","component":"f","id":"i","x":250,"y":0},
+        {"type":"set_selection","ids":[]}
+    ]));
+    let child = s.node("i").unwrap().node.kind.children()[0].clone();
+    down(&s, 270., 20., false);
+    drag(&s, 350., 20.);
+    assert!(s.snapshot().overlay.insertion_bar.is_none());
+    up(&s, 350., 20.);
+    assert_eq!(s.editor_state().selection, [child]);
+    assert!(s.editor_state().gesture.is_none());
+    acquire(&s);
+}

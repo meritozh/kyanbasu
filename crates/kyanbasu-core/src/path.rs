@@ -29,16 +29,25 @@ pub(crate) fn parse(data: &str) -> ResultOf<BezPath> {
     Ok(path)
 }
 
-pub(crate) fn refit(node: &NodeInit) -> Option<NodeInit> {
+pub(crate) fn refit(doc: &crate::Document, node: &crate::Node) -> Option<NodeInit> {
     let NodeKind::Path { path, fill_rule } = &node.kind else {
         return None;
     };
     // Ingress validates geometry. Leave invalid input for document validation.
     let curve = parse(path).ok()?;
     let b = curve.bounding_box();
-    // Keep a positive selection box even for horizontal and vertical lines.
-    let width = b.width().max(0.01);
-    let height = b.height().max(0.01);
+    // A line cannot encode its allocated thickness in its curve.
+    let mut width = b.width().max(0.01);
+    let mut height = b.height().max(0.01);
+    if b.width() == 0. || b.height() == 0. {
+        let allocated = crate::layout::intrinsic_size(doc, node, [width, height]);
+        if b.width() == 0. {
+            width = allocated[0];
+        }
+        if b.height() == 0. {
+            height = allocated[1];
+        }
+    }
     let fitted = b.x0.abs() <= 1e-9
         && b.y0.abs() <= 1e-9
         && (width - node.width).abs() <= 1e-9
@@ -51,7 +60,7 @@ pub(crate) fn refit(node: &NodeInit) -> Option<NodeInit> {
     if fitted && canonical == *path {
         return None;
     }
-    let mut props = node.clone();
+    let mut props = node.props.clone();
     props.kind = NodeKind::Path {
         path: canonical,
         fill_rule: *fill_rule,

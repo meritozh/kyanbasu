@@ -180,6 +180,7 @@ create("t",Some("inner"),json!({"kind":"text","content":"one two three four five
     stable(&s);
     let t = node(&s, "t");
     assert_eq!(t.width, 80.);
+    assert_eq!(s.node("t").unwrap().bounds.width, t.width);
     assert_eq!(node(&s, "f").height, t.height + 10.);
     apply(&s, patch("f", json!({"width":400})));
     assert!(node(&s, "t").height < t.height);
@@ -292,4 +293,68 @@ fn centered_constrained_path_roundtrips_in_v5() {
     apply(&s, Command::Open { path });
     assert_eq!(s.snapshot().document, before.document);
     stable(&s);
+}
+
+#[test]
+fn constrained_text_scene_matches_layout() {
+    for props in [
+        json!({"layout_sizing":{"horizontal":"fill","vertical":"fill"}}),
+        json!({"min_width":150,"min_height":80}),
+        json!({"max_width":45,"max_height":12}),
+    ] {
+        let mut t =
+            json!({"kind":"text","align":"center","sizing":"auto_width","content":"Hi there"});
+        t.as_object_mut()
+            .unwrap()
+            .extend(props.as_object().unwrap().clone());
+        let s = setup(
+            json!({"kind":"frame","layout":{},"width":200,"height":100}),
+            vec![("t", t)],
+        );
+        let t = s.node("t").unwrap();
+        assert_eq!(
+            (t.bounds.width, t.bounds.height),
+            (t.node.width, t.node.height)
+        );
+    }
+}
+
+#[test]
+fn constrained_lines_keep_their_box_and_origin() {
+    for (path, axis, min) in [
+        ("M0 0 L40 0", "vertical", "min_height"),
+        ("M0 0 L0 40", "horizontal", "min_width"),
+    ] {
+        for fill in [false, true] {
+            let mut line = json!({"kind":"path","path":path,"x":7,"y":9});
+            if fill {
+                line["layout_sizing"] = json!({(axis):"fill"});
+            } else {
+                line[min] = json!(20);
+            }
+            let s = Session::with_initial_commands(vec![
+                create(
+                    "f",
+                    None,
+                    json!({"kind":"frame","layout":{},"width":50,"height":50}),
+                ),
+                create("p", fill.then_some("f"), line),
+            ])
+            .unwrap();
+            let p = node(&s, "p");
+            assert_eq!(
+                if axis == "vertical" {
+                    p.height
+                } else {
+                    p.width
+                },
+                if fill { 50. } else { 20. }
+            );
+            stable(&s);
+            apply(&s, patch("f", json!({"opacity":0.5})));
+            let after = node(&s, "p");
+            assert_eq!((p.x, p.y), (after.x, after.y));
+            stable(&s);
+        }
+    }
 }

@@ -23,10 +23,13 @@ fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Field
         };
     }
     macro_rules! common { ($($k:ident:$f:ident),*)=>{$(field!($k,&local.$f,&mut base.$f);)*} }
-    common!(Name:name,X:x,Y:y,Width:width,Height:height,Rotation:rotation,CornerRadius:corner_radius,
+    common!(Name:name,X:x,Y:y,Width:width,Height:height,Rotation:rotation,
     Opacity:opacity,Visible:visible,Locked:locked,Fills:fills,Stroke:stroke,Shadow:shadow,
     LayerBlur:layer_blur,BackgroundBlur:background_blur,LayoutSizing:layout_sizing,
     LayoutPositioning:layout_positioning,MinWidth:min_width,MinHeight:min_height,MaxWidth:max_width,MaxHeight:max_height);
+    if matches!(base.kind, NodeKind::Rectangle | NodeKind::Frame { .. } | NodeKind::Instance { .. }) {
+        common!(CornerRadius:corner_radius);
+    }
     macro_rules! variant { ($kind:ident,$($k:ident:$a:ident:$b:ident),*)=>{
         if let (NodeKind::$kind{$($a,)*..},NodeKind::$kind{$($a:$b,)*..})=(&local.kind,&mut base.kind){
             $(field!($k,$a,$b);)*
@@ -36,6 +39,14 @@ fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Field
     variant!(Path,Path:path:p,FillRule:fill_rule:r);
     variant!(Frame,Layout:layout:l,ClipContent:clip_content:c);
     variant!(Instance,Layout:layout:l,ClipContent:clip_content:c);
+    if mask.is_some() && base.layout().is_none() && !matches!(base.kind, NodeKind::Text { .. }) {
+        let sizing = &mut base.layout_sizing;
+        for axis in [&mut sizing.horizontal, &mut sizing.vertical] {
+            if *axis == SizingMode::Hug {
+                *axis = SizingMode::Fixed;
+            }
+        }
+    }
     changed
 }
 

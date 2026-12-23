@@ -182,7 +182,7 @@ impl Document {
         let mut changed = false;
         // Pass 3 runs on leaves before their enclosing groups fit (pass 2).
         let paths: Vec<_> = self.nodes.iter().filter_map(|(id, node)| {
-            crate::path::refit(node).map(|props| (id.clone(), node.rev, props))
+            crate::path::refit(self, node).map(|props| (id.clone(), node.rev, props))
         }).collect();
         for (id, rev, props) in paths {
             self.edit(&id, rev).props = props;
@@ -230,7 +230,7 @@ impl Document {
             let g = self.nodes[&id].clone();
             // Fit intrinsic axes only. A managed fill axis owns its allocated
             // box even when the children's union is smaller.
-            [u.width, u.height] = layout::group_size(self, &g, [u.width, u.height]);
+            [u.width, u.height] = layout::intrinsic_size(self, &g, [u.width, u.height]);
             if u.x.abs() > 1e-9 || u.y.abs() > 1e-9 || (g.width-u.width).abs() > 1e-9 || (g.height-u.height).abs() > 1e-9 {
                 for child in &children { let n = self.edit(child, g.rev); n.props.x -= u.x; n.props.y -= u.y; }
                 let centre = Affine::translate(g.x + g.width/2., g.y + g.height/2.).mul(Affine::rotate_deg(g.rotation))

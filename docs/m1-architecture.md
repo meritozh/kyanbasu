@@ -841,7 +841,8 @@ These are still open in `docs/architecture.md` §7 and `docs/reviews/m0-review.m
   - `update_node{x|y}` on an auto child → `Validation{path:"x"}`, message "managed by auto layout". Canvas drag
     reorders, with an insertion-bar overlay.
   - Resizing a hug or fill axis switches that axis to fixed.
-  - M1d decides whether layout runs live during gestures (open design question, not for the user).
+  - Layout settles at gesture commit. Scene geometry respects fill allocations and text size limits.
+    A line with zero geometric extent keeps its allocated box on that axis.
 - **Components (v5)**, materialised (D17).
   - `Frame.component: Option<ComponentDef{description}>` marks a main component.
   - `NodeKind::Instance{component, children, clip_content, overrides}`, where `overrides` maps a source id to a set
@@ -850,6 +851,8 @@ These are still open in `docs/architecture.md` §7 and `docs/reviews/m0-review.m
   - Pass 4 re-syncs instances of changed mains: the structure follows the main, and non-overridden fields copy
     from the source.
   - `update_node` on an instance descendant records an override.
+  - Sync skips incompatible corner radii and converts unsupported hug axes to fixed.
+    Dragging an in-flow instance descendant selects it without entering reorder mode.
   - Structural edits inside an instance → `Validation{path:"instance"}`.
   - Component cycles are rejected.
   - Deleting a main with live instances is rejected (D19, U7).
