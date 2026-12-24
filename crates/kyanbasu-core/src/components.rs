@@ -160,6 +160,7 @@ impl Document {
                 return Ok(tracked);
             }
             UpdateNode { id, .. }
+            | SetEffects { id, .. }
             | EditPaint { id, .. }
             | EditPath { id, .. }
             | EditText { id, .. } => {

@@ -1383,6 +1383,7 @@ impl Session {
                         | Command::SetPageBackground { id, .. } => Some(id.clone()),
                         Command::UpdateNode { id, .. }
                         | Command::EditText { id, .. }
+                        | Command::SetEffects { id, .. }
                         | Command::EditPaint { id, .. }
                         | Command::EditPath { id, .. } => doc.node_page(id).map(str::to_owned),
                         Command::DeleteNodes { ids }

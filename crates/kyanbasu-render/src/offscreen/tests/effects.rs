@@ -570,3 +570,5 @@ fn cropped_layers_match_full_resolution_reference() {
         }
     }
 }
+
+mod stack;

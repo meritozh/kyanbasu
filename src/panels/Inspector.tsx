@@ -2,13 +2,12 @@ import { randomUUID } from "crypto";
 import { Kyanbasu } from "kyanbasu-native";
 import { linkedSignal, cleanup, computed, Scroll, Text, View } from "nsh";
 import { Icon } from "../ui/Icon";
-import { Checkbox } from "nsh/base";
 import { Action, Field, PercentSlider, report, Section } from "../ui/Controls";
 import {
   createComponent, createInstance, detachInstance, eligibleComponent, goToMain,
   instanceOwner, resetOverrides, selectedMain, targetMain,
   applyPath, canApplyPath, pathActions,
-  canEdit, inlineInput, chooseImage, editImage, patchSelection, type ImagePaint, type Blur,
+  canEdit, inlineInput, chooseImage, editImage, patchSelection, type ImagePaint, type Effect, type Shadow,
   hasLayoutParent, type AutoLayout, type Constraint,
   canGroup,
   canUngroup,
@@ -449,103 +448,119 @@ function Outline() {
   );
 }
 
-function DropShadow() {
-  const first = (n: Node) => n.effects?.find((effect) => effect.kind === "drop_shadow");
-  function shadow(n: Node) {
-    const effect = first(n);
-    return effect && "shadow" in effect ? effect.shadow : undefined;
-  }
-  const enabled = () => common((n) => !!first(n)?.visible);
-  return (
-    <Section
-      title={enabled() === undefined ? "Drop shadow · Mixed" : "Drop shadow"}
-      action={
-        <Action
-          disabled={!canEdit()}
-          label={enabled() ? "Turn off" : "Turn on"}
-          onPress={() => editPaint({ shadow_visible: !enabled() })}
-        />
-      }
-    >
-      <If when={enabled()}>
-        <View class="flex-row">
-          <Color
-            label="Shadow color"
-            value={common((n) => shadow(n)?.color)}
-            commit={(color) => editPaint({ shadow_color: color })}
-          />
-        </View>
-        <View class="flex-row gap-2">
-          <Numeric
-            label="Shadow X"
-            value={common((n) => shadow(n)?.x)}
-            commit={(x) => editPaint({ shadow_x: x })}
-          />
-          <Numeric
-            label="Shadow Y"
-            value={common((n) => shadow(n)?.y)}
-            commit={(y) => editPaint({ shadow_y: y })}
-          />
-        </View>
-        <View class="flex-row gap-2">
-          <Numeric
-            label="Blur"
-            value={common((n) => shadow(n)?.blur)}
-            commit={(blur) => editPaint({ shadow_blur: blur })}
-          />
-          <Numeric
-            label="Spread"
-            value={common((n) => shadow(n)?.spread)}
-            commit={(spread) => editPaint({ shadow_spread: spread })}
-          />
-        </View>
-      </If>
-    </Section>
-  );
-}
+const modes = ["normal", "multiply", "screen", "overlay", "darken", "lighten", "color_dodge",
+  "color_burn", "hard_light", "soft_light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"];
+const effectKinds: Effect["kind"][] = ["drop_shadow", "inner_shadow", "layer_blur", "background_blur"];
+const displayName = (key: string) => key.split("_").map(title).join(" ");
 
-function BlurEffect(props: { field: "layer_blur" | "background_blur"; label: string }) {
-  const first = (n: Node) => n.effects?.find((effect) => effect.kind === props.field);
-  const present = () => nodes().every((n) => !!first(n));
-  const visible = () => common((n) => first(n)?.visible);
-  function radius(n: Node) {
-    const effect = first(n);
-    return effect && "blur" in effect ? effect.blur.radius : undefined;
-  }
-  function update(changes: Partial<Blur> & { visible?: boolean } | null) {
-    patchSelection((n) => {
-      const effects = n.effects ?? [];
-      const current = first(n);
-      if (!changes) return { effects: effects.filter((effect) => effect !== current) };
-      const visible = changes.visible ?? current?.visible ?? true;
-      const next = {
-        id: current?.id ?? randomUUID(), kind: props.field, visible,
-        blur: { radius: changes.radius ?? radius(n) ?? 8 },
-      };
-      return { effects: current ? effects.map((effect) => effect === current ? next : effect) : [...effects, next] };
+function Effects() {
+  const expanded = linkedSignal(() => {
+    void nodes();
+    void canEdit();
+    return false;
+  });
+  const options = computed(() => nodes().every((n) => ["frame", "group", "instance"].includes(n.kind))
+    ? ["pass_through", ...modes] : modes);
+  const mode = () => common((n) => n.blend_mode ?? options()[0]);
+  const indices = computed(() => (nodes()[0]?.effects ?? []).map((_, i) => i)
+    .filter((i) => common((n) => n.effects?.[i]?.kind)));
+  const allowed = computed(() => effectKinds.filter((kind) => nodes().every((n) =>
+    kind === "layer_blur" || n.kind !== "group")));
+  function add(kind: Effect["kind"]) {
+    changeEffects((list) => {
+      const base = { id: randomUUID(), visible: true };
+      const entry: Effect = kind === "layer_blur" || kind === "background_blur"
+        ? { ...base, kind, blur: { radius: 8 } }
+        : { ...base, kind, shadow: { color: "#00000040", x: 0, y: 4, blur: 8, spread: 0 } };
+      list.push(entry);
     });
   }
-  return (
-    <View class="gap-2">
-      <Action label={(present() ? "Remove " : "Add ") + props.label} disabled={!canEdit()}
-        onPress={() => update(present() ? null : {})} />
-      <If when={present()}>
-        <Checkbox accessibilityLabel={props.label + " visible"} disabled={!canEdit()}
-          checked={!!visible()} indeterminate={visible() === undefined}
-          class="flex-row items-center gap-2 disabled:opacity-30"
-          indicatorClass="size-4 rounded border border-border items-center justify-center"
-          indicator={<Text class="text-xs text-foreground">{visible() === undefined ? "−" : visible() ? "✓" : ""}</Text>}
-          onChange={({ checked }) => update({ visible: checked })}>
-          <Text class="text-xs text-foreground">Visible</Text>
-        </Checkbox>
-        <Numeric label={props.label + " radius"} value={common(radius)}
-          commit={(radius) => {
-            if (radius < 0 || radius > 256) return report("Enter a radius from 0 to 256.");
-            update({ radius });
-          }} />
+  return <>
+    <Section title="Blend Mode">
+      <Action label={displayName(mode() ?? "mixed") + " ▾"} disabled={!canEdit()} onPress={() => expanded.set(!expanded())} />
+      <If when={expanded()}>
+        <Each of={options()}>{(option) =>
+          <Action label={displayName(option())} selected={option() === mode()} disabled={!canEdit()}
+            onPress={() => { expanded.set(false); if (canEdit()) edit({ blend_mode: option() }); }} />
+        }</Each>
       </If>
+    </Section>
+    <Section title="Effects">
+      <Each of={indices()}>{(index) => <EffectRow index={index()} />}</Each>
+      <If when={nodes().some((n) => (n.effects?.length ?? 0) !== indices().length)}>
+        <Text class="text-xs text-muted-foreground">Mixed effects</Text>
+      </If>
+      <Each of={allowed()}>{(kind) =>
+        <Action label={"Add " + displayName(kind())} variant="layer" icon="add"
+          disabled={!canEdit() || nodes().some((n) => (n.effects?.length ?? 0) >= 16 ||
+            (kind().endsWith("_blur") && n.effects?.some((e) => e.kind === kind())))}
+          onPress={() => add(kind())} />
+      }</Each>
+    </Section>
+  </>;
+}
+
+function changeEffects(change: (list: Effect[]) => void) {
+  if (!canEdit()) return;
+  dispatch(...nodes().map((n) => {
+    const effects = [...(n.effects ?? [])];
+    change(effects);
+    return { type: "set_effects", id: n.id, effects };
+  }));
+}
+
+function EffectRow(props: { index: number }) {
+  const current = (n: Node) => n.effects?.[props.index];
+  const kind = () => common((n) => current(n)?.kind) ?? "";
+  const label = () => displayName(kind());
+  const visible = () => common((n) => current(n)?.visible);
+  const shadow = (n: Node) => {
+    const e = current(n);
+    return e && "shadow" in e ? e.shadow : undefined;
+  };
+  function update(fn: (e: Effect) => Effect) {
+    changeEffects((list) => { list[props.index] = fn(list[props.index]); });
+  }
+  function editShadow(patch: Partial<Shadow>) {
+    update((e) => "shadow" in e ? { ...e, shadow: { ...e.shadow, ...patch } } : e);
+  }
+  function move(by: number) {
+    changeEffects((list) => list.splice(props.index + by, 0, ...list.splice(props.index, 1)));
+  }
+  return <View class="gap-2">
+    <View class="flex-row gap-1 items-center">
+      <Text class="flex-1 text-xs text-foreground">{label()}</Text>
+      <Action variant="compact" icon="up" label={"Move " + label() + " up"} disabled={!canEdit() || !props.index} onPress={() => move(-1)} />
+      <Action variant="compact" icon="down" label={"Move " + label() + " down"}
+        disabled={!canEdit() || nodes().some((n) => !n.effects?.[props.index + 1])} onPress={() => move(1)} />
+      <Action variant="compact" icon={visible() ? "visible" : "hidden"} label={label() + " visible"}
+        disabled={!canEdit()} onPress={() => update((e) => ({ ...e, visible: !visible() }))} />
+      <Action variant="compact" icon="remove" label={"Remove " + label()} disabled={!canEdit()}
+        onPress={() => changeEffects((list) => list.splice(props.index, 1))} />
     </View>
-  );
+    <If when={kind().endsWith("_blur")}>
+      <Numeric label={label() + " radius"} value={common((n) => {
+        const e = current(n);
+        return e && "blur" in e ? e.blur.radius : undefined;
+      })} commit={(radius) => {
+        if (radius < 0 || radius > 256) return report("Enter a radius from 0 to 256.");
+        update((e) => "blur" in e ? { ...e, blur: { radius } } : e);
+      }} />
+    </If>
+    <If when={kind().endsWith("_shadow")}>
+      <View class="flex-row">
+        <Color label="Shadow color" value={common((n) => shadow(n)?.color)} commit={(color) => editShadow({ color })} />
+      </View>
+      <View class="flex-row gap-2">
+        <Numeric label="Shadow X" value={common((n) => shadow(n)?.x)} commit={(x) => editShadow({ x })} />
+        <Numeric label="Shadow Y" value={common((n) => shadow(n)?.y)} commit={(y) => editShadow({ y })} />
+      </View>
+      <View class="flex-row gap-2">
+        <Numeric label="Blur" value={common((n) => shadow(n)?.blur)} commit={(blur) => editShadow({ blur })} />
+        <Numeric label="Spread" value={common((n) => shadow(n)?.spread)} commit={(spread) => editShadow({ spread })} />
+      </View>
+    </If>
+  </View>;
 }
 
 function Components() {
@@ -611,15 +626,7 @@ function Properties() {
         <Fills />
         <Outline />
       </If>
-      <Section title="Effects">
-        <BlurEffect field="layer_blur" label="Layer Blur" />
-        <If when={nodes().every((n) => n.kind !== "group")}>
-          <BlurEffect field="background_blur" label="Background Blur" />
-        </If>
-      </Section>
-      <If when={nodes().every((n) => n.kind !== "group")}>
-        <DropShadow />
-      </If>
+      <Effects />
     </Scroll>
   );
 }

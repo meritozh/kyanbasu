@@ -128,9 +128,9 @@ test("paint, shadow, opacity gesture and text edits reach the session", async ()
   await change(app, "Stroke color", "#ffee00");
   await app.press("label:Outside");
   expect(node().stroke).toEqual({ ...strokeDefaults, align: "outside", width: 4, paint: { type: "solid", color: "#ffee00ff" } });
-  await app.press("label:Turn on");
+  await app.press("label:Add Drop Shadow");
   await change(app, "Spread", "8");
-  await app.press("label:Turn off");
+  await app.press("label:Drop Shadow visible");
   expect(node().effects?.find((e) => e.kind === "drop_shadow")?.visible).toBe(false);
   const drop = node().effects?.find((e) => e.kind === "drop_shadow");
   expect(drop && "shadow" in drop && drop.shadow.spread).toBe(8);
@@ -405,7 +405,7 @@ test("agent picker, read-only inspection and Stop with the panel hidden", async 
   expect(app.value("label:X")).toBe("12");
   for (const label of ["Frame", "Undo", "Rename layer", "Lock Box", "Hide Box", "Name", "X", "Rotation °",
     "Group", "Ungroup", "left", "center", "right", "top", "middle", "bottom",
-    "Distribute horizontal", "Distribute vertical", "Scrub opacity", "Add fill", "Solid", "Add stroke", "Turn on"]) {
+    "Distribute horizontal", "Distribute vertical", "Scrub opacity", "Add fill", "Solid", "Add stroke", "Add Drop Shadow"]) {
     expect(app.enabled("label:" + label)).toBe(false);
   }
   app.onDialog(() => "OK");
@@ -638,7 +638,7 @@ test("blur controls, text and path shadows, and group limits", async () => {
     { type: "set_selection", ids: ["box"] },
   );
   await app.waitFor("label:Content");
-  await app.press("label:Turn on");
+  await app.press("label:Add Drop Shadow");
   expect(node().effects?.find((e) => e.kind === "drop_shadow")?.visible).toBe(true);
   for (const [label, field] of [["Layer Blur", "layer_blur"], ["Background Blur", "background_blur"]] as const) {
     await app.press("label:Add " + label);
@@ -655,25 +655,25 @@ test("blur controls, text and path shadows, and group limits", async () => {
   }
   expect(Kyanbasu.testAcquire("Effects test")).toBe(true);
   await app.waitFor("is working");
-  for (const label of ["Turn off", "Shadow color", "Shadow X", "Shadow Y", "Blur", "Spread", "Image…",
+  for (const label of ["Drop Shadow visible", "Shadow color", "Shadow X", "Shadow Y", "Blur", "Spread", "Image…",
     "Remove Layer Blur", "Layer Blur visible", "Layer Blur radius",
     "Remove Background Blur", "Background Blur visible", "Background Blur radius"])
     expect(app.enabled("label:" + label)).toBe(false);
   await app.press("label:Stop >> nth=0");
   dispatch({ type: "set_selection", ids: ["shape"] });
-  await app.waitFor("label:Turn on");
+  await app.waitUntil(() => app.enabled("label:Flatten"));
   await app.press("label:Flatten");
   await app.waitFor("label:Evenodd");
-  await app.press("label:Turn on");
+  await app.press("label:Add Drop Shadow");
   expect(node("shape").effects?.find((e) => e.kind === "drop_shadow")?.visible).toBe(true);
   expect(Kyanbasu.testAcquire("Path effects")).toBe(true);
   await app.waitFor("is working");
-  for (const label of ["Turn off", "Add Layer Blur", "Add Background Blur"])
+  for (const label of ["Drop Shadow visible", "Add Layer Blur", "Add Background Blur"])
     expect(app.enabled("label:" + label)).toBe(false);
   await app.press("label:Stop >> nth=0");
   dispatch({ type: "group_nodes", id: "group", ids: ["shape"] }, { type: "set_selection", ids: ["group"] });
   await app.waitUntil(() => !app.shows("label:Evenodd"));
-  expect(app.shows("label:Turn on")).toBe(false);
+  expect(app.shows("label:Add Drop Shadow")).toBe(false);
   expect(app.shows("label:Add Background Blur")).toBe(false);
   await app.press("label:Add Layer Blur");
   expect(node("group").effects?.find((e) => e.kind === "layer_blur")?.visible).toBe(true);
@@ -1146,4 +1146,41 @@ test("desktop canvas drops convert window points and stagger valid images in one
   await app.waitUntil(() => !app.shows("is working"));
   dispatch({ type: "redo" });
   for (const id of dropped) expect(!!Kyanbasu.node(id)).toBe(true);
+});
+
+test("effect rows keep IDs through edits, reorder, visibility and undo", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 1800 });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "rectangle" } },
+    { type: "set_selection", ids: ["box"] });
+  await app.waitFor("label:Normal ▾");
+  await app.press("label:Normal ▾");
+  expect(app.shows("label:Pass Through")).toBe(false);
+  await app.press("label:Soft Light");
+  expect(node().blend_mode).toBe("soft_light");
+  await app.press("label:Add Inner Shadow");
+  await change(app, "Shadow X", "-9");
+  const inner = node().effects?.[0];
+  expect(inner && "shadow" in inner && inner.shadow.x).toBe(-9);
+  await app.press("label:Add Drop Shadow");
+  const drop = node().effects?.[1];
+  await app.press("label:Move Inner Shadow down");
+  expect(node().effects).toEqual([drop, inner]);
+  await app.press("label:Inner Shadow visible");
+  expect(node().effects?.[1]).toEqual({ ...inner, visible: false });
+  await app.press("label:Move Inner Shadow up");
+  await app.press("label:Remove Inner Shadow");
+  expect(node().effects).toEqual([drop]);
+  await app.press("label:Undo");
+  expect(node().effects?.[0]?.id).toBe(inner?.id);
+  expect(Kyanbasu.testAcquire("Stack test")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Soft Light ▾", "Add Inner Shadow", "Move Inner Shadow down",
+    "Inner Shadow visible", "Remove Inner Shadow"]) expect(app.enabled("label:" + label)).toBe(false);
+  await app.press("label:Stop >> nth=0");
+  dispatch({ type: "group_nodes", id: "g", ids: ["box"] }, { type: "set_selection", ids: ["g"] });
+  await app.waitFor("label:Pass Through ▾");
+  await app.press("label:Pass Through ▾");
+  await app.press("label:Normal");
+  expect(node("g").blend_mode).toBe("normal");
 });

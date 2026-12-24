@@ -262,10 +262,15 @@ fn effect_bounds(n: &Node, transform: Affine, r: Rect) -> Rect {
         }
     });
     let r = expand(r, stroke, stroke);
-    let Some(s) = n.shadow() else { return r };
-    let offset = transform.linear_apply(Vec2 { x: s.x.into(), y: s.y.into() });
-    let pad = 1.5 * f64::from(s.blur) + f64::from(s.spread);
-    expand(r, (offset.x.abs() + pad).max(0.), (offset.y.abs() + pad).max(0.))
+    let mut dx = 0_f64;
+    let mut dy = 0_f64;
+    for s in n.shadows(false) {
+        let offset = transform.linear_apply(Vec2 { x: s.x.into(), y: s.y.into() });
+        let pad = 1.5 * f64::from(s.blur) + f64::from(s.spread);
+        dx = dx.max(offset.x.abs() + pad);
+        dy = dy.max(offset.y.abs() + pad);
+    }
+    expand(r, dx, dy)
 }
 
 impl Document {

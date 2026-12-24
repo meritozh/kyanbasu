@@ -83,6 +83,7 @@ fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
 #[test]
 fn document_commands_keep_the_default_exclusive_control_gate() {
     for c in [
+        cmd(json!({"type":"set_effects","id":"a","effects":[]})),
         cmd(json!({"type":"bring_to_front","ids":["a"]})),
         cmd(json!({"type":"bring_forward","ids":["a"]})),
         cmd(json!({"type":"send_backward","ids":["a"]})),
@@ -2421,4 +2422,46 @@ fn stacking_is_stable_bounded_undoable_and_structural() {
         assert_eq!(denied("a"), ErrorKind::Locked);
         assert_eq!(denied(&child), ErrorKind::Validation { path: "instance".into() });
     }
+}
+
+#[test]
+fn effects_are_atomic_validated_and_bound_all_visible_shadows() {
+    let s = Session::new();
+    apply(&s, rect(Some("a")));
+    let original = s.snapshot();
+    let set = |effects: Value| cmd(json!({"type":"set_effects","id":"a","effects":effects}));
+    let shadow = |id: &str, kind: &str, x: i32, y: i32| json!({
+        "id":id,"kind":kind,"shadow":{"color":"#00000080","x":x,"y":y,"blur":4,"spread":1}
+    });
+    let x = shadow("x","drop_shadow",20,0);
+    let y = shadow("y","drop_shadow",0,-30);
+    let inner = shadow("in","inner_shadow",300,300);
+    let mut hidden = shadow("off","drop_shadow",400,400);
+    hidden["visible"] = false.into();
+    apply(&s, set(json!([x,y,inner,hidden,{"kind":"layer_blur","id":"l","blur":{"radius":2}}])));
+    let snapshot = s.snapshot();
+    assert_eq!(snapshot.visual_bounds("a").unwrap(), Rect { x:-30., y:-40., width:160., height:180. });
+    for invalid in [
+        set(json!([x,x])),
+        set(json!([shadow("","inner_shadow",0,0)])),
+        set(json!((0..17).map(|i| shadow(&format!("s{i}"),"drop_shadow",0,0)).collect::<Vec<_>>())),
+        cmd(json!({"type":"update_node","id":"a","patch":{"blend_mode":"pass_through"}})),
+    ] {
+        assert!(s.dispatch(Origin::Ui, vec![invalid], None).is_err());
+        assert!(Arc::ptr_eq(&snapshot.document, &s.snapshot().document));
+    }
+    for kind in ["layer_blur","background_blur"] {
+        let duplicate = set(json!([
+            {"id":"one","kind":kind,"blur":{"radius":1}},
+            {"id":"two","kind":kind,"visible":false,"blur":{"radius":2}}
+        ]));
+        assert!(s.dispatch(Origin::Ui, vec![duplicate], None).is_err());
+    }
+    apply(&s, Command::Undo);
+    assert!(Arc::ptr_eq(&original.document.nodes["a"], &s.snapshot().document.nodes["a"]));
+    apply(&s, Command::Redo);
+    assert!(Arc::ptr_eq(&snapshot.document.nodes["a"], &s.snapshot().document.nodes["a"]));
+    apply(&s, cmd(json!({"type":"group_nodes","id":"g","ids":["a"]})));
+    let illegal = cmd(json!({"type":"set_effects","id":"g","effects":[inner]}));
+    assert!(s.dispatch(Origin::Ui, vec![illegal], None).is_err());
 }

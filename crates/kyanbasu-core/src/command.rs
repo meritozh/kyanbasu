@@ -238,6 +238,7 @@ pub enum Command {
         #[serde(default)]
         ignore_constraints: bool,
     },
+    SetEffects { id: NodeId, effects: Vec<crate::Effect> },
     EditPaint {
         id: NodeId,
         edit: PaintEdit,

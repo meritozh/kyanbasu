@@ -245,7 +245,7 @@ pub struct SceneRenderer {
     clips: Buffer,
     bindings: Option<BindGroup>,
     batches: Vec<Batch>,
-    ops: Vec<stream::Op>,
+    pub(super) ops: Vec<stream::Op>,
     effects: effects::Effects,
     images: images::Images,
     rev: Option<u64>,

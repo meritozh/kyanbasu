@@ -44,6 +44,7 @@ struct Stop { offset: f32, color: u32 }
 @group(1) @binding(0) var atlas: texture_2d<f32>;
 @group(1) @binding(1) var atlasSampler: sampler;
 
+const INNER_SHADOW = 8u;
 const GLYPH = 4u;
 const SHADOW = 1u;
 const OUTLINE = 2u;
@@ -70,7 +71,7 @@ struct Vertex {
     var size = localSize;
     let translationOnly = abs(i.xform.x - 1.0) < 1e-6 && abs(i.xform.y) < 1e-6
         && abs(i.xform.z) < 1e-6 && abs(i.xform.w - 1.0) < 1e-6;
-    let worldCenter = localCenter + translation;
+    let worldCenter = affine * localCenter + translation;
     // At native mask size, align texel centres with pixels. Horizontal
     // subpixel positioning is already baked into the sampled outline.
     if translationOnly && i.kind == GLYPH && abs(size.x * camera.zoom - i.radii.z) < 0.001 {
@@ -78,12 +79,12 @@ struct Vertex {
         let snapped = round(origin);
         localCenter += (snapped - origin) / camera.zoom;
     }
-    if translationOnly && i.kind == OUTLINE {
+    if abs(i.xform.y) < 1e-6 && abs(i.xform.z) < 1e-6 && i.kind == OUTLINE {
         let origin = (worldCenter - half) * camera.zoom + camera.translation;
         let far = (worldCenter + half) * camera.zoom + camera.translation;
         let snappedOrigin = round(origin);
         let snappedFar = round(far);
-        localCenter = ((snappedOrigin + snappedFar) * 0.5 - camera.translation) / camera.zoom - translation;
+        localCenter = transpose(affine) * (((snappedOrigin + snappedFar) * 0.5 - camera.translation) / camera.zoom - translation);
         size = max(snappedFar - snappedOrigin, vec2f(0.0)) / camera.zoom;
     }
     if translationOnly && i.kind == HANDLE {
@@ -93,7 +94,7 @@ struct Vertex {
         size = vec2f(radius * 2.0) / camera.zoom;
     }
     let corners = array(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));
-    let margin = select(1.0 / camera.zoom + i.outer + 4.0*i.sigma, 0.0, i.kind == GLYPH);
+    let margin = select(1.0 / camera.zoom + select(i.outer + 4.0*i.sigma, 0.0, i.kind == INNER_SHADOW), 0.0, i.kind == GLYPH);
     let local_points = corners[vertex] * (0.5 * size + margin);
     let lp = localCenter + local_points;
     let local = local_points * camera.zoom;
@@ -281,6 +282,24 @@ fn fills(i: Instance, point: vec2f, size: vec2f) -> vec4f {
         let fill = vec4f(0.08, 0.49, 1.0, 0.10);
         let edge = vec4f(0.08, 0.49, 1.0, 1.0);
         return select(fill, edge, d >= -1.0 / camera.zoom);
+    }
+    if i.kind == INNER_SHADOW {
+        let spread = i.outer * camera.zoom;
+        let hi = h - spread;
+        let q = p - bitcast<vec2f>(vec2u(i.pad0,i.pad1))*camera.zoom;
+        let sigma = i.sigma*camera.zoom;
+        var inset = 0.0;
+        if min(hi.x,hi.y) > 0.0 {
+            let ri = clamp(select(vec4f(0), r-spread, r>vec4f(0)), vec4f(0), vec4f(min(hi.x,hi.y)));
+            var sd = roundedBox(q,hi,ri);
+            if i.ellipse != 0u { sd = ellipse(q,hi); }
+            inset = saturate(0.5-sd/aa);
+            if sigma > 0.0 {
+                if i.ellipse != 0u { inset = cdf(-sd/sigma); }
+                else { inset = boxShadow(q,hi,ri,sigma); }
+            }
+        }
+        return premul(brushes[i.first].color)*(saturate(1.0-inset)*coverage*i.opacity*clipCoverage(v.world,i.clip));
     }
     if i.kind == SHADOW {
         let sigma = i.sigma*camera.zoom;

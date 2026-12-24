@@ -109,11 +109,15 @@ pub enum LayoutGrid {
 }
 
 impl NodeInit {
-    pub fn shadow(&self) -> Option<&DropShadow> {
-        self.effects.iter().find_map(|e| match &e.kind {
-            EffectKind::DropShadow { shadow } if e.visible => Some(shadow),
+    pub fn shadows(&self, inner: bool) -> impl Iterator<Item = &DropShadow> {
+        self.effects.iter().filter(|e| e.visible).filter_map(move |e| match &e.kind {
+            EffectKind::DropShadow { shadow } if !inner => Some(shadow),
+            EffectKind::InnerShadow { shadow } if inner => Some(shadow),
             _ => None,
         })
+    }
+    pub fn shadow(&self) -> Option<&DropShadow> {
+        self.shadows(false).next()
     }
     pub fn layer_blur(&self) -> Option<Blur> {
         self.effects.iter().find_map(|e| match e.kind {

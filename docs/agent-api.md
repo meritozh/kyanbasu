@@ -404,6 +404,7 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `set_page_background` | `id`, `color?` as `#rrggbbaa`. Omit or pass null to restore `#f5f5f5ff`. |
 | `create_node` | `id?`, `page?`, `parent?` (frame or group, omit for a root), `index?`, `node` (below) |
 | `delete_nodes` | `ids` |
+| `set_effects` | `id`, `effects` (complete ordered array) |
 | `update_node` | `id`, `patch` (below), `ignore_constraints?` (default false) |
 | `flip_nodes` | `ids`, `axis` (`horizontal` or `vertical`) |
 | `set_constraints` | `ids`, `horizontal`, `vertical` (each `start`, `end`, `both`, `center` or `scale`) |
@@ -475,7 +476,19 @@ Resizing a frame applies these rules recursively to direct children, excluding A
 
 Replace the ordered `effects` array as a unit, preserving stable, unique per-node IDs. Use `[]` to clear it. Up to 16 entries are accepted, each with `id`, `kind` and `visible` (default true). A `drop_shadow` or `inner_shadow` carries `shadow: {color,x,y,blur,spread}`. A `layer_blur` or `background_blur` carries `blur: {radius}` from 0 through 256. Each blur kind may occur once, including hidden entries. Groups accept only layer blur.
 
-`blend_mode` defaults to `pass_through` on frames, groups and instances and `normal` on leaves. This schema stage stores the W3C modes and inner shadows. Rendering currently uses the first visible drop shadow and the two visible blur kinds. Full compositing follows in M2b-2.
+`blend_mode` defaults to `pass_through` on frames, groups and instances and `normal` on leaves. Leaves reject `pass_through`. The 16 compositing modes are `normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `color_dodge`, `color_burn`, `hard_light`, `soft_light`, `difference`, `exclusion`, `hue`, `saturation`, `color` and `luminosity`. Pass-through children see the enclosing backdrop. Choosing Normal or another compositing mode, reducing container opacity or applying layer blur isolates the subtree.
+
+The renderer applies background blur, drop shadows, fills, inner shadows and stroke in that order, then applies layer blur to the result. Shadows within a stage paint in array order. Reorder by moving entries with their IDs intact. An instance overrides the whole stack independently of its blend mode. This dispatch batch creates one undo step.
+
+```json
+{"commands":[
+  {"type":"set_effects","id":"panel","effects":[
+    {"id":"cast","kind":"drop_shadow","shadow":{"x":0,"y":4,"blur":12,"spread":0,"color":"#00000033"}},
+    {"id":"rim","kind":"inner_shadow","shadow":{"x":0,"y":1,"blur":2,"spread":0,"color":"#ffffff66"}}
+  ]},
+  {"type":"update_node","id":"panel","patch":{"blend_mode":"multiply"}}
+]}
+```
 
 **`patch`**: any subset of the node fields above, plus `clip_content` and `layout` (frames and instances), `component_description` (main component frames), `fill_rule` (paths) and the text fields (text nodes).
 Use `stroke_patch` to update individual fields on an existing stroke (fails with `validation` at `path: "stroke"` if the node has no stroke, or `path: "stroke_patch"` if `stroke` is also present).

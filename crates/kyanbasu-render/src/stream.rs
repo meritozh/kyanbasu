@@ -2,13 +2,14 @@
 use crate::atlas::GlyphFrame;
 use crate::paths::{Mesh, Meshes};
 use bytemuck::{Pod, Zeroable};
-use kyanbasu_core::{Blur, DropShadow, RenderSnapshot};
+use kyanbasu_core::{BlendMode, Blur, DropShadow, RenderSnapshot};
 use kyanbasu_core::{DisplayItem, NodeKind, Overlay, Paint, Rect, StrokeAlign};
 use std::ops::Range;
 
 pub(super) enum Op {
     Draw(Range<usize>),
     Push {
+        blend_mode: BlendMode,
         bounds: Rect,
         opacity: f32,
         radius: f32,
@@ -23,12 +24,22 @@ pub(super) enum Op {
         mask: Range<usize>,
         opacity: f32,
     },
-    Shadow {
+    Mask {
         bounds: Rect,
-        shadow: DropShadow,
+        support: f32,
+        offset: f32,
         mask: Range<usize>,
         clip: u32,
     },
+    Shadow {
+        shadow: DropShadow,
+        clip: u32,
+    },
+    InnerShadow {
+        shadow: DropShadow,
+        clip: u32,
+    },
+    EndMask,
 }
 fn radius(b: Option<Blur>) -> f32 {
     b.map_or(0., |b| b.radius)
@@ -41,6 +52,7 @@ const HANDLE: u32 = 3;
 const GLYPH: u32 = 4;
 const MARQUEE: u32 = 5;
 const STEM: u32 = 6;
+const INNER_SHADOW: u32 = 8;
 const TEXT_MARK: u32 = 7;
 
 // Keep these layouts in sync with scene.wgsl.
@@ -245,8 +257,18 @@ impl Stream {
             chain.clear();
             let mut cursor = Some(node);
             while let Some(n) = cursor {
-                if radius(n.layer_blur()) > 0.
-                    || ((matches!(n.kind, NodeKind::Group { .. } | NodeKind::Instance { .. } | NodeKind::Frame { .. })
+                let container = matches!(
+                    n.kind,
+                    NodeKind::Group { .. } | NodeKind::Instance { .. } | NodeKind::Frame { .. }
+                );
+                let direct = if container {
+                    BlendMode::PassThrough
+                } else {
+                    BlendMode::Normal
+                };
+                if n.blend_mode != direct
+                    || radius(n.layer_blur()) > 0.
+                    || ((container
                         || n.fills
                             .iter()
                             .chain(n.stroke.iter().map(|s| &s.paint))
@@ -267,12 +289,13 @@ impl Stream {
                 .take_while(|(a, b)| **a == b.id.as_str())
                 .count();
             let backdrop = radius(node.background_blur());
-            let shadow = node.shadow().filter(|_| {
-                item.text.is_some()
+            let drops = node.shadows(false).next().is_some();
+            let inner = node.shadows(true).next().is_some();
+            let raster = (drops || inner)
+                && (item.text.is_some()
                     || matches!(node.kind, NodeKind::Path { .. })
-                    || node.fills.iter().any(|p| matches!(p, Paint::Image { .. }))
-            });
-            let special = backdrop > 0. || shadow.is_some();
+                    || node.fills.iter().any(|p| matches!(p, Paint::Image { .. })));
+            let special = backdrop > 0. || raster;
             let clip = item.clip.unwrap_or(0);
             if common != active.len() || common != chain.len() || special {
                 if pending < stream.batches.len() {
@@ -284,6 +307,7 @@ impl Stream {
                 for n in &chain[common..] {
                     active.push(n.id.as_str());
                     stream.ops.push(Op::Push {
+                        blend_mode: n.blend_mode,
                         bounds: snapshot.visual_bounds(&n.id).unwrap(),
                         opacity: n.opacity,
                         radius: radius(n.layer_blur()),
@@ -295,7 +319,7 @@ impl Stream {
             }
             let isolated = active.last().is_some_and(|id| *id == node.id);
             let opacity = if isolated { 1. } else { node.opacity };
-            let analytic = stream.item(
+            let (drop_end, fill_end) = stream.item(
                 device,
                 cache,
                 &mut current,
@@ -303,7 +327,7 @@ impl Stream {
                 projection,
                 glyphs,
                 opacity,
-                shadow.is_some(),
+                raster,
             );
             if special {
                 let end = stream.batches.len();
@@ -338,9 +362,10 @@ impl Stream {
                     let backdrop_index = stream.ops.len() - usize::from(isolated);
                     // Composite only the exterior shadow. Sampling it into the
                     // backdrop would darken the glass even if drawn first.
-                    if analytic || shadow.is_some() {
+                    if drops {
                         exclude = Some(mask.clone());
                         stream.ops.push(Op::Push {
+                            blend_mode: BlendMode::Normal,
                             bounds: snapshot.visual_bounds(&node.id).unwrap(),
                             opacity: 1.,
                             radius: 0.,
@@ -356,26 +381,57 @@ impl Stream {
                     // Sample the parent before opening the item's isolated layer.
                     stream.ops.insert(backdrop_index, op);
                 }
-                if let Some(s) = shadow {
-                    let mut shadow = s.clone();
+                let world_shadow = |s: &DropShadow| {
                     let t = item.transform;
-                    shadow.x = (t.a * s.x as f64 + t.c * s.y as f64) as f32;
-                    shadow.y = (t.b * s.x as f64 + t.d * s.y as f64) as f32;
-                    stream.ops.push(Op::Shadow {
-                        bounds: snapshot.visual_bounds(&node.id).unwrap(),
-                        shadow,
-                        mask: pending..end,
+                    DropShadow {
+                        x: (t.a * s.x as f64 + t.c * s.y as f64) as f32,
+                        y: (t.b * s.x as f64 + t.d * s.y as f64) as f32,
+                        ..s.clone()
+                    }
+                };
+                if raster {
+                    // Translation affects which source pixels are needed, not
+                    // the padding around the mask for the separable filters.
+                    let mut support = 0_f32;
+                    let mut offset = 0_f32;
+                    for s in node.shadows(false).chain(node.shadows(true)) {
+                        support = support.max(1.5 * s.blur + s.spread.abs());
+                        offset = offset.max(s.x.hypot(s.y));
+                    }
+                    stream.ops.push(Op::Mask {
+                        bounds: item.aabb,
+                        support,
+                        offset,
+                        mask: pending..fill_end,
                         clip,
                     });
+                    for s in node.shadows(false) {
+                        stream.ops.push(Op::Shadow {
+                            shadow: world_shadow(s),
+                            clip,
+                        });
+                    }
                 }
-                if analytic {
-                    stream.ops.push(Op::Draw(pending..pending + 1));
-                    pending += 1;
+                if drop_end > pending {
+                    stream.ops.push(Op::Draw(pending..drop_end));
+                    pending = drop_end;
                 }
                 if exclude.is_some() {
                     stream.ops.push(Op::Pop { exclude });
                 }
-                stream.ops.push(Op::Draw(pending..end));
+                stream.ops.push(Op::Draw(pending..fill_end));
+                if raster {
+                    for s in node.shadows(true) {
+                        stream.ops.push(Op::InnerShadow {
+                            shadow: world_shadow(s),
+                            clip,
+                        });
+                    }
+                    stream.ops.push(Op::EndMask);
+                }
+                if fill_end < end {
+                    stream.ops.push(Op::Draw(fill_end..end));
+                }
                 pending = stream.batches.len();
                 stream.barrier = true;
             }
@@ -403,8 +459,9 @@ impl Stream {
         glyphs: &mut GlyphFrame<'_>,
         opacity: f32,
         raster_shadow: bool,
-    ) -> bool {
+    ) -> (usize, usize) {
         let stream = self;
+        let start = stream.batches.len();
         let node = &item.node;
         let projected = projection
             .filter(|(id, _)| *id == node.id)
@@ -443,7 +500,7 @@ impl Stream {
                     );
                 });
             }
-            return false;
+            return (start, stream.batches.len());
         }
         let path = matches!(node.kind, NodeKind::Path { .. });
         let bounds = [0., 0., item.size.0 as f32, item.size.1 as f32];
@@ -457,11 +514,9 @@ impl Stream {
             ..Default::default()
         };
 
-        let mut separate_shadow = false;
-        if !path
-            && !raster_shadow
-            && let Some(s) = node.shadow()
-            && limit + s.spread > 0.
+        for s in node
+            .shadows(false)
+            .filter(|s| !raster_shadow && limit + s.spread > 0.)
         {
             let mut shadow = shape;
             shadow.kind = SHADOW;
@@ -480,10 +535,10 @@ impl Stream {
             shadow.xform = item.transform.coefficients().map(|v| v as f32);
             shadow.clip = item.clip.unwrap_or(0);
             stream.push(shadow, item.clip_aabb);
-            if radius(node.background_blur()) > 0. {
-                separate_shadow = true;
-                stream.barrier = true;
-            }
+        }
+        let drop_end = stream.batches.len();
+        if radius(node.background_blur()) > 0. {
+            stream.barrier = true;
         }
         shape.first = stream.brushes.len() as u32;
         shape.xform = item.transform.coefficients().map(|v| v as f32);
@@ -518,6 +573,32 @@ impl Stream {
                 shape.count += 1;
             }
         }
+        let inner = node.shadows(true).next().is_some();
+        if inner {
+            if shape.count > 0 {
+                emit(stream, shape);
+            }
+            shape.count = 0;
+            if !raster_shadow {
+                for s in node.shadows(true) {
+                    let instance = Instance {
+                        kind: INNER_SHADOW,
+                        outer: s.spread,
+                        sigma: s.blur * 0.5,
+                        _pad: [s.x.to_bits(), s.y.to_bits(), 0],
+                        first: stream.brushes.len() as u32,
+                        ..shape
+                    };
+                    stream.brushes.push(Brush::solid(&s.color));
+                    stream.push(instance, item.clip_aabb);
+                }
+            }
+            shape.first = stream.brushes.len() as u32;
+            if raster_shadow {
+                stream.barrier = true;
+            }
+        }
+        let fill_end = stream.batches.len();
         if let Some(meshes) = meshes {
             if shape.count > 0 {
                 emit(stream, shape);
@@ -528,10 +609,17 @@ impl Stream {
                 stream.paint(&s.paint);
                 stream.path(shape, item.clip_aabb, stroke);
             }
-            return separate_shadow;
+            return (
+                drop_end,
+                if inner {
+                    fill_end
+                } else {
+                    stream.batches.len()
+                },
+            );
         }
         if let Some(s) = node.stroke.as_ref().filter(|s| s.width > 0.) {
-            if has_image && matches!(s.paint, Paint::Image { .. }) {
+            if shape.count > 0 && has_image && matches!(s.paint, Paint::Image { .. }) {
                 emit(stream, shape);
                 shape.first = stream.brushes.len() as u32;
                 shape.count = 0;
@@ -547,7 +635,14 @@ impl Stream {
         if shape.count > 0 || shape.stroke > 0. {
             stream.push(shape, item.clip_aabb);
         }
-        separate_shadow
+        (
+            drop_end,
+            if inner {
+                fill_end
+            } else {
+                stream.batches.len()
+            },
+        )
     }
 }
 

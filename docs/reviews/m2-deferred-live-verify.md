@@ -39,6 +39,7 @@ Headless baseline (`93e6c94..19c70cd`, `nsh 0.10.1`, `rustc 1.100.1`, lockfiles 
 - [ ] Open `m2a-v6.kyan`, resize the Auto Layout main and check rotated bounds, wrapping, absolute placement and the overridden instance on Page 2. Verify undo and redo.
 - [ ] Exercise Shift+H/V, Arrange and Inspector on rotated nested selections. Check cursor direction, opposite resize anchor, mirrored text and local shadows, clipboard, undo and agent control. Confirm focused text fields receive uppercase letters.
 - [ ] Drag a constrained frame through the minimum and back, toggling Cmd mid-drag. Check nested children, Auto Layout flow explanation, Absolute positioning and one-step undo.
+- [ ] Add, reorder, hide and delete multiple shadows in the Inspector. Check scroll access, focus, undo and agent lockout. Compare Pass Through and Normal over an overlapping background, then flip a clipped frame containing text and transparent images. Check reflected outlines at Retina scale.
 - [ ] Verify guides, snapping, rulers, grids, effects, blend modes, flips and constraints with live gestures.
 
 ## M2c — Rich text, SVG and exports, schema v8

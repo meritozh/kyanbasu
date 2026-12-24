@@ -1,6 +1,7 @@
 //! All surfaces share the root pixel coordinate system. A layer's origin and
 //! power-of-two step define its local camera and the inverse composite mapping.
 use super::*;
+use kyanbasu_core::BlendMode;
 use nsh_gpu::wgpu;
 use stream::Op;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
@@ -94,6 +95,8 @@ struct Filter<'a> {
     vertical: bool,
     clamp: bool,
     shadow: Option<&'a kyanbasu_core::DropShadow>,
+    inner: Option<&'a Surface>,
+    blend: Option<(BlendMode, &'a Surface)>,
     exclude: Option<&'a Surface>,
     backdrop: Option<(&'a Surface, &'a Surface)>,
     opacity: Option<f32>,
@@ -283,7 +286,8 @@ impl Frame<'_> {
         load: LoadOp<Color>,
         f: Filter,
     ) {
-        let pipeline = if matches!(load, LoadOp::Load) && f.backdrop.is_none() {
+        let pipeline = if matches!(load, LoadOp::Load) && f.backdrop.is_none() && f.blend.is_none()
+        {
             &self.filters.over
         } else {
             &self.filters.replace
@@ -301,7 +305,13 @@ impl Frame<'_> {
                 tint[i] *= tint[3];
             }
         }
-        let (mask, original) = f.backdrop.unwrap_or((f.exclude.unwrap_or(src), src));
+        let (mask, original) = f.backdrop.unwrap_or((
+            f.inner
+                .or(f.exclude)
+                .or(f.blend.map(|(_, b)| b))
+                .unwrap_or(src),
+            src,
+        ));
         let tile = [
             (mask.area.origin[0] - dst.origin[0]) / dst.step,
             (mask.area.origin[1] - dst.origin[1]) / dst.step,
@@ -314,7 +324,7 @@ impl Frame<'_> {
             (dst.origin[0] - self.translation[0]) / self.density,
             (dst.origin[1] - self.translation[1]) / self.density,
             dst.step / self.density,
-            0.,
+            dst.step / mask.area.step,
             tint[0],
             tint[1],
             tint[2],
@@ -323,14 +333,20 @@ impl Frame<'_> {
             f.spread,
             f.vertical as u8 as f32,
             f.clip as f32,
-            f.shadow.is_some() as u8 as f32,
+            if f.inner.is_some() {
+                2.
+            } else {
+                f.shadow.is_some() as u8 as f32
+            },
             f.backdrop.is_some() as u8 as f32,
             f.opacity.unwrap_or(1.),
             f.stop as f32,
             tile[0],
             tile[1],
             f.exclude.is_some() as u8 as f32,
-            0.,
+            f.blend.map_or(0., |(mode, _)| {
+                (mode as u32 - BlendMode::Normal as u32) as f32
+            }),
         ]);
         let views = [src.view(), mask.view(), original.view()];
         let resources = [
@@ -352,7 +368,7 @@ impl Frame<'_> {
         let mut p = pass(self.encoder, target, None, load);
         p.set_pipeline(pipeline);
         p.set_bind_group(0, &group, &[]);
-        if f.backdrop.is_some() {
+        if f.backdrop.is_some() || f.blend.is_some() {
             let span = |start: f32, length: u32, limit: u32| {
                 let start = start.round();
                 let lo = (start as u32).min(limit);
@@ -491,6 +507,7 @@ impl Frame<'_> {
         let mut dst = root.clone();
         let mut stop = 0;
         let mut stack = Vec::new();
+        let mut orig_mask = None;
         let mut skipped = 0;
         for op in ops {
             if skipped > 0 {
@@ -504,6 +521,7 @@ impl Frame<'_> {
             match op {
                 Op::Draw(range) => self.draw(&dst, range.clone(), false, stop, false)?,
                 Op::Push {
+                    blend_mode,
                     bounds,
                     opacity,
                     radius,
@@ -521,12 +539,12 @@ impl Frame<'_> {
                         None,
                         LoadOp::Clear(Color::TRANSPARENT),
                     ));
-                    stack.push((dst, stop, *radius, *opacity));
+                    stack.push((dst, stop, *radius, *opacity, *blend_mode));
                     dst = layer;
                     stop = *clip;
                 }
                 Op::Pop { exclude } => {
-                    let (parent, outer, radius, opacity) = stack.pop().unwrap();
+                    let (parent, outer, radius, opacity, mode) = stack.pop().unwrap();
                     let coverage = if let Some(mask) = exclude {
                         let coverage = self.surface(dst.area, 1)?;
                         self.draw(&coverage, mask.clone(), true, stop, true)?;
@@ -535,38 +553,92 @@ impl Frame<'_> {
                         None
                     };
                     let blurred = self.blur(dst, radius, 0., false)?;
-                    self.blit(
-                        &blurred,
-                        &parent.view(),
-                        parent.area,
-                        LoadOp::Load,
-                        Filter {
-                            exclude: coverage.as_ref(),
-                            opacity: Some(opacity),
-                            clip: stop,
-                            stop: outer,
-                            ..Default::default()
-                        },
-                    );
+                    let filter = || Filter {
+                        exclude: coverage.as_ref(),
+                        opacity: Some(opacity),
+                        clip: stop,
+                        stop: outer,
+                        ..Default::default()
+                    };
+                    if matches!(mode, BlendMode::Normal | BlendMode::PassThrough) {
+                        self.blit(
+                            &blurred,
+                            &parent.view(),
+                            parent.area,
+                            LoadOp::Load,
+                            filter(),
+                        );
+                    } else {
+                        // Copy only the intersection, at parent resolution even for a downsampled layer.
+                        let a = parent.area;
+                        let span = |i: usize, len: u32, limit: u32| {
+                            let lo = (blurred.area.origin[i] - a.origin[i]) / a.step;
+                            let hi = lo + len as f32 * blurred.area.step / a.step;
+                            lo.floor() as u32..(hi.ceil() as u32).min(limit)
+                        };
+                        let xs = span(0, blurred.area.size.0, a.size.0);
+                        let ys = span(1, blurred.area.size.1, a.size.1);
+                        for y in ys.clone().step_by(2048) {
+                            for x in xs.clone().step_by(2048) {
+                                let tile = self.surface(
+                                    Area {
+                                        origin: [
+                                            a.origin[0] + x as f32 * a.step,
+                                            a.origin[1] + y as f32 * a.step,
+                                        ],
+                                        step: a.step,
+                                        size: ((xs.end - x).min(2048), (ys.end - y).min(2048)),
+                                    },
+                                    1,
+                                )?;
+                                let mut from = parent.tex.as_image_copy();
+                                from.origin = Origin3d { x, y, z: 0 };
+                                self.encoder.copy_texture_to_texture(
+                                    from,
+                                    tile.tex.as_image_copy(),
+                                    tile.tex.size(),
+                                );
+                                self.blit(
+                                    &blurred,
+                                    &parent.view(),
+                                    a,
+                                    LoadOp::Load,
+                                    Filter {
+                                        blend: Some((mode, &tile)),
+                                        ..filter()
+                                    },
+                                );
+                            }
+                        }
+                    }
                     dst = parent;
                     stop = outer;
                 }
-                Op::Shadow {
+                Op::Mask {
                     bounds,
-                    shadow,
+                    support,
+                    offset,
                     mask,
                     clip,
                 } => {
-                    let support = (1.5 * shadow.blur * self.density).ceil()
-                        + (shadow.spread.abs() * self.density).ceil();
-                    let Some(area) =
-                        self.area(*bounds, dst.area, 0., support, [shadow.x, shadow.y])
-                    else {
+                    orig_mask = None;
+                    let pad = (support * self.density).ceil() + 1.;
+                    if let Some(area) =
+                        self.area(*bounds, dst.area, pad, pad + offset * self.density, [0.; 2])
+                    {
+                        let source = self.surface(area, 1)?;
+                        self.draw(&source, mask.clone(), false, *clip, true)?;
+                        orig_mask = Some(source);
+                    }
+                }
+                Op::EndMask => orig_mask = None,
+                Op::Shadow { shadow, clip } | Op::InnerShadow { shadow, clip } => {
+                    let Some(source) = orig_mask.as_ref() else {
                         continue;
                     };
-                    let source = self.surface(area, 1)?;
-                    self.draw(&source, mask.clone(), false, *clip, true)?;
-                    let blurred = self.blur(source, shadow.blur, shadow.spread, false)?;
+                    let inner = matches!(op, Op::InnerShadow { .. });
+                    let spread = if inner { -shadow.spread } else { shadow.spread };
+                    let blurred = self.blur(source.clone(), shadow.blur, spread, false)?;
                     self.blit(
                         &blurred,
                         &dst.view(),
@@ -574,6 +646,7 @@ impl Frame<'_> {
                         LoadOp::Load,
                         Filter {
                             shadow: Some(shadow),
+                            inner: inner.then_some(source),
                             clip: *clip,
                             stop,
                             ..Default::default()

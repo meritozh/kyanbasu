@@ -505,11 +505,19 @@ async fn exercise(path: &Path, session: &Session) {
     let copy = ok(&client, "import_image", json!({"path":png})).await;
     assert_eq!(copy["image"], photo["image"]);
     ok(&client, "dispatch", json!({"commands":[
-        {"type":"update_node","id":id,"patch":{"effects":[{"id":"l","kind":"layer_blur","visible":true,"blur":{"radius":4}},{"id":"b","kind":"background_blur","visible":true,"blur":{"radius":2}}]}},
+        {"type":"set_effects","id":id,"effects":[
+            {"id":"l","kind":"layer_blur","visible":true,"blur":{"radius":4}},
+            {"id":"b","kind":"background_blur","visible":true,"blur":{"radius":2}},
+            {"id":"inset","kind":"inner_shadow","shadow":{"color":"#33112288","x":2,"y":3,"blur":8,"spread":1}}
+        ]},
+        {"type":"update_node","id":id,"patch":{"blend_mode":"soft_light"}},
         {"type":"update_node","id":"title","patch":{"effects":[{"kind":"drop_shadow","id":"s","visible":true,"shadow":{"color":"#000000ff","x":1,"y":2,"blur":3,"spread":0}}]}}
     ]})).await;
     let query = ok(&client, "query_nodes", json!({"ids":[id]})).await;
     let row = &query["nodes"][0];
+    assert_eq!(row["blend_mode"], "soft_light");
+    assert_eq!(row["effects"][2]["id"], "inset");
+    assert_eq!(row["effects"][2]["kind"], "inner_shadow");
     assert_eq!(row["effects"][0]["blur"]["radius"], 4.);
     assert_eq!(row["effects"][1]["blur"]["radius"], 2.);
     assert_eq!(row["fills"], node["fills"]);

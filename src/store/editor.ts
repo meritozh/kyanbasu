@@ -41,7 +41,7 @@ export type AutoLayout = {
   counter_gap: number;
 };
 export type Constraint = "start" | "end" | "both" | "center" | "scale";
-type Effect = { id: string; visible: boolean } & (
+export type Effect = { id: string; visible: boolean } & (
   | { kind: "drop_shadow" | "inner_shadow"; shadow: Shadow }
   | { kind: "layer_blur" | "background_blur"; blur: Blur }
 );
@@ -72,6 +72,7 @@ export type Node = {
   fills: Paint[];
   stroke: Stroke | null;
   effects?: Effect[];
+  blend_mode?: string;
   flip_x?: boolean;
   flip_y?: boolean;
   constraints?: { horizontal: Constraint; vertical: Constraint };

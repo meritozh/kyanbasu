@@ -432,7 +432,7 @@ impl Document {
         &mut self, cmd: Command, rev: u64, created: &mut Vec<NodeId>, start: Option<&Document>,
     ) -> ResultOf<()> {
         let tracked = self.before_command(&cmd)?;
-        if !matches!(cmd, Command::UpdateNode { .. } | Command::EditPaint { .. }
+        if !matches!(cmd, Command::UpdateNode { .. } | Command::SetEffects { .. } | Command::EditPaint { .. }
             | Command::EditText { .. } | Command::EditPath { .. } | Command::RotateNodes { .. }
             | Command::FlipNodes { .. } | Command::SetConstraints { .. } | Command::AlignNodes { .. } | Command::DistributeNodes { .. } | Command::SetDocumentName { .. }) {
             self.invalidate_index();
@@ -567,6 +567,12 @@ impl Document {
                 if let Some(before) = before {
                     self.constrain_children(&before, start, ignore_constraints, rev)?;
                 }
+            }
+            Command::SetEffects { id, effects } => {
+                self.ancestry(Some(&id))?;
+                let props = &mut self.edit(&id, rev).props;
+                props.effects = effects;
+                props.validate_visuals()?;
             }
             Command::EditPaint { id, edit } => {
                 self.ancestry(Some(&id))?;
