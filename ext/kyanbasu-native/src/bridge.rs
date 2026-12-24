@@ -84,6 +84,10 @@ pub struct History {
 
 #[derive(Clone, Debug, Default, PartialEq, JsObject)]
 pub struct InlineInput {
+    pub rev: u64,
+    pub composing: bool,
+    pub anchor: f64,
+    pub caret: f64,
     pub id: String,
     pub value: String,
     pub start: f64,
@@ -225,6 +229,10 @@ fn refresh(old: Option<&RenderSnapshot>, s: &RenderSnapshot) {
         }));
         let offset = |i| content.chars().take(i).map(char::len_utf16).sum::<usize>() as f64;
         input = InlineInput {
+            rev: s.rev,
+            composing: edit.composition.is_some(),
+            anchor: edit.anchor as f64,
+            caret: edit.caret as f64,
             id: edit.node.clone(),
             value: content.clone(),
             start: offset(edit.anchor),

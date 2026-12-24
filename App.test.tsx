@@ -1255,3 +1255,65 @@ test("Constraints Inspector edits direct children of an Instance and disables fo
   expect(app.enabled("label:Horizontal · End ▾")).toBe(false);
   await app.press("label:Stop >> nth=0");
 });
+
+test("rich typography targets whole nodes and mixed scalar ranges", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 960 });
+  await app.waitFor("Untitled");
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "text", content: "🎨abcd" } },
+    { type: "set_selection", ids: ["box"] });
+  await app.waitFor("label:Strikethrough");
+  await app.press("label:Strikethrough");
+  await change(app, "Letter spacing", "2");
+  await change(app, "Line height", "35");
+  await change(app, "Text color", "aa2200");
+  expect(node().strikethrough).toBe(true);
+  expect(node().letter_spacing).toBe(2);
+  expect(node().line_height).toBe(35);
+  expect(node().fills.at(-1)).toEqual({ type: "solid", color: "#aa2200ff" });
+  dispatch({ type: "format_text", id: "box", start: 1, end: 2, style: { italic: true, font_size: 28 } },
+    { type: "begin_text_edit", id: "box" }, { type: "set_text_selection", anchor: 4, caret: 1 });
+  await app.waitFor("label:Italic · Mixed");
+  expect(app.value("label:Size")).toBe("");
+  await app.press("label:Italic · Mixed");
+  expect(node().spans?.[1]?.style.italic).toBe(true);
+  expect(!!app.layout("id:inline-sink")).toBe(true);
+  await change(app, "Size", "24");
+  expect(node().spans).toEqual([{ start: 1, end: 4, style: { italic: true, font_size: 24 } }]);
+  expect(node().font_size === 24).toBe(false);
+  await change(app, "Text color", "0055ee");
+  expect(node().spans?.[0].style.color).toBe("#0055eeff");
+  expect(node().fills.at(-1)).toEqual({ type: "solid", color: "#aa2200ff" });
+  dispatch({ type: "end_text_edit", commit: true });
+  await app.waitUntil(() => !app.layout("id:inline-sink"));
+  dispatch({ type: "begin_text_edit", id: "box" });
+  await app.waitFor("id:inline-sink");
+  await change(app, "Weight", "550");
+  expect(node().font_weight).toBe(550);
+  expect(Kyanbasu.testAcquire("Typography viewer")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Bold", "Italic", "Underline", "Strikethrough"])
+    expect(app.enabled("label:" + label)).toBe(false);
+  Kyanbasu.stop();
+});
+
+test("rich typography Cmd+B/I/U toggles and ignores marked text", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 960 });
+  await app.waitFor("Untitled");
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "text", content: "🎨abcd" } },
+    { type: "begin_text_edit", id: "box" }, { type: "set_text_selection", anchor: 1, caret: 4 });
+  await app.waitFor("id:inline-sink");
+  for (const key of ["b", "i", "u"]) await app.keyboard.press("cmd+" + key);
+  const expected = [{ start: 1, end: 4, style: { font_weight: 700, italic: true, underline: true } }];
+  expect(node().spans).toEqual(expected);
+  await app.compose("id:inline-sink", "拼");
+  await app.waitUntil(() => !!app.accessibility("label:Bold")?.disabled);
+  await app.keyboard.press("cmd+b");
+  expect(node().spans).toEqual(expected);
+  await app.compose("id:inline-sink", "");
+  await app.waitUntil(() => !app.accessibility("label:Bold")?.disabled);
+  await app.keyboard.press("cmd+b");
+  expect(node().spans?.[0].style.font_weight).toBe(400);
+  dispatch({ type: "end_text_edit", commit: true });
+});

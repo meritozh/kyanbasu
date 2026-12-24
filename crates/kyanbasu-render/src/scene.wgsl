@@ -45,6 +45,8 @@ struct Stop { offset: f32, color: u32 }
 @group(1) @binding(1) var atlasSampler: sampler;
 
 const INNER_SHADOW = 8u;
+@group(1) @binding(2) var colorAtlas: texture_2d<f32>;
+const COLOR_GLYPH = 9u;
 const GLYPH = 4u;
 const SHADOW = 1u;
 const OUTLINE = 2u;
@@ -94,7 +96,7 @@ struct Vertex {
         size = vec2f(radius * 2.0) / camera.zoom;
     }
     let corners = array(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));
-    let margin = select(1.0 / camera.zoom + select(i.outer + 4.0*i.sigma, 0.0, i.kind == INNER_SHADOW), 0.0, i.kind == GLYPH);
+    let margin = select(1.0 / camera.zoom + select(i.outer + 4.0*i.sigma, 0.0, i.kind == INNER_SHADOW), 0.0, i.kind == GLYPH || i.kind == COLOR_GLYPH);
     let local_points = corners[vertex] * (0.5 * size + margin);
     let lp = localCenter + local_points;
     let local = local_points * camera.zoom;
@@ -254,9 +256,15 @@ fn fills(i: Instance, point: vec2f, size: vec2f) -> vec4f {
     let i = instances[v.index];
     let h = v.halfSize;
     let p = v.local;
-    if i.kind == GLYPH {
+    if i.kind == GLYPH || i.kind == COLOR_GLYPH {
         // Glyphs reuse radii for the atlas rectangle and first for RGBA.
         let texel = i.radii.xy + (p+h)/(2.0*h) * i.radii.zw;
+        if i.kind == COLOR_GLYPH {
+            let rgba = textureSampleLevel(colorAtlas, atlasSampler, texel/vec2f(textureDimensions(colorAtlas)), 0.0);
+            let coverage = clipCoverage(v.world, i.clip);
+            if camera.pad.x == 1.0 { return vec4f(rgba.a * coverage); }
+            return rgba * (i.opacity * coverage);
+        }
         let mask = textureSampleLevel(atlas, atlasSampler, texel/vec2f(textureDimensions(atlas)), 0.0).r;
         if camera.pad.x == 1.0 {return vec4f(mask*clipCoverage(v.world,i.clip));}
         return premul(i.first)*(mask*i.opacity*clipCoverage(v.world, i.clip));

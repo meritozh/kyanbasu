@@ -1,4 +1,4 @@
-import { textInputFocused } from "./focus";
+import { otherInputFocused, textInputFocused } from "./focus";
 import { Clipboard, signal } from "nsh";
 import { randomUUID } from "crypto";
 import { Kyanbasu } from "kyanbasu-native";
@@ -83,6 +83,12 @@ export type Node = {
   flip_y?: boolean;
   constraints?: { horizontal: Constraint; vertical: Constraint };
   content?: string;
+  spans?: { start: number; end: number; style: TextStyle }[];
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  line_height?: number | null;
+  letter_spacing?: number;
   font_size?: number;
   font_weight?: number;
   align?: string;
@@ -388,4 +394,11 @@ export async function pasteCanvas(clipboard: Pick<typeof Clipboard, "readText" |
   } catch (error) {
     report(String(error));
   }
+}
+
+export type TextStyle = Pick<Node, "font_size" | "font_weight" | "italic" | "underline" | "strikethrough" | "line_height" | "letter_spacing"> & { color?: string };
+
+export function inlineShortcut(key: string) {
+  if (!canEdit() || !inlineInput().id || inlineInput().composing || otherInputFocused()) return;
+  dispatch({ type: "input", event: { type: "key", key, down: true, modifiers: { meta: true } } });
 }

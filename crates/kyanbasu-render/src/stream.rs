@@ -49,6 +49,7 @@ const SHAPE: u32 = 0;
 const SHADOW: u32 = 1;
 const OUTLINE: u32 = 2;
 const HANDLE: u32 = 3;
+const COLOR_GLYPH: u32 = 9;
 const GLYPH: u32 = 4;
 const MARQUEE: u32 = 5;
 const STEM: u32 = 6;
@@ -105,11 +106,17 @@ pub(super) struct ImageDraw {
 pub(super) struct Batch {
     pub image: Option<nsh_gpu::wgpu::BindGroup>,
     pub mesh: Option<Mesh>,
-    pub page: Option<usize>,
+    pub mono_page: Option<usize>,
+    pub color_page: Option<usize>,
     pub clip: Option<Rect>,
     pub range: Range<u32>,
 }
 
+impl Batch {
+    pub fn pages(&self) -> (usize, Option<usize>) {
+        (self.mono_page.unwrap_or(0), self.color_page)
+    }
+}
 #[derive(Default)]
 pub(super) struct Stream {
     pub images: Vec<ImageDraw>,
@@ -206,6 +213,7 @@ impl Stream {
 
     fn push(&mut self, instance: Instance, clip: Option<Rect>) {
         // Only glyphs constrain the atlas page of a batch.
+        let color_page = (instance.kind == COLOR_GLYPH).then_some(self.page);
         let page = (instance.kind == GLYPH).then_some(self.page);
         let start = self.instances.len() as u32;
         self.instances.push(instance);
@@ -213,15 +221,20 @@ impl Stream {
             && !self.barrier
             && batch.mesh.is_none()
             && batch.clip == clip
-            && (page.is_none() || batch.page.is_none() || batch.page == page)
+            && (color_page.is_none()
+                || batch.color_page.is_none()
+                || batch.color_page == color_page)
+            && (page.is_none() || batch.mono_page.is_none() || batch.mono_page == page)
         {
-            batch.page = batch.page.or(page);
+            batch.color_page = batch.color_page.or(color_page);
+            batch.mono_page = batch.mono_page.or(page);
             batch.range.end += 1;
         } else {
             self.batches.push(Batch {
                 image: None,
                 mesh: None,
-                page,
+                mono_page: page,
+                color_page,
                 clip,
                 range: start..start + 1,
             });
@@ -238,7 +251,8 @@ impl Stream {
         self.batches.push(Batch {
             image: None,
             mesh: Some(mesh.clone()),
-            page: None,
+            mono_page: None,
+            color_page: None,
             clip,
             range: start..start + 1,
         });
@@ -500,7 +514,7 @@ impl Stream {
                     stream.page = quad.page;
                     stream.push(
                         Instance {
-                            kind: GLYPH,
+                            kind: if quad.color { COLOR_GLYPH } else { GLYPH },
                             clip: item.clip.unwrap_or(0),
                             rect: [
                                 quad.rect[0] - origin[0],
@@ -519,7 +533,9 @@ impl Stream {
                 });
                 for bar in [run.underline, run.strikethrough].into_iter().flatten() {
                     let first = stream.brushes.len() as u32;
-                    stream.brushes.push(Brush::packed(u32::from_le_bytes(run.color)));
+                    stream
+                        .brushes
+                        .push(Brush::packed(u32::from_le_bytes(run.color)));
                     stream.push(
                         Instance {
                             kind: SHAPE,
@@ -704,7 +720,7 @@ mod tests {
             None,
         );
         assert_eq!(stream.batches.len(), 1);
-        assert_eq!(stream.batches[0].page, None);
+        assert_eq!(stream.batches[0].mono_page, None);
         assert_eq!(stream.batches[0].range, 0..2);
         for kind in [GLYPH, SHAPE, GLYPH] {
             stream.push(
@@ -716,7 +732,7 @@ mod tests {
             );
         }
         assert_eq!(stream.batches.len(), 1);
-        assert_eq!(stream.batches[0].page, Some(7));
+        assert_eq!(stream.batches[0].mono_page, Some(7));
         assert_eq!(stream.batches[0].range, 0..5);
         stream.page = 8;
         stream.push(
@@ -812,4 +828,4 @@ pub(super) fn overlays(o: &Overlay) -> Vec<Instance> {
 }
 
 mod guides;
-pub(super) use guides::{Labels, ui, grid_frames};
+pub(super) use guides::{Labels, grid_frames, ui};

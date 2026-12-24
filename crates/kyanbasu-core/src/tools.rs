@@ -278,6 +278,35 @@ impl EditorState {
             match &event {
                 Key { key, down: true, .. } if key.eq_ignore_ascii_case("escape") =>
                     return Ok(vec![Command::EndTextEdit { commit: false }]),
+                Key { key, down: true, modifiers }
+                    if modifiers.meta && !modifiers.shift && !modifiers.alt && !modifiers.ctrl
+                        && edit.composition.is_none() && edit.anchor != edit.caret =>
+                {
+                    let NodeKind::Text { spans, font_weight, italic, underline, .. } =
+                        &doc.nodes[&edit.node].kind else { return Ok(out) };
+                    let start = edit.anchor.min(edit.caret);
+                    let end = edit.anchor.max(edit.caret);
+                    let key = key.to_ascii_lowercase();
+                    let enabled = |s: &TextSpanStyle| match key.as_str() {
+                        "b" => s.font_weight.unwrap_or(*font_weight) >= 700,
+                        "i" => s.italic.unwrap_or(*italic),
+                        "u" => s.underline.unwrap_or(*underline),
+                        _ => false,
+                    };
+                    let mut covered = 0;
+                    let all = spans.iter().filter(|s| s.start < end && start < s.end).all(|s| {
+                        covered += end.min(s.end) - start.max(s.start);
+                        enabled(&s.style)
+                    }) && (covered == end - start || enabled(&TextSpanStyle::default()));
+                    let mut style = TextSpanStyle::default();
+                    match key.as_str() {
+                        "b" => style.font_weight = Some(if all { 400 } else { 700 }),
+                        "i" => style.italic = Some(!all),
+                        "u" => style.underline = Some(!all),
+                        _ => return Ok(out),
+                    }
+                    return Ok(vec![Command::FormatText { id: edit.node.clone(), start, end, style }]);
+                }
                 Key { .. } => return Ok(out),
                 PointerDown { x, y, clicks, modifiers } => {
                     let p = self.camera.view_to_world(point(*x, *y)?);

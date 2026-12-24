@@ -61,6 +61,15 @@ fn pipelines(device: &Device, format: TextureFormat) -> Pipelines {
                 ShaderStages::FRAGMENT,
             ),
             entry(
+                2,
+                BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                ShaderStages::FRAGMENT,
+            ),
+            entry(
                 1,
                 BindingType::Sampler(SamplerBindingType::Filtering),
                 ShaderStages::FRAGMENT,
@@ -244,7 +253,7 @@ pub struct SceneRenderer {
     stops: Buffer,
     clips: Buffer,
     bindings: Option<BindGroup>,
-    batches: Vec<Batch>,
+    pub(super) batches: Vec<Batch>,
     pub(super) ops: Vec<stream::Op>,
     effects: effects::Effects,
     images: images::Images,
@@ -372,6 +381,7 @@ impl SceneRenderer {
                 queue,
                 encoder,
                 &self.pipelines.single.get_bind_group_layout(1),
+                &self.atlas.fallback,
                 snapshot,
                 &mut stream,
             );
@@ -421,12 +431,21 @@ impl SceneRenderer {
             }
             self.overlay = overlay;
         }
-        self.atlas
-            .bind(device, &self.pipelines.single, format_changed);
+        if changed || format_changed {
+            self.atlas.bind(
+                device,
+                &self.pipelines.single,
+                format_changed,
+                &self.batches,
+            );
+        }
         if let Some(labels) = &mut self.labels {
-            labels
-                .atlas
-                .bind(device, &self.pipelines.single, format_changed);
+            labels.atlas.bind(
+                device,
+                &self.pipelines.single,
+                format_changed,
+                &ui_stream.batches,
+            );
         }
         let bindings = self.bindings.get_or_insert_with(|| {
             let buffers = [
@@ -526,7 +545,7 @@ impl SceneRenderer {
                 .as_ref()
                 .map_or(&self.atlas, |labels| &labels.atlas);
             for batch in ui_stream.batches {
-                ui.set_bind_group(1, atlas.binding(batch.page.unwrap_or(0)), &[]);
+                ui.set_bind_group(1, atlas.binding(batch.pages()), &[]);
                 ui.draw(0..6, end + batch.range.start..end + batch.range.end);
             }
         }
@@ -561,7 +580,7 @@ fn draw_batches(
             continue;
         }
         // The pipeline requires a binding even for an initial shape-only draw.
-        let required = batch.page.or(page).unwrap_or(0);
+        let required = batch.pages();
         if let Some(image) = &batch.image {
             scene.set_bind_group(1, image, &[]);
             page = None;

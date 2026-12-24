@@ -10,11 +10,11 @@ import { inlineEvents } from "./src/store/inline";
 import { installMenu } from "./src/store/menu";
 import { Input } from "nsh/base";
 import { canvasMenu } from "./src/store/context_menu";
-import { canEdit, inlineInput, imagePath, dropImages } from "./src/store/editor";
+import { canEdit, inlineShortcut, inlineInput, imagePath, dropImages } from "./src/store/editor";
 
 function InlineSink(props: { id: string; restore: () => void }) {
   // Keep late blur callbacks bound to the node that owned this input.
-  const focus = inputFocus();
+  const focus = inputFocus(true);
   const id = props.id;
   const send = (event: object) => Kyanbasu.textInput(id, event);
   const events = inlineEvents(send);
@@ -23,6 +23,9 @@ function InlineSink(props: { id: string; restore: () => void }) {
     if (send({ commit: false })) props.restore();
   }, { when: "always", forFocus: true });
   cleanup(unbind);
+  for (const key of ["b", "i", "u"]) {
+    cleanup(keymap.bind("cmd+" + key, () => inlineShortcut(key), { when: "always", forFocus: true }));
+  }
   return (
     <Input testID="inline-sink" class="absolute w-4 h-5 opacity-0"
       style={{ left: inlineInput().x, top: inlineInput().y }}
@@ -34,7 +37,13 @@ function InlineSink(props: { id: string; restore: () => void }) {
       }}
       onSelectionChange={e => events.select(e.start, e.end)}
       onCompositionChange={e => events.compose(e.text)}
-      onFocus={focus.focus} onBlur={() => { focus.blur(); events.cancel(); send({ commit: true }); }} />
+      onFocus={focus.focus} onBlur={() => {
+        focus.blur();
+        events.cancel();
+        // Let an Inspector field take focus without destroying its target range.
+        const { composing, anchor, caret } = inlineInput();
+        if (composing || anchor === caret) send({ commit: true });
+      }} />
   );
 }
 

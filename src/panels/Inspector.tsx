@@ -16,7 +16,7 @@ import {
   editPaint,
   endScrub,
   nodes,
-  type Node,
+  type Node, type TextStyle,
   type Paint,
   arrange,
 } from "../store/editor";
@@ -46,7 +46,7 @@ function Numeric(props: { readonly?: boolean; label: string; value?: number; com
 function Color(props: { label: string; value?: string; commit: (v: string) => void }) {
   return (
     <Field
-      readonly={!canEdit()}
+      readonly={!canEdit() || inlineInput().composing}
       swatch
       label={props.label}
       value={props.value}
@@ -337,34 +337,99 @@ function Sizing() {
 }
 
 function Typography() {
+  const targets = computed(() => {
+    const { id } = inlineInput();
+    if (!id) return nodes();
+    const node = Kyanbasu.node(id) as Node | null;
+    return node ? [node] : [];
+  });
+  const styles = computed(() => {
+    const { id, anchor, caret } = inlineInput();
+    const start = Math.min(anchor, caret), end = Math.max(anchor, caret);
+    const result: TextStyle[] = [];
+    for (const n of targets()) {
+      const base = { ...n, color: colorOf(n.fills.at(-1)) ?? "#00000000", line_height: n.line_height ?? null };
+      let covered = 0;
+      if (n.id === id && start !== end) {
+        for (const span of n.spans ?? []) {
+          const length = Math.min(span.end, end) - Math.max(span.start, start);
+          if (length <= 0) continue;
+          result.push({ ...base, ...span.style });
+          covered += length;
+        }
+      }
+      if (!covered || covered < end - start) result.push(base);
+    }
+    return result;
+  });
+  function value<K extends keyof TextStyle>(key: K) {
+    const first = styles()[0]?.[key];
+    return styles().every(s => s[key] === first) ? first : undefined;
+  }
+  const blocked = () => !canEdit() || inlineInput().composing;
+  function apply(style: TextStyle) {
+    if (blocked()) return;
+    const { id, anchor, caret } = inlineInput();
+    if (id && anchor !== caret) {
+      dispatch({ type: "format_text", id, start: Math.min(anchor, caret), end: Math.max(anchor, caret), style });
+      return;
+    }
+    dispatch(...targets().map(n => {
+      const patch = style.color ? {
+        fills: [...(Kyanbasu.node(n.id) as Node).fills.slice(0, -1), { type: "solid", color: style.color }],
+      } : style;
+      return { type: "update_node", id: n.id, patch };
+    }));
+  }
+  const toggles = [
+    ["Bold", "font_weight"], ["Italic", "italic"],
+    ["Underline", "underline"], ["Strikethrough", "strikethrough"],
+  ] as const;
+  const active = (key: typeof toggles[number][1]) => key === "font_weight"
+    ? styles().every(s => (s.font_weight ?? 400) >= 700) : !!value(key);
   return (
     <Section title="Typography">
       <View class="flex-row">
-        <Field
-          readonly={!canEdit() || !!inlineInput().id}
-          label="Content"
-          multiline
-          value={common((n) => n.content)}
-          onCommit={(content) => edit({ content })}
-        />
+        <Field readonly={blocked() || !!inlineInput().id} label="Content" multiline
+          value={inlineInput().id ? inlineInput().value : common(n => n.content)}
+          onCommit={(content) => edit({ content })} />
       </View>
+      <Each of={[toggles.slice(0, 2), toggles.slice(2)]}>{row => (
+        <View class="flex-row gap-1">
+          <Each of={row()}>{item => (
+            <Action variant="choice" disabled={blocked()} selected={active(item()[1])}
+              label={item()[0] + (value(item()[1]) === undefined ? " · Mixed" : "")}
+              onPress={() => {
+                const key = item()[1];
+                apply(key === "font_weight" ? { font_weight: active(key) ? 400 : 700 } : { [key]: !active(key) });
+              }} />
+          )}</Each>
+        </View>
+      )}</Each>
       <View class="flex-row gap-2">
-        <Numeric
-          label="Size"
-          value={common((n) => n.font_size)}
-          commit={(font_size) => edit({ font_size })}
-        />
-        <Numeric
-          label="Weight"
-          value={common((n) => n.font_weight)}
-          commit={(font_weight) => edit({ font_weight })}
-        />
+        <Numeric readonly={blocked()} label="Size" value={value("font_size")} commit={font_size => apply({ font_size })} />
+        <Numeric readonly={blocked()} label="Weight" value={value("font_weight")} commit={font_weight => apply({ font_weight })} />
       </View>
-      <Choices
-        options={["Left", "Center", "Right", "Justify"]}
-        value={common((n) => title(n.align))}
-        onChoose={(value) => edit({ align: value.toLowerCase() })}
-      />
+      <View class="flex-row">
+        <Color label="Text color" value={value("color")} commit={color => apply({ color })} />
+      </View>
+      <View class="flex-row">
+        <Numeric readonly={blocked()} label="Letter spacing" value={value("letter_spacing")} commit={letter_spacing => apply({ letter_spacing })} />
+      </View>
+      <View class="flex-row">
+        <Field readonly={blocked()} label="Line height"
+          value={value("line_height") === null ? "Auto" : value("line_height") ?? undefined}
+          onCommit={v => {
+            if (Number.isFinite(Number(v)) && Number(v) > 0) apply({ line_height: Number(v) });
+            else if (v.toLowerCase() === "auto" && inlineInput().caret === inlineInput().anchor) apply({ line_height: null });
+            else report("Enter a positive line height in points.");
+          }} />
+      </View>
+      <If when={!inlineInput().id}>
+        <Choices options={["Left", "Center", "Right", "Justify"]}
+          value={common((n) => title(n.align))}
+          onChoose={(value) => edit({ align: value.toLowerCase() })} />
+      </If>
     </Section>
   );
 }
@@ -723,7 +788,7 @@ export function Inspector() {
   );
   return (
     <View class="w-72 bg-background border-l border-border">
-      {key() ? (
+      {inlineInput().id ? <Scroll class="flex-1"><Typography /></Scroll> : key() ? (
         <Properties />
       ) : (
         <If when={page()}>{(current) => <Section title="Page">

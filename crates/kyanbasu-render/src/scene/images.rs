@@ -23,20 +23,30 @@ fn binding(
     layout: &BindGroupLayout,
     view: &TextureView,
     sampler: &Sampler,
+    fallback: Option<&TextureView>,
 ) -> BindGroup {
+    let entries = [
+        BindGroupEntry {
+            binding: 0,
+            resource: BindingResource::TextureView(view),
+        },
+        BindGroupEntry {
+            binding: 1,
+            resource: BindingResource::Sampler(sampler),
+        },
+        BindGroupEntry {
+            binding: 2,
+            resource: BindingResource::TextureView(fallback.unwrap_or(view)),
+        },
+    ];
     device.create_bind_group(&BindGroupDescriptor {
         label: Some("Image paint"),
         layout,
-        entries: &[
-            BindGroupEntry {
-                binding: 0,
-                resource: BindingResource::TextureView(view),
-            },
-            BindGroupEntry {
-                binding: 1,
-                resource: BindingResource::Sampler(sampler),
-            },
-        ],
+        entries: if fallback.is_some() {
+            &entries
+        } else {
+            &entries[..2]
+        },
     })
 }
 
@@ -47,6 +57,7 @@ impl Images {
         queue: &Queue,
         encoder: &mut CommandEncoder,
         layout: &BindGroupLayout,
+        fallback: &TextureView,
         snapshot: &RenderSnapshot,
         stream: &mut Stream,
     ) {
@@ -88,6 +99,7 @@ impl Images {
                 layout,
                 &entry.view,
                 if tile { &repeat } else { &clamp },
+                Some(fallback),
             ));
         }
         // Active draw bindings and submitted commands retain their own handles.
@@ -184,7 +196,7 @@ fn upload_image(
     let mut bytes = pixels.len() as u64;
     for i in 1..levels {
         let dst = level(i);
-        let group = binding(device, &blit.get_bind_group_layout(0), &src, sampler);
+        let group = binding(device, &blit.get_bind_group_layout(0), &src, sampler, None);
         let mut p = pass(encoder, &dst, None, LoadOp::Clear(Color::TRANSPARENT));
         p.set_pipeline(blit);
         p.set_bind_group(0, &group, &[]);

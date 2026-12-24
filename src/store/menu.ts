@@ -1,4 +1,4 @@
-import { textInputFocused } from "./focus";
+import { otherInputFocused, textInputFocused } from "./focus";
 import { cancelInlineSelection } from "./inline";
 import { computed, effect } from "nsh";
 import { Menu, type MenuItem, pickSavePath } from "nsh/desktop";
@@ -6,7 +6,7 @@ import { Kyanbasu } from "kyanbasu-native";
 import {
   toolCamera, createComponent, createInstance, detachInstance, eligibleComponent, goToMain, instanceTargets,
   resetOverrides, selectedInstances, selectedMain, canGoToMain,
-  copyCanvas, pasteCanvas, chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineInput, docMeta, history, selection } from "./editor";
+  copyCanvas, pasteCanvas, chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineShortcut, inlineInput, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 export function saveOptions(name: string) {
@@ -115,7 +115,12 @@ export function applicationMenu(selectedIds: () => string[], view = toolCamera()
           },
           { type: "separator" },
           ...clipboard,
-          inlineInput().id ? {
+          ...(inlineInput().id && !otherInputFocused() ? ["Bold", "Italic", "Underline"].map(label => ({
+            label, shortcut: "cmd+" + label[0].toLowerCase(),
+            disabled: !canEdit() || inlineInput().composing || inlineInput().anchor === inlineInput().caret,
+            onSelect: () => inlineShortcut(label[0].toLowerCase()),
+          })) : []),
+          inlineInput().id && !otherInputFocused() ? {
             label: "Select All", shortcut: "cmd+a", disabled: !canEdit(),
             onSelect: () => {
               const { id, value } = inlineInput();
@@ -123,7 +128,7 @@ export function applicationMenu(selectedIds: () => string[], view = toolCamera()
               cancelInlineSelection();
               Kyanbasu.textInput(id, { start: 0, end: value.length });
             },
-          } : { label: "Select All", disabled: !canEdit(), onSelect: () => dispatch({ type: "input", event: { type: "key", key: "a", down: true, modifiers: { meta: true } } }) },
+          } : otherInputFocused() ? { role: "selectAll" } : { label: "Select All", disabled: !canEdit(), onSelect: () => dispatch({ type: "input", event: { type: "key", key: "a", down: true, modifiers: { meta: true } } }) },
         ],
       },
       {

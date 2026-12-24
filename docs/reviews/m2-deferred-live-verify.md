@@ -53,7 +53,9 @@ Headless baseline (`a7e8750..5a9932d`, `nsh 0.10.1`, `rustc 1.100.1`, `lockdiff.
 Headless baseline pending.
 - [ ] With inline editing active, click and drag on the same rotated text node, double-click a word, then triple-click a wrapped line. Check the native selection and caret after moving across 👨‍👩‍👧‍👦 and combining accents.
 - [ ] Compose CJK text across a styled range, commit and undo once. Verify pending formatting, cancellation, and controller handoff in the native text sink.
-- [ ] Verify typography controls, emoji, SVG exchange and export presets on the desktop.
+- [ ] Select a range across Latin, CJK and 🎨🚀👨‍👩‍👧‍👦. Check mixed typography, Inspector field focus and Cmd+A, Cmd+B/I/U toggling once, marked-text blocking and viewer disablement in AppKit.
+- [ ] Check flipped and rotated underline/strikethrough, emoji edges and drop/inner shadows on Retina and external displays, including ruler labels and image fills.
+- [ ] Verify SVG exchange and export presets on the desktop.
 
 ## M2d — Variables and component sets, schema v9
 

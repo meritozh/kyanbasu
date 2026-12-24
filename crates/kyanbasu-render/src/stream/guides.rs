@@ -139,7 +139,7 @@ impl Ui<'_> {
             self.stream.page = q.page;
             self.stream.push(
                 Instance {
-                    kind: GLYPH,
+                    kind: if q.color { COLOR_GLYPH } else { GLYPH },
                     rect: rect.map(|v| v / self.camera.zoom as f32),
                     xform: t.coefficients().map(|v| v as f32),
                     radii: q.texels,

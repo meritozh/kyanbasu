@@ -334,7 +334,10 @@ fn glyphs_obey_rotated_clip_with_oversized_corner_radius() {
         .dispatch(
             Origin::Ui,
             vec![
-                Command::SetViewportSize { width: 100., height: 100. },
+                Command::SetViewportSize {
+                    width: 100.,
+                    height: 100.,
+                },
                 create(
                     "frame",
                     None,
@@ -346,7 +349,12 @@ fn glyphs_obey_rotated_clip_with_oversized_corner_radius() {
                         rotation: 45.,
                         corner_radius: [100.; 4],
                         fills: vec![],
-                        kind: NodeKind::Frame { component: None, layout: None, clip_content: true, children: vec![] },
+                        kind: NodeKind::Frame {
+                            component: None,
+                            layout: None,
+                            clip_content: true,
+                            children: vec![],
+                        },
                         ..Default::default()
                     },
                 ),
@@ -355,14 +363,26 @@ fn glyphs_obey_rotated_clip_with_oversized_corner_radius() {
             None,
         )
         .unwrap();
-    let Some(mut export) = exporter(&session) else { return };
-    let raw = read(export.gpu().unwrap(), &session, 1., TextureFormat::Rgba8Unorm, 100, 100);
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let raw = read(
+        export.gpu().unwrap(),
+        &session,
+        1.,
+        TextureFormat::Rgba8Unorm,
+        100,
+        100,
+    );
     let mut ink = 0;
     for y in 0..100 {
         for x in 0..100 {
             if pixel(&raw, 100, x, y)[3] > 0 {
                 ink += 1;
-                assert!((x as f64 - 49.5).hypot(y as f64 - 49.5) < 26., "leak at {x},{y}");
+                assert!(
+                    (x as f64 - 49.5).hypot(y as f64 - 49.5) < 26.,
+                    "leak at {x},{y}"
+                );
             }
         }
     }
@@ -438,5 +458,115 @@ fn rich_runs_cache_scalar_ranges_and_paint_bars_on_opposite_sides_of_baseline() 
                 "missing green bar at {x},{y}"
             );
         }
+    }
+}
+
+#[test]
+fn emoji_mixed_batch_decorations_and_shadow_masks() {
+    let session = Session::new();
+    let mut label = text("ABC        日本🎨🚀👨‍👩‍👧‍👦", 8., 8., 36.);
+    label.fills = vec![solid("#ffffffff")];
+    if let NodeKind::Text { spans, .. } = &mut label.kind {
+        spans.push(TextSpan {
+            start: 3,
+            end: 11,
+            style: TextSpanStyle {
+                underline: Some(true),
+                strikethrough: Some(true),
+                color: Some("#00ff00ff".into()),
+                ..Default::default()
+            },
+        });
+    }
+    session
+        .dispatch(
+            Origin::Ui,
+            vec![
+                create(
+                    "box",
+                    None,
+                    NodeInit {
+                        width: 4.,
+                        height: 4.,
+                        fills: vec![solid("#ffffffff")],
+                        ..Default::default()
+                    },
+                ),
+                create("label", None, label),
+            ],
+            None,
+        )
+        .unwrap();
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let gpu = export.gpu().unwrap();
+    for (format, scale) in cases() {
+        let pixels = read(gpu, &session, scale, format, 360, 90);
+        let batches = &gpu.canvas.scene.as_ref().unwrap().batches;
+        assert_eq!(batches.len(), 1);
+        assert!(batches[0].mono_page.is_some() && batches[0].color_page.is_some());
+        let px = pixels.as_chunks::<4>().0;
+        assert!(px.iter().all(|p| p[..3].iter().all(|&c| c <= p[3])));
+        assert!(
+            px.iter()
+                .filter(|p| p[0] > 100 && p[1] > 40 && p[2] < 100)
+                .count()
+                > 100
+        );
+        let rows: Vec<_> = px
+            .chunks_exact((360. * scale) as usize)
+            .enumerate()
+            .filter(|(_, row)| {
+                row.iter().filter(|p| p[0] == 0 && p[1] > 100).count() > (48. * scale) as usize
+            })
+            .map(|(y, _)| y)
+            .collect();
+        assert!(
+            rows.len() >= 2 && rows.last().unwrap() - rows[0] > (5. * scale) as usize,
+            "{format:?} {scale} {rows:?}"
+        );
+    }
+    let mut emoji = text("🎨", 8., 8., 48.);
+    let shadow = DropShadow {
+        x: 64.,
+        y: 0.,
+        blur: 0.,
+        spread: 0.,
+        color: "#ff00ffff".into(),
+    };
+    emoji.effects = vec![
+        drop_shadow(shadow.clone()),
+        effect(
+            "in",
+            EffectKind::InnerShadow {
+                shadow: DropShadow {
+                    color: "#00ffffff".into(),
+                    ..shadow
+                },
+            },
+        ),
+    ];
+    session
+        .dispatch(Origin::Ui, vec![Command::NewDocument], None)
+        .unwrap();
+    session
+        .dispatch(Origin::Ui, vec![create("emoji", None, emoji)], None)
+        .unwrap();
+    for (format, scale) in cases() {
+        let pixels = read(gpu, &session, scale, format, 128, 90);
+        let mut matches = 0;
+        for row in pixels
+            .as_chunks::<4>()
+            .0
+            .chunks_exact((128. * scale) as usize)
+        {
+            for (p, q) in row.iter().zip(&row[(64. * scale) as usize..]) {
+                if p[3] > 240 && p[0] < 10 && p[1] > 230 && q[0] > 230 && q[1] < 10 && q[2] > 230 {
+                    matches += 1;
+                }
+            }
+        }
+        assert!(matches > 200, "{format:?} {scale} {matches}");
     }
 }
