@@ -975,6 +975,16 @@ fn svg(s: &Session, id: &str) -> String {
 }
 
 #[test]
+fn canvas_refocus_between_pen_clicks_keeps_placed_anchors() {
+    let s = Session::new();
+    key(&s, "p", true, false);
+    place(&s, 20., 20.);
+    send(&s, PointerCancel);
+    place(&s, 80., 20.);
+    assert_eq!(s.snapshot().overlay.anchors.len(), 2);
+}
+
+#[test]
 fn pen_anchor_history_preview_close_and_finish() {
     let s = Session::new();
     key(&s, "P", true, false);
@@ -1322,4 +1332,32 @@ fn instance_child_frame_is_skipped_for_creation() {
     assert!(s.node(&text).unwrap().node.parent.is_none());
     key(&s, "Escape", true, false);
     acquire(&s);
+}
+
+#[test]
+fn alt_resize_preserves_rotated_fractional_center() {
+    let s = Session::new();
+    let id = draw(&s, "r", 220.817, 522.479, 193.306, 143.142);
+    s.dispatch(
+        Origin::Ui,
+        vec![Command::UpdateNode {
+            id: id.clone(),
+            patch: NodePatch { rotation: Some(75.), ..Default::default() },
+        }],
+        None,
+    ).unwrap();
+    let center = || {
+        let n = s.node(&id).unwrap().node;
+        (n.x + n.width / 2., n.y + n.height / 2.)
+    };
+    let before = center();
+    let corner = s.snapshot().overlay.handles.iter()
+        .find(|(h, _)| *h == Handle::TopRight).unwrap().1;
+    down(&s, corner.x, corner.y, false);
+    let (x, y) = (corner.x + 20., corner.y + 20.);
+    send(&s, PointerMove { x, y, modifiers: Modifiers { alt: true, ..Default::default() } });
+    up(&s, x, y);
+    assert!(s.node(&id).unwrap().node.width > 194.);
+    let after = center();
+    assert!((before.0 - after.0).hypot(before.1 - after.1) < 1e-6);
 }

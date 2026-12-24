@@ -302,6 +302,10 @@ impl EditorState {
                 // Keep the drag until CancelGesture restores a pan's camera.
                 self.input = InputState {
                     drag: self.input.drag.take(),
+                    // Refocusing the canvas can cancel the pointer between clicks.
+                    // Only the in-flight press is transient, not the placed anchors.
+                    pen: self.input.pen.take(),
+                    points: self.input.points.take(),
                     ..Default::default()
                 };
                 out.push(Command::SetHover { id: None });

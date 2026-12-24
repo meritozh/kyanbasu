@@ -49,11 +49,22 @@ fn input(source: &str, event: InputEvent) {
     dispatch(Command::Input { event });
 }
 
+// AppKit reports the character produced by Option (e.g. å), even for
+// shortcuts captured by the canvas. Leave text fields and named keys alone.
+fn canvas_key<'a>(key: &'a str, code: &'a str, alt: bool) -> &'a str {
+    if alt && !key.is_ascii()
+        && let Some(letter @ ("A" | "H" | "D" | "W" | "V" | "S")) = code.strip_prefix("Key")
+    {
+        return letter;
+    }
+    key
+}
+
 fn key(e: &KeyEvent, down: bool) {
     input(
         "key",
         InputEvent::Key {
-            key: e.key.to_string(),
+            key: canvas_key(&e.key, &e.code, e.modifiers.alt).to_string(),
             down,
             modifiers: modifiers(e.modifiers),
         },
@@ -213,4 +224,13 @@ pub fn Canvas() -> impl IntoElement {
         .on_key_down(|e: &KeyEvent| key(e, true))
         .on_key_up(|e: &KeyEvent| key(e, false))
         .on_blur(|| input("blur", InputEvent::PointerCancel))
+}
+
+#[test]
+fn option_shortcuts_use_canvas_letters_only() {
+    assert_eq!(canvas_key("å", "KeyA", true), "A");
+    assert_eq!(canvas_key("◊", "KeyV", true), "V");
+    assert_eq!(canvas_key("å", "KeyA", false), "å");
+    assert_eq!(canvas_key("h", "", true), "h");
+    assert_eq!(canvas_key("ArrowLeft", "ArrowLeft", true), "ArrowLeft");
 }

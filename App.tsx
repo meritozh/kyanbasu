@@ -5,6 +5,7 @@ import { Toolbar } from "./src/panels/Toolbar";
 import { Layers } from "./src/panels/Layers";
 import { Inspector } from "./src/panels/Inspector";
 import { Agent, agentVisible } from "./src/panels/Agent";
+import { inlineEvents } from "./src/store/inline";
 import { installMenu } from "./src/store/menu";
 import { Input } from "nsh/base";
 import { canEdit, inlineInput } from "./src/store/editor";
@@ -13,6 +14,8 @@ function InlineSink(props: { id: string; restore: () => void }) {
   // Keep late blur callbacks bound to the node that owned this input.
   const id = props.id;
   const send = (event: object) => Kyanbasu.textInput(id, event);
+  const events = inlineEvents(send);
+  cleanup(events.cancel);
   const unbind = keymap.bind("escape", () => {
     if (send({ commit: false })) props.restore();
   }, { when: "always", forFocus: true });
@@ -20,12 +23,15 @@ function InlineSink(props: { id: string; restore: () => void }) {
   return (
     <Input testID="inline-sink" class="absolute w-4 h-5 opacity-0"
       style={{ left: inlineInput().x, top: inlineInput().y }}
-      autoFocus multiline value={inlineInput().value}
+      autoFocus autoCapitalize="none" autoCorrect={false} multiline value={inlineInput().value}
       selectedRange={{ start: inlineInput().start, end: inlineInput().end }}
-      onChange={e => send({ value: e.value })}
-      onSelectionChange={e => send({ start: e.start, end: e.end })}
-      onCompositionChange={e => send({ text: e.text })}
-      onBlur={() => send({ commit: true })} />
+      onChange={e => {
+        const { value, start, end } = inlineInput();
+        events.input(e.value, value, Math.min(start, end), Math.max(start, end));
+      }}
+      onSelectionChange={e => events.select(e.start, e.end)}
+      onCompositionChange={e => events.compose(e.text)}
+      onBlur={() => { events.cancel(); send({ commit: true }); }} />
   );
 }
 

@@ -1,3 +1,4 @@
+import { inlineEvents } from "./src/store/inline";
 import { expect, open, test, type App } from "nsh/test";
 import { Kyanbasu } from "kyanbasu-native";
 import { applicationMenu } from "./src/store/menu";
@@ -478,6 +479,7 @@ test("inline native input groups typing, preedit, blur, Escape and takeover", as
   dispatch({ type: "begin_text_edit", id: "ime" });
   await app.waitFor(sink);
   await app.type(sink, "abc");
+  expect(node("ime").content).toBe("abc");
   await app.keyboard.press("backspace");
   await app.waitUntil(() => node("ime").content === "ab");
   for (const [mark, value] of [["に", "日"], ["ni", "你"]]) {
@@ -796,4 +798,34 @@ test("Components menu separates viewer navigation from edits", async () => {
   }
   Kyanbasu.stop();
   await app.waitFor("editable 1");
+});
+
+test("Edit Select All targets the active inline text", async () => {
+  const app = await open("./tests/MenuProbe.tsx", { platform: "macos" });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "inline", node: { kind: "text", content: "abc" } });
+  dispatch({ type: "begin_text_edit", id: "inline" });
+  await app.waitFor("editable 0");
+  await app.rightClick("id:probe");
+  await app.chooseMenuItem("Edit > Select All");
+  await app.waitFor("range 0-3");
+  dispatch({ type: "end_text_edit", commit: true });
+});
+
+test("marked selection and implicit blur commits stay out of inline text", () => {
+  const frames: Array<(time: number) => void> = [];
+  const sent: object[] = [];
+  const events = inlineEvents(e => sent.push(e), cb => frames.push(cb));
+  events.select(1, 1);
+  events.compose("ni");
+  frames.shift()!(0);
+  expect(sent).toEqual([{ text: "ni" }]);
+  events.input("nihello", "hello", 0, 0);
+  events.compose("");
+  events.cancel();
+  frames.shift()!(0);
+  expect(sent).toEqual([{ text: "ni" }, { text: "" }]);
+  events.compose("ni");
+  events.input("你hello", "hello", 0, 0);
+  expect(sent.at(-1)).toEqual({ value: "你hello" });
 });

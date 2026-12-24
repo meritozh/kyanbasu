@@ -4,7 +4,7 @@ import { Kyanbasu } from "kyanbasu-native";
 import {
   createComponent, createInstance, detachInstance, eligibleComponent, goToMain, instanceTargets,
   resetOverrides, selectedInstances, selectedMain, targetMain,
-  chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, docMeta, history, selection } from "./editor";
+  chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineInput, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 async function file(action: "new" | "open" | "save" | "saveAs") {
@@ -68,7 +68,13 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
           { role: "cut" },
           { role: "copy" },
           { role: "paste" },
-          { label: "Select All", disabled: !canEdit(), onSelect: () => dispatch({ type: "input", event: { type: "key", key: "a", down: true, modifiers: { meta: true } } }) },
+          inlineInput().id ? {
+            label: "Select All", shortcut: "cmd+a", disabled: !canEdit(),
+            onSelect: () => {
+              const { id, value } = inlineInput();
+              Kyanbasu.textInput(id, { start: 0, end: value.length });
+            },
+          } : { label: "Select All", disabled: !canEdit(), onSelect: () => dispatch({ type: "input", event: { type: "key", key: "a", down: true, modifiers: { meta: true } } }) },
         ],
       },
       {

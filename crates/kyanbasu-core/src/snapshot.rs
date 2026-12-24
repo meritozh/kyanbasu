@@ -458,6 +458,13 @@ impl Scene {
         let selected: Vec<_> = state.selection.iter().filter_map(visible).collect();
         let selection = if selected.is_empty() {
             None
+        } else if let [g] = selected.as_slice() {
+            // Preserve exact geometry for single-node resize. Projecting corners
+            // and rebuilding the box can lose the identity of the resize target.
+            Some(OrientedBox {
+                transform: g.transform,
+                size: g.size,
+            })
         } else {
             let rotation = selected[0].transform.rotation_deg();
             let oriented = selected
