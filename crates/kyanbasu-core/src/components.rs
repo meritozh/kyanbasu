@@ -428,35 +428,114 @@ impl Document {
         Ok(order)
     }
 
-    // A local frame size override makes its constrained descendants' geometry
-    // local too. Preserve just the axes owned by that resize, without adding
-    // override bits for the children. Both sync paths must agree on ownership.
-    fn retain_constrained_geometry(&self, old: &Node, props: &mut NodeInit, masks: &Overrides) {
-        if masks.is_empty() || old.constraints == Constraints::default() { return; }
-        let mut child = old;
-        let mut axes = [true, true];
-        while let Some(parent) = child.parent.as_ref().and_then(|id| self.nodes.get(id)) {
-            let Some(key) = &parent.source else { break };
-            if !matches!(parent.kind, NodeKind::Frame { .. })
-                || (parent.layout().is_some() && child.layout_positioning != LayoutPositioning::Absolute)
-            {
-                break;
-            }
-            for (i, field) in [OverrideField::Width, OverrideField::Height].into_iter().enumerate() {
-                if axes[i] && masks.get(key).is_some_and(|mask| mask.contains(&field)) {
-                    let mode = [old.constraints.horizontal, old.constraints.vertical][i];
-                    if matches!(mode, Constraint::End | Constraint::Center | Constraint::Scale) {
-                        if i == 0 { props.x = old.x; } else { props.y = old.y; }
-                    }
-                    if matches!(mode, Constraint::Both | Constraint::Scale) {
-                        if i == 0 { props.width = old.width; } else { props.height = old.height; }
-                    }
-                    axes[i] = false;
+    // Project the synced source once, after the direct parent has settled its
+    // overrides. A root instance's children point into the owning Main.
+    fn project_constraints(
+        &self,
+        source: &Node,
+        parent: &Node,
+        props: &mut NodeInit,
+        mask: Option<&Fields>,
+    ) {
+        use OverrideField::{Height, Path, Width, X, Y};
+        if props.constraints == Constraints::default()
+            || !matches!(
+                parent.kind,
+                NodeKind::Frame { .. } | NodeKind::Instance { .. }
+            )
+            || (parent.layout().is_some()
+                && props.layout_positioning != LayoutPositioning::Absolute)
+        {
+            return;
+        }
+        let base = &self.nodes[source.parent.as_ref().unwrap()];
+        let local = |field| mask.is_some_and(|m| m.contains(&field));
+        let (x, w) = constraints::axis(
+            props.constraints.horizontal,
+            props.x,
+            props.width,
+            base.width,
+            layout::bound(parent, 0, parent.width),
+        );
+        let (y, h) = constraints::axis(
+            props.constraints.vertical,
+            props.y,
+            props.height,
+            base.height,
+            layout::bound(parent, 1, parent.height),
+        );
+        if !local(X) {
+            props.x = x;
+        }
+        if !local(Y) {
+            props.y = y;
+        }
+        let w = if local(Width) {
+            props.width
+        } else {
+            layout::bound(props, 0, w)
+        };
+        let h = if local(Height) {
+            props.height
+        } else {
+            layout::bound(props, 1, h)
+        };
+        // Width/height overrides change the allocation, but an inherited SVG
+        // is still expressed in the source's coordinate system.
+        if matches!(props.kind, NodeKind::Path { .. }) && !local(Path) {
+            (props.width, props.height) = (source.width, source.height);
+        }
+        if (w, h) != (props.width, props.height) && !local(Path) {
+            layout::resize_props(props, [w, h]);
+        }
+    }
+
+    // Cmd intentionally holds geometry that would otherwise be reprojected.
+    // Rebuild the mask from gesture start so releasing Cmd removes temporary pins.
+    pub(crate) fn constraint_bypass(
+        &mut self,
+        old: &Node,
+        parent: &Node,
+        start: Option<&Document>,
+        bypass: bool,
+        rev: u64,
+    ) {
+        let key = old.source.as_ref().unwrap();
+        let owner = self.owner(&old.id).unwrap();
+        let NodeKind::Instance { overrides, .. } = &start.unwrap_or(self).nodes[&owner].kind else {
+            return;
+        };
+        let mut mask = overrides.get(key).cloned().unwrap_or_default();
+        if bypass {
+            let source = &self.nodes[key];
+            let mut projected = source.props.clone();
+            fields(old, &mut projected, Some(&mask));
+            self.project_constraints(source, parent, &mut projected, Some(&mask));
+            for (field, differs) in [
+                (OverrideField::X, old.x != projected.x),
+                (OverrideField::Y, old.y != projected.y),
+                (OverrideField::Width, old.width != projected.width),
+                (OverrideField::Height, old.height != projected.height),
+            ] {
+                if differs {
+                    mask.insert(field);
                 }
-                axes[i] &= matches!([parent.constraints.horizontal, parent.constraints.vertical][i], Constraint::Both | Constraint::Scale);
             }
-            if !axes.contains(&true) { break; }
-            child = parent;
+        }
+        if let NodeKind::Instance { overrides, .. } = &self.nodes[&owner].kind
+            && overrides
+                .get(key)
+                .map_or(mask.is_empty(), |current| current == &mask)
+        {
+            return;
+        }
+        let NodeKind::Instance { overrides, .. } = &mut self.edit(&owner, rev).props.kind else {
+            unreachable!()
+        };
+        if mask.is_empty() {
+            overrides.remove(key);
+        } else {
+            overrides.insert(key.clone(), mask);
         }
     }
 
@@ -490,7 +569,7 @@ impl Document {
                     props.source = Some(key.clone());
                     leaves.entry(key.clone()).or_insert(props)
                 };
-                if child.props == *expected {
+                if child.props == *expected && child.constraints == Constraints::default() {
                     continue;
                 }
             } else if !self.matching_tree(original, child, leaves, changed) {
@@ -563,10 +642,11 @@ impl Document {
             };
             let mut props = source.props.clone();
             props.source = Some(key.clone());
-            self.retain_constrained_geometry(old, &mut props, overrides);
             if let Some(mask) = overrides.get(key) {
                 fields(old, &mut props, Some(mask));
             }
+            let parent = &self.nodes[old.parent.as_ref().unwrap()];
+            self.project_constraints(source, parent, &mut props, overrides.get(key));
             if props != old.props {
                 let rev = old.rev.max(source.rev).max(owner.rev);
                 changed |= !originals.contains_key(&dst);
@@ -616,6 +696,7 @@ impl Document {
             let mut links = HashMap::new();
             if stable {
                 pairs.push((component.clone(), id.clone()));
+                pairs.reverse();
             } else {
                 pairs.clear();
                 let mut stale = HashMap::new();
@@ -708,11 +789,12 @@ impl Document {
                         }
                     }
                 }
-                if old.id == *dst && key != *component {
-                    self.retain_constrained_geometry(old, &mut props, overrides);
-                }
                 if let Some(mask) = overrides.get(&key) {
                     fields(old, &mut props, Some(mask));
+                }
+                if key != *component {
+                    let container = &self.nodes[parent.as_ref().unwrap()];
+                    self.project_constraints(source, container, &mut props, overrides.get(&key));
                 }
                 if old.props != props || old.parent != parent || old.id != *dst {
                     if old.id == *dst {

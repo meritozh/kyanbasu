@@ -5,7 +5,7 @@ fn mode(n: &Node, axis: usize) -> SizingMode {
     [n.layout_sizing.horizontal, n.layout_sizing.vertical][axis]
 }
 
-pub(crate) fn bound(n: &Node, axis: usize, value: f64) -> f64 {
+pub(crate) fn bound(n: &NodeInit, axis: usize, value: f64) -> f64 {
     let (min, max) = [(n.min_width, n.max_width), (n.min_height, n.max_height)][axis];
     value
         .max(min.unwrap_or(0.))
@@ -26,7 +26,11 @@ fn resize(doc: &mut Document, id: &str, mut dims: [f64; 2]) -> bool {
         return false;
     }
     let rev = n.rev;
-    let props = &mut doc.edit(id, rev).props;
+    resize_props(&mut doc.edit(id, rev).props, dims);
+    true
+}
+
+pub(crate) fn resize_props(props: &mut NodeInit, dims: [f64; 2]) {
     if let NodeKind::Path { path, .. } = &mut props.kind
         && let Ok(curve) = crate::path::parse(path)
     {
@@ -46,7 +50,6 @@ fn resize(doc: &mut Document, id: &str, mut dims: [f64; 2]) -> bool {
         }
     }
     [props.width, props.height] = dims;
-    true
 }
 
 pub(crate) fn flow_parent<'a>(doc: &'a Document, n: &Node) -> Option<&'a Node> {

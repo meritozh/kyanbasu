@@ -913,7 +913,7 @@ fn resize_axes(doc: &Document, n: &Node, start: (f64, f64), patch: &mut NodePatc
         patch.y = None;
     }
     // Re-send changed frame axes when Command toggles at a stationary pointer.
-    let frame = matches!(n.kind, NodeKind::Frame { .. });
+    let frame = matches!(n.kind, NodeKind::Frame { .. } | NodeKind::Instance { .. });
     if (!frame || (start.0 - n.width).abs() < 1e-9) && patch.width.is_some_and(|w| (w - n.width).abs() < 1e-9) {
         patch.width = None;
     }

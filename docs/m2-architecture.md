@@ -167,7 +167,7 @@ Document::normalize_checked(dirty, measure):
      - Loop `0..=MAX_DEPTH`:
          Pass 1 (`layout::run` on dirty-touched Auto Layout roots)
        + Pass 2 (`fit_groups` on dirty-touched Groups; retire empty groups).
-       (Note: M2b Classic Constraints run synchronously inside `Document::apply` on `Frame` resize from
+       (Note: M2b Classic Constraints run synchronously inside `Document::apply` on `Frame` or `Instance` resize from
         `gesture_start` baseline / settled state, BEFORE `normalize`, never fighting Auto Layout.)
 
   4. Guarded `Arc::ptr_eq` Restoration (M2a R12):
@@ -352,7 +352,7 @@ pub struct Page {
 2. **Classic Constraints (`crates/kyanbasu-core/src/constraints.rs`):**
    - `Constraints { horizontal: Start | End | Both | Center | Scale, vertical: Start | End | Both | Center | Scale }` (default `Start`/`Start`).
    - Command: `set_constraints { ids, horizontal, vertical }`; Inspector pin diagram + dropdowns (disabled with explanation on Auto Layout flow children).
-   - Applies ONLY to direct children of non-Auto-Layout `Frame`s and `Absolute` children of Auto-Layout `Frame`s when parent `Frame` resizes (`ignore_constraints: bool` on `UpdateNode` for `Cmd`-bypass during handle drag).
+   - Applies to direct children when a `Frame` or `Instance` resizes. In Auto Layout only `Absolute` children participate (`ignore_constraints: bool` on `UpdateNode` for `Cmd`-bypass during handle drag). Instance sync projects inherited geometry top-down from each source parent’s size to the corresponding copy’s size, respecting explicit overrides. Bypass pins only divergent geometry fields.
    - Evaluates from `draft.gesture_start` baseline during interactive resize gestures (preventing `0.01pt` clamp collapse, D10), and from previous settled state for scripted/Inspector/MCP resizes, recursing outer-to-inner for nested frames without recording derived moves as component overrides.
 3. **Smart Guides, Snapping, Rulers & Frame Layout Grids (`crates/kyanbasu-core/src/snap.rs`):**
    - View-only command `set_view_options { snapping?, smart_guides?, snap_grids?, show_rulers?, show_layout_grids? }` (`changes_view() = true`; shortcuts `Shift+R` rulers, `Ctrl+G` layout grids). Read-only MCP `query_snap`.

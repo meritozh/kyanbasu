@@ -199,6 +199,17 @@ fn resized_materialized_frame_keeps_derived_children_without_overrides() {
         panic!()
     };
     assert_eq!(json!(overrides), json!({"c":["width"]}));
+    send(
+        &s,
+        json!({"type":"update_node","id":"p","patch":{"x":7,"width":12}}),
+    );
+    assert_eq!(bounds(&s, &leaf), [37., 12., 0., 100.]);
+    send(
+        &s,
+        json!({"type":"set_constraints","ids":["p"],"horizontal":"start","vertical":"start"}),
+    );
+    assert_eq!(bounds(&s, &leaf)[0], 7.);
+    assert_stable(&s);
 }
 
 #[test]
@@ -207,6 +218,10 @@ fn stretched_instance_does_not_acquire_size_overrides() {
     send(
         &s,
         json!({"type":"create_node","id":"main","node":{"kind":"frame","constraints":{"horizontal":"scale","vertical":"both"}}}),
+    );
+    send(
+        &s,
+        json!({"type":"create_node","id":"p","parent":"main","node":{"kind":"rectangle","x":3,"constraints":{"horizontal":"end","vertical":"scale"}}}),
     );
     send(&s, json!({"type":"create_component","ids":["main"]}));
     send(
@@ -217,4 +232,114 @@ fn stretched_instance_does_not_acquire_size_overrides() {
     assert_eq!(bounds(&s, "i"), [15., 150., 0., 150.]);
     let copy = s.node("i").unwrap().node;
     assert!(matches!(&copy.kind,NodeKind::Instance{overrides,..} if overrides.is_empty()));
+    let leaf = &copy.kind.children()[0];
+    assert_eq!(bounds(&s, leaf), [53., 100., 0., 150.]);
+    send(&s, json!({"type":"update_node","id":"p","patch":{"x":8}}));
+    assert_eq!(bounds(&s, leaf)[0], 58.);
+    assert_stable(&s);
+}
+
+fn assert_stable(s: &Session) {
+    struct NoText;
+    impl Measure for NoText {
+        fn text_size(&mut self, _: &Node) -> Option<(f64, f64)> {
+            None
+        }
+    }
+    let before = s.snapshot();
+    let mut doc = (*before.document).clone();
+    assert!(!doc.normalize(&Default::default(), &mut NoText));
+    for (id, node) in &before.document.nodes {
+        assert!(std::sync::Arc::ptr_eq(node, &doc.nodes[id]), "{id}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("constraints.kyan");
+    send(s, json!({"type":"save","path":path}));
+    send(s, json!({"type":"open","path":path}));
+    assert_eq!(before.document, s.snapshot().document);
+}
+
+#[test]
+fn stretched_path_survives_main_edits_and_bypass() {
+    let s = setup();
+    send(
+        &s,
+        json!({"type":"create_node","id":"p","parent":"c","node":{"kind":"path","path":"M0 0H10V10Z","constraints":{"horizontal":"both"}}}),
+    );
+    send(&s, json!({"type":"create_component","ids":["f"]}));
+    send(
+        &s,
+        json!({"type":"create_instance","component":"f","id":"copy","x":200,"y":0}),
+    );
+    let frame = s.node("copy").unwrap().node.kind.children()[0].clone();
+    let leaf = s.node(&frame).unwrap().node.kind.children()[0].clone();
+    send(
+        &s,
+        json!({"type":"update_node","id":frame,"patch":{"width":50}}),
+    );
+    assert_eq!(bounds(&s, &leaf)[1], 40.);
+    send(
+        &s,
+        json!({"type":"update_node","id":"p","patch":{"opacity":0.5}}),
+    );
+    assert_eq!(bounds(&s, &leaf)[1], 40.);
+    assert_stable(&s);
+    send(
+        &s,
+        json!({"type":"update_node","id":frame,"patch":{"width":60},"ignore_constraints":true}),
+    );
+    assert_eq!(bounds(&s, &leaf)[1], 40.);
+    assert_stable(&s);
+}
+
+#[test]
+fn instance_drag_toggles_cmd_at_stationary_pointer() {
+    use InputEvent::*;
+    let s = setup();
+    send(
+        &s,
+        json!({"type":"set_constraints","ids":["c"],"horizontal":"end","vertical":"both"}),
+    );
+    send(&s, json!({"type":"create_component","ids":["f"]}));
+    send(
+        &s,
+        json!({"type":"create_instance","component":"f","id":"copy","x":200,"y":0}),
+    );
+    let leaf = s.node("copy").unwrap().node.kind.children()[0].clone();
+    send(&s, json!({"type":"set_selection","ids":["copy"]}));
+    let input = |event| {
+        s.dispatch(Origin::Input, vec![Command::Input { event }], None)
+            .unwrap();
+    };
+    input(PointerDown {
+        x: 300.,
+        y: 100.,
+        modifiers: Modifiers::default(),
+        clicks: 1,
+    });
+    for meta in [false, true, false] {
+        input(PointerMove {
+            x: 350.,
+            y: 150.,
+            modifiers: Modifiers {
+                meta,
+                ..Default::default()
+            },
+        });
+        assert_eq!(
+            bounds(&s, &leaf),
+            if meta {
+                [10., 20., 10., 20.]
+            } else {
+                [60., 20., 10., 70.]
+            }
+        );
+    }
+    input(PointerUp { x: 350., y: 150. });
+    let copy = s.node("copy").unwrap().node;
+    let NodeKind::Instance { overrides, .. } = &copy.kind else {
+        panic!()
+    };
+    assert!(!overrides.contains_key("c"));
+    assert_stable(&s);
 }

@@ -1,6 +1,6 @@
 use crate::*;
 
-fn axis(mode: Constraint, pos: f64, size: f64, old: f64, new: f64) -> (f64, f64) {
+pub(crate) fn axis(mode: Constraint, pos: f64, size: f64, old: f64, new: f64) -> (f64, f64) {
     let delta = new - old;
     match mode {
         Constraint::Start => (pos, size),
@@ -22,17 +22,19 @@ impl Document {
         rev: u64,
     ) -> ResultOf<()> {
         let parent = self.nodes[&previous.id].clone();
-        let NodeKind::Frame {
+        let (NodeKind::Frame {
             children, layout, ..
-        } = &parent.kind
+        }
+        | NodeKind::Instance {
+            children, layout, ..
+        }) = &parent.kind
         else {
             return Ok(());
         };
         let base = start
             .and_then(|d| d.nodes.get(&previous.id))
             .map_or(previous, AsRef::as_ref);
-        if start.is_none() && (bypass || (base.width, base.height) == (parent.width, parent.height))
-        {
+        if start.is_none() && (base.width, base.height) == (parent.width, parent.height) {
             return Ok(());
         }
         for id in children {
@@ -41,6 +43,15 @@ impl Document {
                 continue;
             }
             let old = start.and_then(|d| d.nodes.get(id)).unwrap_or(&current);
+            if old.source.is_some()
+                && old.constraints != Constraints::default()
+                && (bypass || start.is_some())
+            {
+                self.constraint_bypass(old, &parent, start, bypass, rev);
+            }
+            if bypass && start.is_none() {
+                continue;
+            }
             let (x, w) = axis(
                 old.constraints.horizontal,
                 old.x,
@@ -69,13 +80,10 @@ impl Document {
                 continue;
             }
             let n = &mut self.edit(id, rev).props;
-            if let NodeKind::Path { path, .. } = &old.kind {
-                // Rebuild from the original path so dragging through the clamp
-                // never accumulates rounding errors in SVG coordinates.
-                let scale = kurbo::Affine::scale_non_uniform(w / old.width, h / old.height);
-                if let NodeKind::Path { path: target, .. } = &mut n.kind {
-                    *target = (scale * crate::path::parse(path)?).to_svg();
-                }
+            if matches!(old.kind, NodeKind::Path { .. }) {
+                n.kind = old.kind.clone();
+                (n.width, n.height) = (old.width, old.height);
+                layout::resize_props(n, [w, h]);
             }
             (n.x, n.y, n.width, n.height) = (x, y, w, h);
             n.validate()?;

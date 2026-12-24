@@ -483,7 +483,7 @@ all path strokes and dashed strokes on frames, rectangles and ellipses tessellat
 
 `constraints` has independent `horizontal` and `vertical` fields. Start preserves the leading offset and size. End preserves the trailing offset. Both preserves the two margins with a minimum size of 0.01 pt. Center preserves the offset from the center. Scale multiplies position and extent by the parent size ratio.
 
-Resizing a frame applies these rules recursively to direct children, excluding Auto Layout flow children. Absolute children remain eligible. Each scripted resize uses the preceding dimensions. A handle drag uses the gesture’s initial geometry. Hold Cmd to bypass constraints, or pass `ignore_constraints` on the command outside `patch`.
+Resizing a frame or instance applies these rules recursively to direct children, excluding Auto Layout flow children. Absolute children remain eligible. Each scripted resize uses the preceding dimensions. A handle drag uses the gesture’s initial geometry. Hold Cmd to bypass constraints, or pass `ignore_constraints` on the command outside `patch`. In an instance, bypass records overrides for child geometry that would otherwise move or stretch. Ordinary constraint projection leaves unedited child fields linked to the main.
 
 ```json
 {"type":"flip_nodes","ids":["panel"],"axis":"horizontal"}
