@@ -251,6 +251,7 @@ pub struct SceneRenderer {
     rev: Option<u64>,
     list: Weak<Vec<DisplayItem>>,
     overlay: Vec<Instance>,
+    labels: Option<stream::Labels>,
 }
 
 impl SceneRenderer {
@@ -263,6 +264,7 @@ impl SceneRenderer {
     pub fn with_fonts(device: &Device, format: TextureFormat, fonts: Arc<FontRegistry>) -> Self {
         Self {
             atlas: Atlas::new(device, fonts),
+            labels: None,
             settling_wheel: false,
             text_view: None,
             format,
@@ -344,11 +346,18 @@ impl SceneRenderer {
             || self.text_view.is_some_and(|old| old != text_view)
             || self.rev != Some(snapshot.rev)
             || self.list.as_ptr() != Arc::as_ptr(&snapshot.display_list);
-        let overlay = if opts.overlays {
-            stream::overlays(&snapshot.overlay)
-        } else {
-            vec![]
-        };
+        let mut ui_stream = Stream::default();
+        if opts.overlays {
+            let numbers = (snapshot.state.view_options.show_rulers
+                || !snapshot.overlay.snap.spacing.is_empty())
+            .then(|| {
+                self.labels
+                    .get_or_insert_with(|| stream::Labels::new(device))
+                    .numbers(device, queue, scale)
+            });
+            ui_stream = stream::ui(snapshot, size_px, scale, numbers.as_deref());
+        }
+        let overlay = ui_stream.instances;
         // Entering point edit or moving the pen can grow the overlay at the same revision.
         // Re-upload scene instances if the shared storage buffer has to be replaced.
         let end = self.batches.last().map_or(0, |b| b.range.end as usize);
@@ -380,7 +389,20 @@ impl SceneRenderer {
             upload(device, queue, &mut self.instances, &stream.instances);
             let brushes_grew = upload(device, queue, &mut self.brushes, &stream.brushes);
             let stops_grew = upload(device, queue, &mut self.stops, &stream.stops);
-            let clip_data: Vec<_> = snapshot.clips.iter().map(clip_gpu).collect();
+            let mut clip_data: Vec<_> = snapshot.clips.iter().map(clip_gpu).collect();
+            // Even frames without children (or with clip_content off) own
+            // a rounded grid clip. Keep IDs stable across view toggles.
+            clip_data.extend(stream::grid_frames(snapshot).map(|item| {
+                clip_gpu(&Clip {
+                    inv: item.transform.inverse().unwrap_or_default(),
+                    size: item.size,
+                    radii: item
+                        .node
+                        .corner_radius
+                        .map(|r| r.min(item.size.0.min(item.size.1) as f32 * 0.5)),
+                    parent: item.clip,
+                })
+            }));
             let clips_grew = upload(device, queue, &mut self.clips, &clip_data);
             if brushes_grew || stops_grew || clips_grew {
                 self.bindings = None;
@@ -401,6 +423,11 @@ impl SceneRenderer {
         }
         self.atlas
             .bind(device, &self.pipelines.single, format_changed);
+        if let Some(labels) = &mut self.labels {
+            labels
+                .atlas
+                .bind(device, &self.pipelines.single, format_changed);
+        }
         let bindings = self.bindings.get_or_insert_with(|| {
             let buffers = [
                 &self.camera,
@@ -494,8 +521,14 @@ impl SceneRenderer {
             let mut ui = pass(encoder, target, None, LoadOp::Load);
             ui.set_pipeline(&self.pipelines.single);
             ui.set_bind_group(0, &*bindings, &[]);
-            ui.set_bind_group(1, self.atlas.binding(0), &[]);
-            ui.draw(0..6, end..end + self.overlay.len() as u32);
+            let atlas = self
+                .labels
+                .as_ref()
+                .map_or(&self.atlas, |labels| &labels.atlas);
+            for batch in ui_stream.batches {
+                ui.set_bind_group(1, atlas.binding(batch.page.unwrap_or(0)), &[]);
+                ui.draw(0..6, end + batch.range.start..end + batch.range.end);
+            }
         }
     }
 }

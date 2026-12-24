@@ -432,7 +432,7 @@ impl Document {
         &mut self, cmd: Command, rev: u64, created: &mut Vec<NodeId>, start: Option<&Document>,
     ) -> ResultOf<()> {
         let tracked = self.before_command(&cmd)?;
-        if !matches!(cmd, Command::UpdateNode { .. } | Command::SetEffects { .. } | Command::EditPaint { .. }
+        if !matches!(cmd, Command::UpdateNode { .. } | Command::SetLayoutGrids { .. } | Command::SetPageGuides { .. } | Command::SetEffects { .. } | Command::EditPaint { .. }
             | Command::EditText { .. } | Command::EditPath { .. } | Command::RotateNodes { .. }
             | Command::FlipNodes { .. } | Command::SetConstraints { .. } | Command::AlignNodes { .. } | Command::DistributeNodes { .. } | Command::SetDocumentName { .. }) {
             self.invalidate_index();
@@ -923,6 +923,19 @@ impl Document {
             Command::RenamePage { id, name } => {
                 let i = self.page_index(&id)?;
                 Arc::make_mut(&mut self.pages[i]).name = pages::page_name(&name)?;
+            }
+            Command::SetPageGuides { id, guides } => {
+                let i = self.page_index(&id)?;
+                let mut seen = HashSet::new();
+                require(guides.iter().all(|g| valid_id(&g.id) && seen.insert(&g.id) && g.position.is_finite()), "guides")?;
+                Arc::make_mut(&mut self.pages[i]).guides = guides;
+            }
+            Command::SetLayoutGrids { id, grids } => {
+                self.ancestry(Some(&id))?;
+                require(matches!(self.get(&id)?.kind, NodeKind::Frame { .. }), "frame")?;
+                let node = self.edit(&id, rev);
+                node.props.layout_grids = grids;
+                node.validate_visuals()?;
             }
             Command::SetPageBackground { id, color } => {
                 let i = self.page_index(&id)?;

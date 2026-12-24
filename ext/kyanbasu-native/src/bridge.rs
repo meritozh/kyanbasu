@@ -94,6 +94,12 @@ pub struct InlineInput {
 
 #[derive(Clone, Debug, Default, PartialEq, JsObject)]
 pub struct ToolCamera {
+    pub snapping: bool,
+    pub smart_guides: bool,
+    pub snap_grids: bool,
+    pub show_rulers: bool,
+    pub show_layout_grids: bool,
+
     pub tool: String,
     pub x: f64,
     pub y: f64,
@@ -233,6 +239,12 @@ fn refresh(old: Option<&RenderSnapshot>, s: &RenderSnapshot) {
         can_redo: s.history.can_redo,
     });
     publish(ToolCamera {
+        snapping: s.state.view_options.snapping,
+        smart_guides: s.state.view_options.smart_guides,
+        snap_grids: s.state.view_options.snap_grids,
+        show_rulers: s.state.view_options.show_rulers,
+        show_layout_grids: s.state.view_options.show_layout_grids,
+
         tool: format!("{:?}", s.state.tool).to_lowercase(),
         x: s.camera.x,
         y: s.camera.y,

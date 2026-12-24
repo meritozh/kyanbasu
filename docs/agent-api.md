@@ -1,9 +1,9 @@
 # Kyanbasu agent API
 
-The running app serves 18 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
+The running app serves 19 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/tools.rs`,
-`crates/kyanbasu-core/src/{clipboard,command,components,document_index,image,layout,model,pages,session,snapshot}.rs`. The tool list and the example flows below are
+`crates/kyanbasu-core/src/{clipboard,command,components,document_index,image,layout,model,pages,session,snap,snapshot}.rs`. The tool list and the example flows below are
 exercised by `crates/kyanbasu-agent/tests/e2e.rs`.
 
 ## Connect
@@ -125,7 +125,7 @@ including selection and camera changes, simulated input, undo, redo, image impor
 to a path. Reads and inline PNG exports remain available to everyone.
 
 While an agent works, the user can inspect nodes, expand layers, hover, click to select (Shift toggles),
-and pan or zoom with wheel or pinch. The user can save between gestures. **Selection, camera and hover
+toggle view options, and pan or zoom with wheel or pinch. The user can save between gestures. **Selection, camera, view options and hover
 are shared.** A user click can change the targets of Delete and arrow keys, and zooming can change what
 `simulate_input` hits. Prefer `dispatch` with explicit node IDs and world geometry, converting positions to
 parent-local coordinates where required. Viewer events never drive the agent's drag. A change of
@@ -164,7 +164,7 @@ action. Inline PNG export and base64 `import_image` data remain available.
 - **Batches are atomic.** If command *k* fails, the batch is rolled back and the error carries `index: k`.
 - **Origins.** External MCP and CLI edits use `{"type":"agent","client":"mcp-<n>"}`. Panel sessions use
   `acp-<n>` as the client ID. User origins are `ui` and `input`.
-- **Undo.** One batch is one undo entry, labelled by `label` (default `"Edit"`). Selection, hover, tool, camera and
+- **Undo.** One batch is one undo entry, labelled by `label` (default `"Edit"`). Selection, hover, tool, camera, view options and
   expansion state are not in history.
 
 ## Tools
@@ -182,7 +182,7 @@ the turn. Closing the panel session releases control and closes all its bridges.
 
 ### `list_pages {}`
 
-Returns `{active_page, pages: [{id, name, background, root_count, node_count}]}` in page order.
+Returns `{active_page, pages: [{id, name, background, guides, root_count, node_count}]}` in page order.
 Page and node IDs share one namespace. Reads on other pages leave the active page and its camera unchanged.
 
 ### `get_document { depth?, page? }`
@@ -193,7 +193,23 @@ Document tree with nested `children` for the requested page (default active), pl
 {"depth": 1}
 ```
 ```json
-{"id":"<uuid>","name":"Untitled","version":7,"rev":4,"active_page":"p1","pages":[{"id":"p1","name":"Page 1","background":null,"root_count":1,"node_count":1}],"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
+{"id":"<uuid>","name":"Untitled","version":7,"rev":4,"active_page":"p1","pages":[{"id":"p1","name":"Page 1","background":null,"guides":[],"root_count":1,"node_count":1}],"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
+```
+
+### `query_snap { page?, ids, delta, handle?, zoom? }`
+
+Preview a move of `ids` by a world-space `delta` of `{x,y}`. Supply a resize handle
+(e.g. `right` or `bottom_right`) to preview a resize. The page defaults to the active
+page. Use a positive `zoom` to override the page camera zoom for the 5-point attachment tolerance.
+This read requires no control and leaves the document, active page and selection unchanged.
+
+Returns `{delta, guides, spacing}` with the adjusted delta, an array of world-space
+line segments `[{x,y},{x,y}]`, and equal-gap hints `{at:{x,y},distance}`.
+With Smart Guides off, both hint arrays are empty. Interactive drags release at 8 points. Hold Command during a drag to bypass snapping.
+Auto Layout flow reorder takes priority.
+
+```json
+{"page":"other","ids":["remote"],"delta":{"x":76,"y":0},"zoom":1}
 ```
 
 ### `query_nodes { page?, ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit? }`
@@ -262,8 +278,9 @@ Undo and redo apply to the shared history, including edits the user made. They s
 
 ### `get_editor_state`
 
-`{rev, seq, active_page, control, selection, hover, expanded, tool, camera, viewport, gesture, text_edit, input, cursor, history, meta}`.
+`{rev, seq, active_page, control, selection, hover, expanded, tool, camera, viewport, view_options, gesture, text_edit, input, cursor, history, meta}`.
 
+- `view_options` contains the five booleans listed under `set_view_options`.
 - `camera`: `{x, y, zoom}`; `viewport`: `{width, height}` in points (0 until the canvas has laid out).
 - `text_edit` is `null` or `{node, origin, anchor, caret, composition, created_empty}`.
 - `gesture`: `null` or `{origin, label}`.
@@ -401,6 +418,8 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `reorder_page` | `id`, `index` (zero-based after removal) |
 | `duplicate_page` | `id`, `new_id?`, `name?`. Inserts after source. Returns the page ID first, then cloned node IDs. Internal main links follow their clones. External links stay live. |
 | `delete_page` | `id`. Retires page and node IDs. Rejects the last page (`page`) and mains used on surviving pages (`component`). Deleting the active page selects its next neighbor, or the previous one at the end. |
+| `set_page_guides` | Page `id`, complete `guides` array. Each entry has a unique `id`, `axis` (`horizontal` or `vertical`) and finite world `position` (y or x respectively). |
+| `set_layout_grids` | Frame `id`, complete `grids` array (see below). |
 | `set_page_background` | `id`, `color?` as `#rrggbbaa`. Omit or pass null to restore `#f5f5f5ff`. |
 | `create_node` | `id?`, `page?`, `parent?` (frame or group, omit for a root), `index?`, `node` (below) |
 | `delete_nodes` | `ids` |
@@ -649,6 +668,31 @@ Example dispatch batch
 ]}
 ```
 
+### Layout grids and page guides
+
+Read `layout_grids` from `get_node` and `pages[].guides` from `list_pages` before replacing a list.
+Pass `[]` to clear it. Both lists persist in v7 and participate in undo. The overlays
+are excluded from PNG exports.
+
+All grids have a unique `id` within the frame, `color` (`#rrggbbaa`), `visible` and `kind`.
+A `uniform` grid has a positive `size` and finite `offset`. For `columns` or `rows`,
+supply `count` (1–256), non-negative `gutter` and `margin`, `align` (`start`, `center`,
+`end` or `stretch`) and optional positive `size`.
+
+Example `dispatch` batch for an existing frame and page:
+
+```json
+{"commands":[
+  {"type":"set_layout_grids","id":"card","grids":[
+    {"kind":"uniform","id":"grid","size":8,"offset":0,"color":"#ff00001a","visible":true}
+  ]},
+  {"type":"set_page_guides","id":"other","guides":[
+    {"id":"guide","axis":"vertical","position":100}
+  ]},
+  {"type":"set_view_options","show_rulers":true,"snapping":true,"smart_guides":true}
+]}
+```
+
 ### Editor state (not undoable)
 
 | Command | Parameters |
@@ -659,8 +703,9 @@ Example dispatch batch
 | `set_composition` | `composition` as `{"text":"に","cursor":1}` or `null` |
 | `set_hover` | `id?` |
 | `set_tool` | `tool`: `select frame rectangle ellipse pen text hand` |
+| `set_view_options` | Optional booleans `snapping`, `smart_guides`, `snap_grids`, `show_rulers`, `show_layout_grids`. Omitted flags stay unchanged. Human viewers can toggle them during agent control. |
 | `set_camera` | `x, y, zoom` (zoom clamped to 0.02..256) |
-| `zoom_to_fit` | `ids?` |
+| `zoom_to_fit` | `ids?`. Reserves 20 points at the top and left when rulers are visible. |
 | `set_viewport_size` | `width, height` |
 | `set_layer_expanded` | `ids, expanded` |
 

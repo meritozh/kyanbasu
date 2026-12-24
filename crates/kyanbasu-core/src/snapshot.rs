@@ -35,6 +35,8 @@ pub enum Handle {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Overlay {
+    pub snap: SnapResult,
+    pub page_guides: Vec<RulerGuide>,
     /// Node-local Parley geometry with its world transform.
     pub text_edit: Option<TextGeometry>,
     pub anchors: Vec<Point>,
@@ -85,6 +87,7 @@ pub struct GestureInfo {
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct EditorState {
+    pub view_options: ViewOptions,
     pub active_page: PageId,
     #[serde(skip)]
     pub page_views: std::collections::BTreeMap<PageId, PageView>,
@@ -644,6 +647,10 @@ impl Scene {
         history: History,
     ) -> RenderSnapshot {
         let mut overlay = self.overlay(&state);
+        overlay.snap = state.input.snap_preview();
+        if state.view_options.show_rulers && let Some(page) = &self.page {
+            overlay.page_guides = state.input.guide_preview(page);
+        }
         overlay.creation_preview = state.input.preview();
         overlay.marquee = state.input.marquee();
         overlay.insertion_bar = state.input.insertion_bar();
@@ -719,7 +726,7 @@ impl RenderSnapshot {
     pub fn list_pages(&self) -> serde_json::Value {
         let pages: Vec<_> = self.document.pages.iter().map(|p| {
             let count: usize = p.roots.iter().map(|id| self.document.subtree(id).len()).sum();
-            serde_json::json!({"id":p.id,"name":p.name,"background":p.background,"root_count":p.roots.len(),"node_count":count})
+            serde_json::json!({"id":p.id,"name":p.name,"guides":p.guides,"background":p.background,"root_count":p.roots.len(),"node_count":count})
         }).collect();
         serde_json::json!({"active_page":self.state.active_page,"pages":pages})
     }
@@ -867,6 +874,17 @@ impl Scene {
         hit
     }
 
+    pub(crate) fn snap_bounds(&self, id: &str) -> Option<Rect> {
+        let g = self.geometry.get(id)?;
+        if !g.visible { return None; }
+        let r = g.clip_aabb.map_or(g.aabb, |clip| g.aabb.intersection(clip));
+        if r.width <= 0. || r.height <= 0. { return None; }
+        if g.clip.is_some() && ![0., 0.5, 1.].iter().any(|x| {
+            [0., 0.5, 1.].iter().any(|y| clip_contains(&self.clips, g.clip,
+                Point { x: r.x + x * r.width, y: r.y + y * r.height }))
+        }) { return None; }
+        Some(r)
+    }
     pub(crate) fn locked(&self, id: &str) -> bool {
         self.geometry[id].locked
     }

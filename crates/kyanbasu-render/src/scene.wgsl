@@ -310,6 +310,11 @@ fn fills(i: Instance, point: vec2f, size: vec2f) -> vec4f {
         }
         return premul(brushes[i.first].color)*(mask*i.opacity*clipCoverage(v.world,i.clip));
     }
+    // Overlay shapes carry an inline solid in first, like GLYPH. They
+    // don't depend on the cached document brush buffer.
+    if i.pad0 == 1u {
+        return premul(i.first)*(coverage*i.opacity*clipCoverage(v.world,i.clip));
+    }
     let fill = fills(i,p+h,2.0*h);
     var color = fill*coverage;
     if i.stroke > 0.0 {

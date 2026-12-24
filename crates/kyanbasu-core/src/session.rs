@@ -304,6 +304,13 @@ impl Draft {
                 state.input.end_path();
                 state.tool = tool;
             }
+            Command::SetViewOptions { snapping, smart_guides, snap_grids, show_rulers, show_layout_grids } => {
+                if let Some(value) = snapping { state.view_options.snapping = value; }
+                if let Some(value) = smart_guides { state.view_options.smart_guides = value; }
+                if let Some(value) = snap_grids { state.view_options.snap_grids = value; }
+                if let Some(value) = show_rulers { state.view_options.show_rulers = value; }
+                if let Some(value) = show_layout_grids { state.view_options.show_layout_grids = value; }
+            }
             Command::SetCamera { x, y, zoom } => {
                 require([x, y, zoom].into_iter().all(f64::is_finite), "camera")?;
                 state.camera = Camera::new(x, y, zoom);
@@ -329,7 +336,13 @@ impl Draft {
                         state.viewport.width > 0. && state.viewport.height > 0.,
                         "viewport",
                     )?;
-                    state.camera = Camera::zoom_to_fit(r, state.viewport);
+                    let inset = if state.view_options.show_rulers { 20. } else { 0. };
+                    state.camera = Camera::zoom_to_fit(r, Viewport {
+                        width: (state.viewport.width - inset).max(0.),
+                        height: (state.viewport.height - inset).max(0.),
+                    });
+                    state.camera.x += inset;
+                    state.camera.y += inset;
                 }
             }
             Command::SetLayerExpanded { ids, expanded } => {
@@ -1380,9 +1393,11 @@ impl Session {
                         }
                         Command::RenamePage { id, .. }
                         | Command::ReorderPage { id, .. }
+                        | Command::SetPageGuides { id, .. }
                         | Command::SetPageBackground { id, .. } => Some(id.clone()),
                         Command::UpdateNode { id, .. }
                         | Command::EditText { id, .. }
+                        | Command::SetLayoutGrids { id, .. }
                         | Command::SetEffects { id, .. }
                         | Command::EditPaint { id, .. }
                         | Command::EditPath { id, .. } => doc.node_page(id).map(str::to_owned),

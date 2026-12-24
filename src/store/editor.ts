@@ -45,7 +45,13 @@ export type Effect = { id: string; visible: boolean } & (
   | { kind: "drop_shadow" | "inner_shadow"; shadow: Shadow }
   | { kind: "layer_blur" | "background_blur"; blur: Blur }
 );
+export type LayoutGrid = { id: string; visible: boolean; color: string } & (
+  | { kind: "uniform"; size: number; offset: number }
+  | { kind: "columns" | "rows"; count: number; gutter: number; margin: number;
+      align: "start" | "center" | "end" | "stretch"; size: number | null }
+);
 export type Node = {
+  layout_grids?: LayoutGrid[];
   component?: string | { description: string };
   source?: string;
   layout?: AutoLayout | null;

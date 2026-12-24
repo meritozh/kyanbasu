@@ -182,6 +182,15 @@ pub enum Command {
     DeletePage {
         id: PageId,
     },
+    SetLayoutGrids { id: NodeId, grids: Vec<crate::LayoutGrid> },
+    SetPageGuides { id: PageId, guides: Vec<crate::RulerGuide> },
+    SetViewOptions {
+        snapping: Option<bool>,
+        smart_guides: Option<bool>,
+        snap_grids: Option<bool>,
+        show_rulers: Option<bool>,
+        show_layout_grids: Option<bool>,
+    },
     SetPageBackground {
         id: PageId,
         color: Option<String>,
@@ -358,6 +367,7 @@ impl Command {
             self,
             Self::SetSelection { .. }
                 | Self::SetHover { .. }
+                | Self::SetViewOptions { .. }
                 | Self::SetCamera { .. }
                 | Self::ZoomToFit { .. }
                 | Self::SetViewportSize { .. }

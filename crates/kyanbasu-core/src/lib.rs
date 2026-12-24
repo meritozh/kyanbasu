@@ -29,6 +29,8 @@ mod pages;
 mod paint_edit;
 mod path;
 mod session;
+mod snap;
+pub use snap::*;
 mod snapshot;
 mod text;
 mod tools;

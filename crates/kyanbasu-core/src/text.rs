@@ -301,3 +301,27 @@ impl TextService {
         })
     }
 }
+
+/// Shape the fixed numeric repertoire once. The renderer reuses these glyphs
+/// in tabular cells, so camera movement never creates new layout cache keys.
+pub fn overlay_numbers(fonts: &FontRegistry) -> Arc<TextLayout> {
+    let node = Node {
+        id: String::new(),
+        parent: None,
+        rev: 0,
+        props: crate::NodeInit {
+            kind: NodeKind::Text {
+                content: "0123456789.-".into(),
+                font_family: "Inter".into(),
+                font_size: 10.,
+                font_weight: 400,
+                line_height: None,
+                letter_spacing: 0.,
+                align: TextAlign::Left,
+                sizing: crate::TextSizing::AutoWidth,
+            },
+            ..Default::default()
+        },
+    };
+    TextService::new().layout(&node, 1., fonts).unwrap()
+}

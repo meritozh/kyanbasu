@@ -8,7 +8,7 @@ import {
   instanceOwner, resetOverrides, selectedMain, targetMain,
   applyPath, canApplyPath, pathActions,
   canEdit, inlineInput, chooseImage, editImage, patchSelection, type ImagePaint, type Effect, type Shadow,
-  hasLayoutParent, type AutoLayout, type Constraint,
+  hasLayoutParent, type AutoLayout, type Constraint, type LayoutGrid,
   canGroup,
   canUngroup,
   docMeta, pages, activePage, dispatch, canGoToMain,
@@ -176,6 +176,71 @@ function FrameLayout() {
       </If>
     </Section>
   );
+}
+
+function LayoutGrids() {
+  function change(edit: (grids: LayoutGrid[]) => void) {
+    const id = nodes()[0]?.id;
+    if (!canEdit() || !id) return;
+    const frame = Kyanbasu.node(id) as Node | null;
+    if (frame?.kind !== "frame") return;
+    const grids = [...(frame.layout_grids ?? [])];
+    edit(grids);
+    dispatch({ type: "set_layout_grids", id, grids });
+  }
+  function add(kind: LayoutGrid["kind"]) {
+    const base = { id: randomUUID(), visible: true, color: "#ff00001a" };
+    change((grids) => grids.push(kind === "uniform"
+      ? { ...base, kind, size: 10, offset: 0 }
+      : { ...base, kind, count: 4, gutter: 8, margin: 8, align: "stretch", size: null }));
+  }
+  return <Section title="Layout Grids">
+    <Each of={nodes()[0]?.layout_grids ?? []} key={(grid) => grid.id}>{(grid) => {
+      const label = () => displayName(grid().kind);
+      const bands = () => {
+        const g = grid();
+        return g.kind === "uniform" ? undefined : g;
+      };
+      const offset = () => { const g = grid(); return g.kind === "uniform" ? g.offset : undefined; };
+      function update(patch?: Partial<LayoutGrid>) {
+        change((grids) => {
+          const i = grids.findIndex((g) => g.id === grid().id);
+          if (i < 0) return;
+          if (patch) Object.assign(grids[i], patch);
+          else grids.splice(i, 1);
+        });
+      }
+      return <View class="gap-2">
+        <View class="flex-row gap-1 items-center">
+          <Text class="flex-1 text-xs text-foreground">{label()}</Text>
+          <Action variant="compact" icon={grid().visible ? "visible" : "hidden"}
+            label={label() + " visible"} disabled={!canEdit()} onPress={() => update({ visible: !grid().visible })} />
+          <Action variant="compact" icon="remove" label={"Remove " + label()} disabled={!canEdit()} onPress={() => update()} />
+        </View>
+        <If when={bands()}>{(band) => <>
+          <Numeric label="Count" value={band().count} commit={(count) => update({ count })} />
+          <View class="flex-row gap-2">
+            <Numeric label="Gutter" value={band().gutter} commit={(gutter) => update({ gutter })} />
+            <Numeric label="Margin" value={band().margin} commit={(margin) => update({ margin })} />
+          </View>
+          <Choices options={["Start", "Center", "End", "Stretch"]} value={title(band().align)}
+            onChoose={(value) => update({ align: value.toLowerCase() as ReturnType<typeof band>["align"],
+              size: value === "Stretch" ? null : band().size ?? 10 })} />
+        </>}</If>
+        <If when={bands()?.align !== "stretch"}>
+          <Numeric label="Grid size" value={grid().size ?? undefined} commit={(size) => update({ size })} />
+        </If>
+        <If when={grid().kind === "uniform"}>
+          <Numeric label="Offset" value={offset()} commit={(offset) => update({ offset })} />
+        </If>
+        <Color label="Grid color" value={grid().color} commit={(color) => update({ color })} />
+      </View>;
+    }}</Each>
+    <Each of={["uniform", "columns", "rows"] as const}>{(kind) =>
+      <Action label={"Add " + displayName(kind())} variant="layer" icon="add"
+        disabled={!canEdit()} onPress={() => add(kind())} />
+    }</Each>
+  </Section>;
 }
 
 function Constraints() {
@@ -605,6 +670,7 @@ function Properties() {
       <Components />
       <If when={nodes().length === 1}>
         <If when={nodes()[0]?.kind === "frame" || nodes()[0]?.kind === "instance"}><FrameLayout /></If>
+        <If when={nodes()[0]?.kind === "frame"}><LayoutGrids /></If>
         <Sizing />
       </If>
       <Constraints />

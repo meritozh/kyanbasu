@@ -1094,3 +1094,5 @@ fn inactive_page_viewport_has_its_own_background() {
     assert!(buf.chunks_exact(4).all(|pixel| pixel == [0, 255, 0, 255]));
     assert_eq!(s.editor_state().active_page, "p1");
 }
+
+mod guides;

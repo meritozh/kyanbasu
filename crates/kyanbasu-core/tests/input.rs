@@ -1170,6 +1170,7 @@ fn flow_drag_previews_without_mutation_then_reorders_once() {
             down(&s, x, y, false);
             drag(&s, u, v);
             let (p, q) = s.snapshot().overlay.insertion_bar.unwrap();
+            assert!(s.snapshot().overlay.snap.guides.is_empty());
             assert_eq!((p.x - q.x).abs() < 0.001, u == 110.);
             assert_eq!(order(), ["a", "b"]);
             if cancel {
@@ -1385,4 +1386,89 @@ fn group_resize_releases_changed_fill_axis_and_undo_restores_it() {
     undo(&s);
     assert_eq!(s.node("g").unwrap().node.layout_sizing.horizontal, SizingMode::Fill);
     assert_eq!(s.node("a").unwrap().node.width, 200.);
+}
+
+#[test]
+fn ruler_drag_preview_commit_move_delete_and_viewer_gate() {
+    let s = Session::new();
+    let options = |show| Command::SetViewOptions {
+        show_rulers: Some(show), show_layout_grids: Some(show),
+        snapping: None, smart_guides: None, snap_grids: None,
+    };
+    s.dispatch(Origin::Ui, vec![options(true)], None).unwrap();
+    assert!(!s.history().can_undo);
+    down(&s, 60., 10., false);
+    drag(&s, 65., 90.);
+    assert!(s.snapshot().active_page().guides.is_empty());
+    assert_eq!(s.snapshot().overlay.page_guides[0].position, 90.);
+    up(&s, 65., 90.);
+    let guide = s.snapshot().active_page().guides[0].clone();
+    assert_eq!(guide.axis, Axis::Horizontal);
+    down(&s, 80., 90., false);
+    up(&s, 80., 110.);
+    assert_eq!(s.snapshot().active_page().guides[0].id, guide.id);
+    assert_eq!(s.snapshot().active_page().guides[0].position, 110.);
+    down(&s, 80., 110., false);
+    up(&s, 80., 10.);
+    assert!(s.snapshot().active_page().guides.is_empty());
+    undo(&s);
+    assert_eq!(s.snapshot().active_page().guides[0].position, 110.);
+    undo(&s);
+    assert_eq!(s.snapshot().active_page().guides, [guide]);
+    undo(&s);
+    assert!(s.snapshot().active_page().guides.is_empty());
+    assert!(!s.history().can_undo);
+    acquire(&s);
+    let before = s.snapshot();
+    s.dispatch(Origin::Ui, vec![options(false)], None).unwrap();
+    assert!(!s.editor_state().view_options.show_rulers);
+    assert_eq!(s.snapshot().rev, before.rev);
+    for cmd in [
+        Command::SetPageGuides { id:"p1".into(), guides:vec![] },
+        Command::SetLayoutGrids { id:"f".into(), grids:vec![] },
+    ] {
+        assert!(matches!(s.dispatch(Origin::Ui, vec![cmd], None).unwrap_err().kind, ErrorKind::AgentWorking { .. }));
+    }
+}
+
+#[test]
+fn ruler_fit_and_cmd_bypass_after_press() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"a","node":{"kind":"rectangle","width":100,"height":100}},
+        {"type":"set_page_guides","id":"p1","guides":[{"id":"g","axis":"vertical","position":150}]},
+        {"type":"set_view_options","show_rulers":true}
+    ]));
+    down(&s, 50., 50., false);
+    drag(&s, 97., 50.);
+    assert_eq!(s.node("a").unwrap().bounds.x, 50.);
+    assert!(!s.snapshot().overlay.snap.guides.is_empty());
+    send(&s, PointerMove { x:97., y:50., modifiers:Modifiers { meta:true, ..Default::default() } });
+    assert!(s.snapshot().overlay.snap.guides.is_empty());
+    up(&s, 97., 50.);
+    assert_eq!(s.node("a").unwrap().bounds.x, 47.);
+    s.dispatch(Origin::Ui, vec![Command::SetViewportSize { width:220., height:220. }, Command::ZoomToFit { ids:None }], None).unwrap();
+    assert_eq!(s.snapshot().camera, Camera::new(-74., 20., 2.));
+}
+
+#[test]
+fn grid_snap_projects_into_rotated_frame_and_validates_replacements() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"f","node":{"kind":"frame","width":300,"height":300,"rotation":30}},
+        {"type":"create_node","parent":"f","id":"a","node":{"kind":"rectangle","x":35,"y":60,"width":20,"height":20}},
+        {"type":"set_layout_grids","id":"f","grids":[{"kind":"uniform","id":"g","offset":0,"size":100,"visible":true,"color":"#ff00001a"}]},
+        {"type":"set_view_options","snapping":false}
+    ]));
+    let delta = |x| Affine::rotate_deg(30.).apply(Point { x, y:0. });
+    let query = || s.snapshot().query_snap(&["a".into()], delta(42.), None, None).unwrap();
+    let result = query();
+    assert!((result.delta.x - delta(45.).x).abs() < 1e-8);
+    assert!((result.delta.y - delta(45.).y).abs() < 1e-8);
+    assert_eq!(result.guides.len(), 1);
+    let before = s.snapshot();
+    let mut grids = before.document.nodes["f"].layout_grids.clone();
+    grids.push(grids[0].clone());
+    assert!(s.dispatch(Origin::Ui, vec![Command::SetLayoutGrids { id:"f".into(), grids }], None).is_err());
+    assert_eq!(before.rev, s.snapshot().rev);
+    s.dispatch(Origin::Ui, vec![serde_json::from_value(serde_json::json!({"type":"set_view_options","show_layout_grids":false})).unwrap()], None).unwrap();
+    assert_eq!(query().delta, delta(42.));
 }

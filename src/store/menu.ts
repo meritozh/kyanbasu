@@ -1,10 +1,10 @@
 import { textInputFocused } from "./focus";
 import { cancelInlineSelection } from "./inline";
-import { effect } from "nsh";
+import { computed, effect } from "nsh";
 import { Menu, type MenuItem, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
 import {
-  createComponent, createInstance, detachInstance, eligibleComponent, goToMain, instanceTargets,
+  toolCamera, createComponent, createInstance, detachInstance, eligibleComponent, goToMain, instanceTargets,
   resetOverrides, selectedInstances, selectedMain, canGoToMain,
   copyCanvas, pasteCanvas, chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineInput, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
@@ -59,10 +59,21 @@ export function stackingItems(ids: string[]): MenuItem[] {
 }
 
 export function installMenu() {
-  effect(() => Menu.setApplicationMenu(applicationMenu(selection)));
+  // Pan and zoom publish the same signal. Rebuild the native menu only for option changes.
+  const options = computed(() => toolCamera(), {
+    equals: (a, b) => a.showRulers === b.showRulers && a.showLayoutGrids === b.showLayoutGrids &&
+      a.snapping === b.snapping && a.smartGuides === b.smartGuides && a.snapGrids === b.snapGrids,
+  });
+  effect(() => Menu.setApplicationMenu(applicationMenu(selection, options())));
 }
 
-export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
+export function applicationMenu(selectedIds: () => string[], view = toolCamera()): MenuItem[] {
+  function toggle(label: string, key: string, checked: boolean, shortcut?: string): MenuItem {
+    return {
+      label, checked, shortcut: textInputFocused() || inlineInput().id ? undefined : shortcut,
+      onSelect: () => dispatch({ type: "set_view_options", [key]: !checked }),
+    };
+  }
   const disabled = !canEdit() || !selectedIds().length;
   const clipboard: MenuItem[] = textInputFocused() || inlineInput().id ? [
     { role: "cut" }, { role: "copy" }, { role: "paste" },
@@ -113,6 +124,17 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
               Kyanbasu.textInput(id, { start: 0, end: value.length });
             },
           } : { label: "Select All", disabled: !canEdit(), onSelect: () => dispatch({ type: "input", event: { type: "key", key: "a", down: true, modifiers: { meta: true } } }) },
+        ],
+      },
+      {
+        label: "View",
+        submenu: [
+          toggle("Rulers", "show_rulers", view.showRulers, "shift+r"),
+          toggle("Layout Grids", "show_layout_grids", view.showLayoutGrids, "ctrl+g"),
+          { type: "separator" },
+          toggle("Snap to Geometry", "snapping", view.snapping),
+          toggle("Smart Guides", "smart_guides", view.smartGuides),
+          toggle("Snap to Grids", "snap_grids", view.snapGrids),
         ],
       },
       {

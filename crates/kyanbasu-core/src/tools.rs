@@ -45,6 +45,7 @@ struct Drag {
 enum Action {
     Point(PointTarget),
     Pan,
+    Guide { page: PageId, guide: RulerGuide, remove: bool },
     Marquee {
         start_world: Point,
         current_world: Point,
@@ -60,11 +61,17 @@ enum Action {
         multi: bool,
     },
     Draw {
+        #[serde(skip)]
+        #[schemars(skip)]
+        snap: SnapDrag,
         tool: Tool,
         parent: Option<NodeId>,
         preview: Option<Rect>,
     },
     Transform {
+        #[serde(skip)]
+        #[schemars(skip)]
+        snap: SnapDrag,
         nodes: Vec<Target>,
         #[serde(skip)]
         #[schemars(skip)]
@@ -103,6 +110,19 @@ struct RotateTarget {
 }
 
 impl InputState {
+    pub(crate) fn snap_preview(&self) -> SnapResult {
+        match self.drag.as_ref().map(|d| &d.action) {
+            Some(Action::Draw { snap, .. } | Action::Transform { snap, .. }) => snap.result.clone(),
+            _ => SnapResult::default(),
+        }
+    }
+    pub(crate) fn guide_preview(&self, page: &Page) -> Vec<RulerGuide> {
+        let mut guides = page.guides.clone();
+        if let Some(Action::Guide { guide, remove, .. }) = self.drag.as_ref().map(|d| &d.action) {
+            update_guide(&mut guides, guide, *remove);
+        }
+        guides
+    }
     pub(crate) fn insertion_bar(&self) -> Option<(Point, Point)> {
         match &self.drag.as_ref()?.action {
             Action::Transform { insertion_bar, .. } => *insertion_bar,
@@ -150,7 +170,7 @@ impl EditorState {
             return Default;
         }
         match self.input.drag.as_ref().map(|d| &d.action) {
-            Some(Action::Point(_)) => Move,
+            Some(Action::Point(_) | Action::Guide { .. }) => Move,
             Some(Action::Pan) => Grabbing,
             Some(Action::Marquee { .. }) => Crosshair,
             Some(Action::Draw { .. }) => Crosshair,
@@ -462,6 +482,28 @@ impl EditorState {
         } else {
             self.tool
         };
+        let page = doc.page(&self.active_page)?;
+        if self.view_options.show_rulers {
+            let guide = if start.y < 20. || start.x < 20. {
+                Some(RulerGuide {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    axis: if start.y < 20. { Axis::Horizontal } else { Axis::Vertical },
+                    position: 0.,
+                })
+            } else if tool == Tool::Select {
+                page.guides.iter().rev().find(|g| {
+                    (guide_position(g.axis, p) - g.position).abs() * self.camera.zoom <= 3.
+                }).cloned()
+            } else { None };
+            if let Some(guide) = guide {
+                self.input.drag = Some(Drag {
+                    start, last: start, camera: self.camera,
+                    action: Action::Guide { page: page.id.clone(), guide, remove: start.y < 20. || start.x < 20. },
+                });
+                out.push(Command::BeginGesture { label: "Ruler Guide".into() });
+                return Ok(());
+            }
+        }
         let (label, action) = match tool {
             Tool::Pen => {
                 self.input.pen_down = Some(p);
@@ -487,6 +529,8 @@ impl EditorState {
             Tool::Frame | Tool::Rectangle | Tool::Ellipse => (
                 "Create",
                 Action::Draw {
+                    snap: SnapDrag::new(doc, page, scene, &[], scene.frame_at(p).as_deref(),
+                        Rect { x:p.x, y:p.y, ..Default::default() }, Some(Handle::BottomRight), self.view_options, self.camera.zoom),
                     tool,
                     parent: scene.frame_at(p),
                     preview: None,
@@ -597,6 +641,7 @@ impl EditorState {
                 (
                     if handle.is_some() { "Resize" } else { "Move" },
                     Action::Transform {
+                        snap: SnapDrag::new(doc, page, scene, &top_ids, None, bounds, handle, self.view_options, self.camera.zoom),
                         nodes,
                         box_transform: box_bounds.transform,
                         box_size: box_bounds.size,
@@ -643,6 +688,19 @@ fn resize_targets(doc: &Document, id: &NodeId, out: &mut Vec<NodeId>) {
         }
     } else {
         out.push(id.clone());
+    }
+}
+
+fn guide_position(axis: Axis, p: Point) -> f64 {
+    if axis == Axis::Horizontal { p.y } else { p.x }
+}
+fn update_guide(guides: &mut Vec<RulerGuide>, guide: &RulerGuide, remove: bool) {
+    if remove {
+        guides.retain(|g| g.id != guide.id);
+    } else if let Some(g) = guides.iter_mut().find(|g| g.id == guide.id) {
+        *g = guide.clone();
+    } else {
+        guides.push(guide.clone());
     }
 }
 
@@ -711,11 +769,25 @@ impl Drag {
                     out.push(Command::UpdateNode { ignore_constraints: false, id: target.id.clone(), patch: NodePatch { x: free.then_some(local.x - target.size.0 / 2.), y: free.then_some(local.y - target.size.1 / 2.), rotation: Some(target.rotation + turn * target.parent_inv.det().signum()), ..Default::default() } });
                 }
             }
+            Action::Guide { page, guide, remove } => {
+                if dx == 0. && dy == 0. && end { return Ok(()); }
+                *remove = p.x < 20. || p.y < 20.;
+                guide.position = guide_position(guide.axis, self.camera.view_to_world(p));
+                if end {
+                    let original = &doc.page(page)?.guides;
+                    let mut guides = original.clone();
+                    update_guide(&mut guides, guide, *remove);
+                    if guides != *original {
+                        out.push(Command::SetPageGuides { id: page.clone(), guides });
+                    }
+                }
+            }
             Action::Draw {
-                tool,
+                snap, tool,
                 parent,
                 preview,
             } => {
+                let Point { x, y } = snap.update(x, y, meta);
                 let a = self.camera.view_to_world(self.start);
                 let rect = Rect {
                     x: a.x + x.min(0.),
@@ -729,7 +801,7 @@ impl Drag {
                 }
             }
             Action::Transform {
-                nodes,
+                snap, nodes,
                 box_transform,
                 box_size,
                 handle,
@@ -767,6 +839,7 @@ impl Drag {
                     }
                     return Ok(());
                 }
+                let Point { x, y } = snap.update(x, y, meta);
                 if let Some(h) = *handle
                     && h != Handle::Rotate
                     && nodes.len() == 1 && nodes[0].transform == *box_transform && nodes[0].size == *box_size
@@ -942,7 +1015,7 @@ fn rotated_resize_patch(
 }
 
 // Quantize the actual world-space handle direction, including ancestor reflections.
-fn cursor_handle(handle: Handle, transform: Affine) -> Handle {
+pub(crate) fn cursor_handle(handle: Handle, transform: Affine) -> Handle {
     use Handle::*;
     if handle == Rotate { return Rotate; }
     let (x, y) = handle_sign(handle);
@@ -951,7 +1024,7 @@ fn cursor_handle(handle: Handle, transform: Affine) -> Handle {
     [Right, BottomRight, Bottom, BottomLeft, Left, TopLeft, Top, TopRight][octant.rem_euclid(8) as usize]
 }
 
-fn handle_sign(handle: Handle) -> (f64, f64) {
+pub(crate) fn handle_sign(handle: Handle) -> (f64, f64) {
     match handle {
         Handle::TopLeft => (-1., -1.), Handle::Top => (0., -1.), Handle::TopRight => (1., -1.),
         Handle::Right => (1., 0.), Handle::BottomRight => (1., 1.), Handle::Bottom => (0., 1.),

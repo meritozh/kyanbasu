@@ -121,7 +121,7 @@ fn card() -> Value {
 async fn exercise(path: &Path, session: &Session) {
     let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
     let tools = service.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 19);
     let import = tools.iter().find(|t| t.name == "import_image").unwrap();
     for key in ["data", "path", "name", "parent", "page", "x", "y"] {
         assert!(import.input_schema["properties"][key].is_object());
@@ -147,6 +147,7 @@ async fn exercise(path: &Path, session: &Session) {
     let dispatch = tools.iter().find(|t| t.name == "dispatch").unwrap();
     let schema = serde_json::to_string(&dispatch.input_schema).unwrap();
     for command in [
+        "set_layout_grids", "set_page_guides", "set_view_options",
         "bring_to_front", "bring_forward", "send_backward", "send_to_back",
         "create_component", "create_instance", "detach_instance", "reset_overrides",
         "create_node", "rotate_nodes", "flip_nodes", "set_constraints", "ignore_constraints", "group_nodes", "ungroup_nodes", "align_nodes",
@@ -594,6 +595,15 @@ async fn exercise(path: &Path, session: &Session) {
         ok(&client, "get_editor_state", json!({})).await["active_page"],
         active
     );
+    let grids = json!([{"kind":"uniform","id":"grid","size":8,"offset":0,"color":"#ff00001a","visible":true}]);
+    let guides = json!([{"id":"guide","axis":"vertical","position":100.0}]);
+    ok(&client, "dispatch", json!({"commands":[
+        {"type":"set_layout_grids","id":"card","grids":grids},
+        {"type":"set_page_guides","id":"other","guides":guides},
+        {"type":"set_view_options","show_rulers":true,"snapping":true,"smart_guides":true}
+    ]})).await;
+    assert_eq!(ok(&client, "get_node", json!({"id":"card"})).await["layout_grids"][0]["id"], "grid");
+    assert_eq!(ok(&client, "list_pages", json!({})).await["pages"][1]["guides"], guides);
     image_roundtrip(&client, path.with_extension("images.kyan")).await;
 
     let (stdin, input) = duplex(256);
@@ -609,6 +619,31 @@ async fn exercise(path: &Path, session: &Session) {
         ok(&other, "get_node", json!({"id":"dot"})).await["bounds"]["x"],
         82.
     );
+    // A second client can preview an inactive page without taking control.
+    let before = ok(&other, "get_editor_state", json!({})).await;
+    assert_eq!(before["view_options"]["show_rulers"], true);
+    let proposal = ok(&other, "query_snap", json!({
+        "page":"other","ids":["remote"],"delta":{"x":76,"y":0},"zoom":1
+    })).await;
+    assert_eq!(proposal["delta"]["x"], 79.);
+    assert!(!proposal["guides"].as_array().unwrap().is_empty());
+    assert_eq!(proposal["spacing"], json!([]));
+    let precise = ok(&other, "query_snap", json!({
+        "page":"other","ids":["remote"],"delta":{"x":76,"y":0},"handle":"right","zoom":2
+    })).await;
+    assert_eq!(precise["delta"]["x"], 76.);
+    assert_eq!(precise["guides"], json!([]));
+    error(&other, "query_snap", json!({
+        "page":"missing","ids":["remote"],"delta":{"x":0,"y":0}
+    })).await;
+    for command in [
+        json!({"type":"set_layout_grids","id":"card","grids":[]}),
+        json!({"type":"set_page_guides","id":"other","guides":[]}),
+    ] {
+        let denied = error(&other, "dispatch", json!({"commands":[command]})).await;
+        assert_eq!(denied["kind"]["agent_working"]["agent"]["id"], owner["id"]);
+    }
+    assert_eq!(ok(&other, "get_editor_state", json!({})).await, before);
     let blocked = error(&other, "begin_work", json!({})).await;
     assert_eq!(blocked["kind"]["agent_working"]["agent"]["id"], owner["id"]);
     let region = json!({"type":"node","id":"card"});
@@ -845,6 +880,8 @@ async fn image_roundtrip(client: &Client<'_>, file: PathBuf) {
         .unwrap();
     let snapshot = fresh.snapshot();
     assert_eq!(snapshot.document.version, 7);
+    assert_eq!(snapshot.list_pages()["pages"][1]["guides"][0]["position"], 100.);
+    assert_eq!(snapshot.document.nodes["card"].layout_grids.len(), 1);
     let mut exporter = Offscreen::new(fresh.fonts());
     for (id, original) in exports {
         let reopened = exporter

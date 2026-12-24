@@ -2,7 +2,7 @@ use base64::prelude::*;
 use kyanbasu_core::{
     AgentKind, AgentRef, Changes, Command, Controller, DispatchError, DispatchOk, DocMeta,
     EditorState, ErrorKind, History, Hit, InputEvent, NodeFilter, NodeInfo, Origin, Point, Session,
-    ImportImage, ImportedImage, Space,
+    Handle, ImportImage, ImportedImage, RulerGuide, SnapResult, Space,
 };
 use kyanbasu_render::{Offscreen, Region};
 use rmcp::{
@@ -40,6 +40,7 @@ struct PageSummary {
     id: String,
     name: String,
     background: Option<String>,
+    guides: Vec<RulerGuide>,
     root_count: usize,
     node_count: usize,
 }
@@ -53,6 +54,15 @@ struct DocumentTree {
     version: u32,
     rev: u64,
     children: Vec<serde_json::Map<String, Value>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SnapRequest {
+    page: Option<String>,
+    ids: Vec<String>,
+    delta: Point,
+    handle: Option<Handle>,
+    zoom: Option<f64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -340,6 +350,16 @@ impl Agent {
         }
     }
 
+    /// Preview a world-space move or resize with snapping. Leaves the editor unchanged.
+    #[tool(output_schema = schema_for_output::<SnapResult>())]
+    async fn query_snap(&self, Parameters(p): Parameters<SnapRequest>) -> CallToolResult {
+        self.run(move |c| {
+            let snapshot = c.session.page_snapshot(p.page.as_deref())?;
+            snapshot.query_snap(&p.ids, p.delta, p.handle, p.zoom)
+        })
+        .await
+    }
+
     /// Copy a selection to a portable KYAN/1 fragment without touching the system clipboard.
     #[tool(output_schema = schema_for_output::<Copied>())]
     fn copy_nodes(&self, Parameters(p): Parameters<CopyRequest>) -> CallToolResult {
@@ -396,7 +416,7 @@ impl Agent {
         self.apply(vec![Command::Redo], None, None).await
     }
 
-    /// Read control, selection, tool, camera, gesture, history and file state at one revision.
+    /// Read control, selection, tool, camera, view options, gesture, history and file state at one revision.
     #[tool]
     fn get_editor_state(&self) -> Json<Editor> {
         let s = self.connection.session.snapshot();

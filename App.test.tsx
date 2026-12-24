@@ -1184,3 +1184,53 @@ test("effect rows keep IDs through edits, reorder, visibility and undo", async (
   await app.press("label:Normal");
   expect(node("g").blend_mode).toBe("normal");
 });
+
+test("Frame grid edits preserve IDs and are disabled for viewers", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 2000 });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "frame" } },
+    { type: "set_selection", ids: ["box"] });
+  await app.waitFor("label:Add Uniform");
+  for (const kind of ["Uniform", "Columns", "Rows"]) {
+    await app.press("label:Add " + kind);
+    const grid = node().layout_grids![0];
+    expect(grid.kind).toBe(kind.toLowerCase());
+    if (kind === "Uniform") await change(app, "Offset", "-2");
+    else {
+      await change(app, "Count", "8");
+      await app.press("label:End");
+    }
+    await change(app, "Grid size", "12");
+    await app.press("label:" + kind + " visible");
+    expect(node().layout_grids).toEqual([{ ...grid, size: 12, visible: false,
+      ...(kind === "Uniform" ? { offset: -2 } : { count: 8, align: "end" }) }]);
+    await app.press("label:Remove " + kind);
+    expect(node().layout_grids).toEqual([]);
+  }
+  await app.press("label:Add Uniform");
+  expect(Kyanbasu.testAcquire("Grid test")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Add Uniform", "Add Columns", "Add Rows", "Uniform visible", "Remove Uniform"])
+    expect(app.enabled("label:" + label)).toBe(false);
+  await app.press("label:Stop >> nth=0");
+});
+
+test("Frame grid edits remain separate from viewer View toggles", async () => {
+  const app = await open("./tests/MenuProbe.tsx", { platform: "macos" });
+  dispatch({ type: "new_document" });
+  expect(Kyanbasu.testAcquire("View test")).toBe(true);
+  await app.waitFor("viewer 0");
+  for (const label of ["Rulers", "Layout Grids", "Snap to Geometry", "Smart Guides", "Snap to Grids"]) {
+    const path = "View > " + label;
+    const item = () => app.menu()!.find((entry) => entry.label === path)!;
+    await app.rightClick("id:probe");
+    const before = item().checked;
+    expect(item().disabled).toBe(false);
+    await app.chooseMenuItem(path);
+    await app.rightClick("id:probe");
+    expect(item().checked).toBe(!before);
+    await app.chooseMenuItem(path);
+  }
+  Kyanbasu.stop();
+  await app.waitFor("editable 0");
+});
