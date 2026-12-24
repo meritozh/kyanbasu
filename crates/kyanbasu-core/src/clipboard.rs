@@ -261,11 +261,16 @@ impl Prepared {
         }
         doc.invalidate_index();
         let mut detached = 0;
-        for old in order {
-            let mut n = (*tree.nodes[&old]).clone();
-            n.id = map[&old].clone();
+        let mut frozen = HashSet::new();
+        for old in &order {
+            let mut n = (*tree.nodes[old]).clone();
+            n.id = map[old].clone();
             n.rev = rev;
-            let root = n.parent.is_none();
+            // The outer instance owns overrides for its entire materialized tree.
+            let inherited = n.parent.as_ref().is_some_and(|p| frozen.contains(p));
+            if inherited {
+                frozen.insert(old);
+            }
             if let Some(p) = &n.parent {
                 let owner = &doc.nodes[&map[p]];
                 n.parent = Some(owner.id.clone());
@@ -300,13 +305,15 @@ impl Prepared {
                 overrides,
             } = &mut n.props.kind
             {
-                if main(&tree, component) {
+                if !inherited && main(&tree, component) {
                     *component = map[component].clone();
                     *overrides = std::mem::take(overrides)
                         .into_iter()
                         .map(|(k, v)| (map.get(&k).cloned().unwrap_or(k), v))
                         .collect();
-                } else if !same || !main(doc, component) {
+                } else if inherited || !same || !main(doc, component) {
+                    frozen.insert(old);
+                    n.props.source = None;
                     n.props.kind = NodeKind::Frame {
                         children: std::mem::take(children),
                         layout: *layout,
@@ -316,28 +323,32 @@ impl Prepared {
                     detached += 1;
                 }
             }
-            // Normalization inherits rotation unless the change of coordinate
-            // space is recorded as an override on the pasted instance.
-            if root
-                && let NodeKind::Instance {
+            n.validate()?;
+            doc.derived.dirty.nodes.insert(n.id.clone());
+            doc.nodes.insert(n.id.clone(), Arc::new(n));
+        }
+        let ids: Vec<_> = roots.iter().map(|id| map[id].clone()).collect();
+        // A paired main can follow its instance in painter order. Compare
+        // rotations in destination coordinates once both have been inserted.
+        for id in &ids {
+            let n = &doc.nodes[id];
+            if let NodeKind::Instance { component, .. } = &n.kind
+                && (doc.nodes[component].rotation - n.rotation).abs() > 1e-8
+            {
+                let n = Arc::make_mut(doc.nodes.get_mut(id).unwrap());
+                if let NodeKind::Instance {
                     component,
                     overrides,
                     ..
                 } = &mut n.props.kind
-            {
-                let source_rotation = doc.nodes.get(component).map(|m| m.rotation);
-                if source_rotation.is_some_and(|r| (r - n.props.rotation).abs() > 1e-8) {
+                {
                     overrides
                         .entry(component.clone())
                         .or_default()
                         .insert(OverrideField::Rotation);
                 }
             }
-            n.validate()?;
-            doc.derived.dirty.nodes.insert(n.id.clone());
-            doc.nodes.insert(n.id.clone(), Arc::new(n));
         }
-        let ids: Vec<_> = roots.iter().map(|id| map[id].clone()).collect();
         doc.siblings(dest, parent.as_deref(), rev)
             .extend(ids.clone());
         doc.validate()?;

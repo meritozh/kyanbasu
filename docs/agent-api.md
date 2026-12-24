@@ -1,6 +1,6 @@
 # Kyanbasu agent API
 
-The running app serves 16 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
+The running app serves 18 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/tools.rs`,
 `crates/kyanbasu-core/src/{command,components,image,layout,model,snapshot,session}.rs`. The tool list and the example flows below are
@@ -262,7 +262,8 @@ fresh IDs, selects the pasted roots on the destination page and supports undo. S
 from its original position. With neither, same-page copies advance by 16 points per
 axis per paste. Other pages and documents use the viewport center. Instances reconnect
 to a copied main or an existing same-document main. Otherwise they become editable
-frames with resolved appearance. The batch result counts these in `detached_count`.
+frames with resolved appearance. Nested instances under a detached instance also
+become frames, even if their mains were copied. Each conversion adds one to `detached_count`.
 Invalid trees, depth above 48, malformed data or image hash mismatches reject the batch.
 
 For `create_node`, `create_instance`, `move_nodes`, `paste_nodes` and `import_image`, an omitted parent targets the specified page or the active page. A parent implies its own page. An explicit conflicting page fails validation. Instance links stay live across pages. Use `dispatch` for page commands, including from `--cli call dispatch`.
@@ -354,8 +355,8 @@ original paths. Older v1–v5 files migrate on open.
 
 Validation paths include `image` for neither or both sources (or an unknown/malformed hash),
 `image.format` for unsupported formats, `image.size` above 32 MiB of file bytes, `image.data`
-for bad base64, corrupt or indexed PNG data, or oversized JPEG headers (> 8192 pixels), and
-`image.dimensions` for PNG or decoded dimensions outside 1–8192 pixels per side. File read
+for bad base64 or corrupt or indexed PNG data, and
+`image.dimensions` for PNG or JPEG header dimensions or decoded dimensions outside 1–8192 pixels per side. File read
 errors return `io`. Control errors follow the same rules as `dispatch`.
 
 To reuse the image, substitute the returned hash and node ID in this subsequent `dispatch` batch.
@@ -702,7 +703,7 @@ For validation failures, inspect `error.kind.validation.path`.
 | `image`, `image.hash` | Invalid image reference, missing blob or embedded bytes that do not match their hash. |
 | `image.opacity`, `image.transform` | Opacity outside 0–1 or non-finite transform entries. |
 | `image.size`, `image.dimensions` | Encoded image exceeds 32 MiB or dimensions fall outside 1–8192 pixels per side. |
-| `image.format`, `image.data` | Unsupported format (only PNG and JPEG), invalid base64, corrupt or indexed PNG data, or oversized JPEG header (> 8192 pixels). |
+| `image.format`, `image.data` | Unsupported format (only PNG and JPEG), invalid base64, or corrupt or indexed PNG data. |
 | `children` | Direct `create_node` of a group or with populated children. Use `group_nodes` or create children separately. |
 | `id` | Node ID must be 1–64 ASCII alphanumeric, `_` or `-` characters, a text command targeted a non-text node, or `create_component` on a single frame supplied a different `id`. |
 | `ids` | Invalid selection, including duplicate IDs, non-groups for ungroup, non-rectangles/ellipses for `flatten_nodes`, non-instances for `detach_instance`, non-instance/non-descendant targets for `reset_overrides`, or fewer than three nodes for automatic distribution (two with explicit spacing). |

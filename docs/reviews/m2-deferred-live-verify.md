@@ -11,7 +11,7 @@ Headless coverage lives in `App.test.tsx`, the core engine and MCP tests. All li
 ### M2a-7 desktop acceptance
 - [ ] On a disposable copy of `m1d-v5.kyan`, open through File, Save As, inspect schema v6 and reopen. Verify the original fixture is unchanged.
 - [ ] Drag PNG and JPEG files from Finder with both sidebars visible, agent panel open and closed, at 1× and Retina scale with pan and zoom. Check highlight entry/leave, cursor alignment, +24/+24 world-point spacing, one Undo/Redo and mixed invalid drops.
-- [ ] Use Finder Cmd+C on a distinctive photo and paste with Cmd+V. Compare dimensions and pixels to the source to rule out the Finder TIFF icon. Repeat with Paste Here.
+- [ ] Use Finder Cmd+C on a distinctive photo and paste with Cmd+V. Compare dimensions and pixels to the source to rule out the Finder TIFF icon. Repeat with Paste Here. Copy a PDF and a folder separately and verify neither an icon nor filename appears.
 - [ ] Right-click a selected member, another node and background near each window edge. Check Menu.popup placement and clamping, selection, Paste Here, all four Arrange bracket shortcuts and sibling boundaries.
 - [ ] With external MCP/CLI and ACP control, check disabled mutations and drops, context Copy, same-page Go to Main, Stop and restored editing.
 - [ ] Switch between InlineSink, Inspector and canvas while Edit is open and via shortcuts. Check native text edits stay isolated and canvas actions return on blur.
@@ -29,7 +29,7 @@ Headless coverage lives in `App.test.tsx`, the core engine and MCP tests. All li
 - [ ] Collapse and expand Pages, add a page, double-click its name, check focus, Escape, Return and blur. Reorder and duplicate, edit Background, verify page badges and the blocked deletion message. Check the cross-page Go to Main tooltip during agent control and same-page navigation.
 - [ ] Switch pages at unchanged revision. Check background, layers, per-page camera, selection and expansion, idle text commit, IME and gesture refusal. Confirm viewer switching is blocked during agent control.
 - [ ] Edit a main on another page, verify live copies, duplicate internal and external links, try deleting a referenced main page, then detach and delete. Check nearest survivor and global undo/redo navigation.
-- [ ] Copy a selection with an image and an overridden instance. Verify repeated Cmd+V offsets, cross-page centering, cross-document detach, paired main links, undo/redo and failed Cut safety.
+- [ ] Copy a selection with an image and an overridden instance. Verify repeated Cmd+V offsets, cross-page centering, cross-document detach, paired main links with a rotated instance preceding its main, nested overrides under a detached outer instance, undo/redo and failed Cut safety.
 - [ ] Verify native Cmd+X/C/V in inline text, Inspector, page rename and agent input, then canvas shortcuts on blur. Check plain text creates AutoWidth text.
 - [ ] Copy PNG/JPEG files in Finder and verify the actual pictures paste instead of TIFF icons. Check image-only clipboard data and Finder drops.
 - [ ] Check focus-sensitive Edit actions, context menus, stacking order, undo and exclusive agent control.

@@ -950,6 +950,23 @@ mod differential {
         }
     }
 
+    #[test]
+    fn sibling_reflow_resizes_main_and_live_copy() {
+        let (indexed, oracle) = (Session::new(), Session::new());
+        let run = |batch| compare(&indexed, &oracle, batch);
+        run(json!([
+            {"type":"create_node","id":"outer","node":{"kind":"frame","width":300,"layout":{"direction":"horizontal"}}},
+            {"type":"create_node","id":"spacer","parent":"outer","node":{"kind":"rectangle","width":50}},
+            {"type":"create_node","id":"main","parent":"outer","node":{"kind":"frame","layout_sizing":{"horizontal":"fill"},"layout":{"direction":"horizontal"}}},
+            {"type":"create_node","id":"inner","parent":"main","node":{"kind":"rectangle","layout_sizing":{"horizontal":"fill"}}},
+            {"type":"create_component","ids":["main"]},
+            {"type":"create_instance","component":"main","id":"copy","x":0,"y":0}
+        ]));
+        assert_eq!(indexed.node("copy").unwrap().node.width, 250.);
+        run(json!([{"type":"update_node","id":"spacer","patch":{"width":150}}]));
+        assert_eq!(indexed.node("copy").unwrap().node.width, 150.);
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(32))]
         #[test]

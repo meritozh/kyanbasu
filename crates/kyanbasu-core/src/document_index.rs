@@ -35,6 +35,7 @@ pub(crate) struct DocIndex {
 
 #[derive(Debug, Default)]
 pub(crate) struct RootFlags {
+    pub has_component: bool,
     pub has_layout: bool,
     pub has_group: bool,
     pub has_path: bool,
@@ -70,6 +71,13 @@ impl DocIndex {
                             .or_default()
                             .push(id);
                     }
+                    flags.has_component |= matches!(
+                        n.kind,
+                        NodeKind::Frame {
+                            component: Some(_),
+                            ..
+                        }
+                    );
                     flags.has_layout |= n.layout().is_some();
                     flags.has_group |= matches!(n.kind, NodeKind::Group { .. });
                     flags.has_path |= matches!(n.kind, NodeKind::Path { .. });

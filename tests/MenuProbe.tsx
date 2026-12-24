@@ -11,6 +11,7 @@ import { Action } from "../src/ui/Controls";
 function Probe() {
   void Kyanbasu.start();
   const frames: Array<(time: number) => void> = [];
+  const fileResult = signal("");
   const flushed = signal(false);
   const events = inlineEvents(event => Kyanbasu.textInput(inlineInput().id, event), cb => frames.push(cb));
   return (
@@ -19,6 +20,14 @@ function Probe() {
       <Action label="Paste text only" onPress={() => void pasteCanvas({
         readText: () => Clipboard.readText(), readFiles: async () => [], readImage: async () => null,
       })} />
+      <Action label="Paste PDF" onPress={() => {
+        let iconRead = false;
+        void pasteCanvas({
+          readText: async () => "sample.pdf", readFiles: async () => ["file:///sample.pdf"],
+          readImage: async () => { iconRead = true; return null; },
+        }).then(() => fileResult.set(iconRead ? "icon read" : "file ignored"));
+      }} />
+      <Text>{fileResult()}</Text>
       <Action label="Refused cut" onPress={() => void copyCanvas(true, {
         writeText: async () => "failed", readText: async () => "",
       })} />

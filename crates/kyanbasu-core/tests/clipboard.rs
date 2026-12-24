@@ -192,3 +192,57 @@ fn clipboard_copy_cap_counts_utf8_bytes() {
     );
     assert!(s.copy_nodes(&["large".into()]).is_err());
 }
+
+#[test]
+fn detached_outer_freezes_nested_overrides_even_with_copied_inner_main() {
+    let s = fixture();
+    send(
+        &s,
+        json!([
+            {"type":"create_component","ids":["copy"],"id":"outer"},
+            {"type":"create_instance","component":"outer","id":"instance","x":0,"y":0}
+        ]),
+    );
+    let child = |id: &str| s.node(id).unwrap().node.kind.children()[0].clone();
+    let leaf = child(&child("instance"));
+    send(
+        &s,
+        json!([{"type":"update_node","id":leaf,"patch":{"width":17}}]),
+    );
+    let fragment = s.copy_nodes(&["main".into(), "instance".into()]).unwrap();
+    let other = Session::new();
+    let result = other
+        .dispatch(Origin::Ui, vec![paste(&fragment)], None)
+        .unwrap();
+    assert_eq!(result.detached_count, 2);
+    let snap = other.snapshot();
+    let nodes = &snap.document.nodes;
+    let outer = &nodes[&snap.state.selection[1]];
+    let nested = &nodes[&outer.kind.children()[0]];
+    let tile = &nodes[&nested.kind.children()[0]];
+    assert!(matches!(nested.kind, NodeKind::Frame { .. }));
+    assert!(nested.source.is_none() && tile.source.is_none());
+    assert_eq!(tile.width, 17.);
+}
+
+#[test]
+fn paired_instance_before_main_keeps_world_rotation() {
+    let s = fixture();
+    send(
+        &s,
+        json!([
+            {"type":"create_node","id":"frame","node":{"kind":"frame","rotation":30}},
+            {"type":"create_instance","id":"first","parent":"frame","component":"main","x":0,"y":0},
+            {"type":"send_to_back","ids":["frame"]}
+        ]),
+    );
+    let fragment = s.copy_nodes(&["first".into(), "main".into()]).unwrap();
+    let other = Session::new();
+    other
+        .dispatch(Origin::Ui, vec![paste(&fragment)], None)
+        .unwrap();
+    let snap = other.snapshot();
+    let first = &snap.document.nodes[&snap.state.selection[0]];
+    assert!(matches!(first.kind, NodeKind::Instance { .. }));
+    assert!((first.rotation - 30.).abs() < 1e-8);
+}

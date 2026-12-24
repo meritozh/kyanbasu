@@ -308,7 +308,7 @@ pub struct Page {
    - **`Command::PasteNodes { fragment, page?, parent?, at?, offset? }`** (undoable, default-deny gate):
      - Validates strict schema, finite geometry, depth `<= MAX_DEPTH`, node count cap (`<= 10_000`), and image hashes/dimensions (images prepared outside lock via `PreparedImage`!).
      - Allocates fresh `NodeId`s, remaps internal `parent`/`children`/`source`/`overrides` keys.
-     - **Instance handling (U3):** If `source_doc == doc.id` and `Instance.component` still exists as a valid Main Component in `doc.nodes`, keep live `Instance`; otherwise auto-detach to an editable `Frame` preserving resolved appearance and report detached count in metadata!
+     - **Instance handling (U3):** Reconnect to a copied main or a surviving same-document main. Otherwise detach the instance and all nested instances to editable frames, preserving resolved appearance and counting each conversion. Resolve root rotation after inserting all pasted mains regardless of painter order.
      - Placement: explicit `at` (e.g. context menu `Paste Here`) places group top-left at `at`; repeated same-page `Cmd+V` offsets by `(+16, +16)` logical points; cross-page / cross-doc `Cmd+V` centers at viewport center. Selects newly created roots.
    - **Cut:** Copies first; deletes ONLY after `Clipboard.writeText` resolves without error and `(rev, selection, canEdit)` are unchanged.
 2. **Focus-Reactive `Edit` Menu & Paste Priority (`src/store/menu.ts`, `src/store/editor.ts`):**
@@ -318,7 +318,7 @@ pub struct Page {
    - **Canvas `Paste` priority (`[V system.rs:1701-1788]`):**
      1. `Clipboard.readText()` starts with `"KYAN/1 "` -> `paste_nodes`
      2. *(M2c)* `Clipboard.readText()` trimmed starts with `<svg` -> `import_svg`
-     3. `Clipboard.readFiles()` returns local `.png`/`.jpg`/`.jpeg` (or `.svg` in M2c) file URLs -> async `import_image` batch (avoids Finder `public.tiff` icon trap!)
+     3. `Clipboard.readFiles()` returns local `.png`/`.jpg`/`.jpeg` (or `.svg` in M2c) file URLs -> async `import_image` batch (skip unsupported files and stop on any nonempty file list to avoid pasting Finder icons or filenames).
      4. `Clipboard.readImage()` returns PNG/JPEG data URL -> async `import_image`
      5. Non-empty plain text (per §12 U2) -> `CreateNode { kind: Text, sizing: AutoWidth }` at viewport center.
 3. **Finder Drag-Drop (`App.tsx`, `src/store/editor.ts`):**

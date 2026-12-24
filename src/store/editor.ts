@@ -347,8 +347,10 @@ export async function pasteCanvas(clipboard: Pick<typeof Clipboard, "readText" |
     if (!ready()) return;
     if (text.startsWith("KYAN/1 ")) return await Kyanbasu.pasteNodes(text, at ?? null);
     // Finder also offers the file's icon as TIFF. Prefer the actual file.
-    const files = (await clipboard.readFiles()).map(imagePath).filter(path => path !== undefined);
-    if (files.length) {
+    const rawFiles = await clipboard.readFiles();
+    if (rawFiles.length) {
+      const files = rawFiles.map(imagePath).filter(path => path !== undefined);
+      if (!files.length) return;
       if (at && ready()) return await Kyanbasu.dropImages(files, at.x, at.y);
       for (const path of files) {
         if (!ready()) return;

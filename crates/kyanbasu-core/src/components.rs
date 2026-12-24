@@ -484,7 +484,7 @@ impl Document {
             let flags = index.root_flags.get(root)?;
             // Reflow may also move siblings that are sources in another main.
             if flags.reflows() {
-                if index.source_to_copies.contains_key(key) {
+                if flags.has_component || index.source_to_copies.contains_key(key) {
                     return None;
                 }
                 reflow.insert(root.to_owned());

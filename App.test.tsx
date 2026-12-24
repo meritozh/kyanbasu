@@ -979,7 +979,11 @@ test("clipboard plain text creates auto width text and stale cuts preserve nodes
   dispatch({ type: "new_document" });
   await app.waitFor("editable 0");
   expect(app.clipboard()).toBe("Hello clipboard");
-  // nsh headless cannot answer file or image reads. Supply empty representations.
+  // Simulate Finder representations unavailable in the headless host.
+  await app.press("label:Paste PDF");
+  await app.waitFor("file ignored");
+  expect(!!Kyanbasu.node("n1")).toBe(false);
+  await app.waitFor("editable 0");
   await app.press("label:Paste text only");
   await app.waitFor("editable 1");
   await app.press("label:Refused cut");
