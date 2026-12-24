@@ -44,7 +44,7 @@ fn migrations() {
         assert_eq!(file["version"], i + 1);
         let s = Session::new();
         apply(&s, Command::Open { path });
-        assert_eq!(s.snapshot().document.version, 6);
+        assert_eq!(s.snapshot().document.version, 7);
         let before = s.snapshot();
         apply(
             &s,
@@ -53,9 +53,26 @@ fn migrations() {
             },
         );
         let saved: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
-        assert_eq!(saved["version"], 6);
+        assert_eq!(saved["version"], 7);
         if i == 5 {
-            assert_eq!(saved["document"]["pages"], file["document"]["pages"]);
+            for (page, original) in before.document.pages.iter().zip(file["document"]["pages"].as_array().unwrap()) {
+                assert_eq!(page.id, original["id"]);
+                assert_eq!(json!(page.background), original["background"]);
+                assert!(page.guides.is_empty());
+            }
+            let gradient = &before.document.nodes["gradient-box"];
+            assert_eq!(gradient.effects.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["legacy_shadow", "legacy_layer_blur"]);
+            assert_eq!(gradient.shadow().unwrap().blur, 18.);
+            assert_eq!(gradient.layer_blur().unwrap().radius, 4.);
+            assert!(before.document.nodes.values().any(|n| n.effects.iter().any(|e| e.id == "legacy_bg_blur")));
+            for n in before.document.nodes.values() {
+                assert_eq!(n.blend_mode, if n.kind.accepts_child(&NodeKind::Rectangle) { BlendMode::PassThrough } else { BlendMode::Normal });
+                assert!(!n.flip_x && !n.flip_y && n.constraints == Constraints::default());
+                let wire = json!(n);
+                for key in ["shadow", "layer_blur", "background_blur"] {
+                    assert!(wire.get(key).is_none());
+                }
+            }
             assert_eq!(saved["document"]["retired"], file["document"]["retired"]);
         }
         if i == 3 || i == 5 {
@@ -278,7 +295,7 @@ fn group_fit_preserves_allocated_width_and_path_intrinsics() {
 }
 
 #[test]
-fn centered_constrained_path_roundtrips_in_v6() {
+fn centered_constrained_path_roundtrips_in_v7() {
     let s = setup(
         json!({"kind":"frame","layout":{"primary_align":"center","counter_align":"center"}}),
         vec![(

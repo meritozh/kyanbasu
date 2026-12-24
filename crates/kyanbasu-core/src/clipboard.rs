@@ -128,7 +128,7 @@ impl Session {
                     });
                     node.props.x = center.x - node.width / 2.;
                     node.props.y = center.y - node.height / 2.;
-                    node.props.rotation = world.rotation_deg();
+                    node.props.set_orientation(world)?;
                     node.parent = None;
                 }
                 let parent_materialized = node
@@ -363,8 +363,8 @@ impl Prepared {
                 });
                 n.props.x = center.x - n.width / 2.;
                 n.props.y = center.y - n.height / 2.;
-                n.props.rotation =
-                    model::normalize_rotation(n.rotation - transform.rotation_deg())?;
+                let local = inv.mul(n.orientation());
+                n.props.set_orientation(local)?;
             }
             if let Some(children) = n.props.kind.children_mut() {
                 for child in children {
@@ -406,23 +406,23 @@ impl Prepared {
         }
         let ids: Vec<_> = roots.iter().map(|id| map[id].clone()).collect();
         // A paired main can follow its instance in painter order. Compare
-        // rotations in destination coordinates once both have been inserted.
+        // orientations in destination coordinates once both have been inserted.
         for id in &ids {
             let n = &doc.nodes[id];
             if let NodeKind::Instance { component, .. } = &n.kind
-                && (doc.nodes[component].rotation - n.rotation).abs() > 1e-8
             {
-                let n = Arc::make_mut(doc.nodes.get_mut(id).unwrap());
-                if let NodeKind::Instance {
-                    component,
-                    overrides,
-                    ..
-                } = &mut n.props.kind
-                {
-                    overrides
-                        .entry(component.clone())
-                        .or_default()
-                        .insert(OverrideField::Rotation);
+                let main = &doc.nodes[component];
+                let changed = [
+                    ((main.rotation - n.rotation).abs() > 1e-8, OverrideField::Rotation),
+                    (main.flip_x != n.flip_x, OverrideField::FlipX),
+                    (main.flip_y != n.flip_y, OverrideField::FlipY),
+                ];
+                if changed.iter().any(|(diff, _)| *diff) {
+                    let n = Arc::make_mut(doc.nodes.get_mut(id).unwrap());
+                    if let NodeKind::Instance { component, overrides, .. } = &mut n.props.kind {
+                        overrides.entry(component.clone()).or_default()
+                            .extend(changed.into_iter().filter_map(|(diff, field)| diff.then_some(field)));
+                    }
                 }
             }
         }

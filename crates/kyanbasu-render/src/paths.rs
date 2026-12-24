@@ -94,7 +94,7 @@ fn build(device: &Device, node: &Arc<Node>) -> Entry {
     };
     let Some(curve) = curve else { return entry };
     if let NodeKind::Path { fill_rule, .. } = node.kind
-        && (!node.fills.is_empty() || node.background_blur.is_some())
+        && (!node.fills.is_empty() || node.background_blur().is_some())
     {
         let rule = match fill_rule {
             FillRule::NonZero => lyon::FillRule::NonZero,

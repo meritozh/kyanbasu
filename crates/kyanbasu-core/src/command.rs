@@ -218,6 +218,7 @@ pub enum Command {
         id: Option<NodeId>,
         parent: Option<NodeId>,
         index: Option<usize>,
+        #[serde(deserialize_with = "create_props")]
         node: NodeInit,
     },
     BeginTextEdit { id: NodeId, #[serde(default)] created_empty: bool },
@@ -234,6 +235,8 @@ pub enum Command {
     UpdateNode {
         id: NodeId,
         patch: NodePatch,
+        #[serde(default)]
+        ignore_constraints: bool,
     },
     EditPaint {
         id: NodeId,
@@ -247,6 +250,8 @@ pub enum Command {
         #[serde(default = "preserve_world_default")]
         preserve_world: bool,
     },
+    FlipNodes { ids: Vec<NodeId>, axis: crate::Axis },
+    SetConstraints { ids: Vec<NodeId>, horizontal: crate::Constraint, vertical: crate::Constraint },
     RotateNodes {
         ids: Vec<NodeId>,
         by: f64,
@@ -445,4 +450,15 @@ fn inline_editor_commands_are_controller_only() {
         assert!(!command.editor_only());
         assert!(!command.view_only());
     }
+}
+
+// A container with explicit Normal opts into isolation. Only default an omitted mode.
+fn create_props<'de, D: serde::Deserializer<'de>>(d: D) -> Result<NodeInit, D::Error> {
+    let mut node = serde_json::Value::deserialize(d)?;
+    if matches!(node["kind"].as_str(), Some("frame" | "group" | "instance"))
+        && node.get("blend_mode").is_none()
+    {
+        node["blend_mode"] = "pass_through".into();
+    }
+    serde_json::from_value(node).map_err(serde::de::Error::custom)
 }

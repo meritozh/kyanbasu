@@ -1,4 +1,6 @@
-import { cleanup, computed, Scroll, Text, View } from "nsh";
+import { randomUUID } from "crypto";
+import { Kyanbasu } from "kyanbasu-native";
+import { linkedSignal, cleanup, computed, Scroll, Text, View } from "nsh";
 import { Icon } from "../ui/Icon";
 import { Checkbox } from "nsh/base";
 import { Action, Field, PercentSlider, report, Section } from "../ui/Controls";
@@ -7,7 +9,7 @@ import {
   instanceOwner, resetOverrides, selectedMain, targetMain,
   applyPath, canApplyPath, pathActions,
   canEdit, inlineInput, chooseImage, editImage, patchSelection, type ImagePaint, type Blur,
-  hasLayoutParent, type AutoLayout,
+  hasLayoutParent, type AutoLayout, type Constraint,
   canGroup,
   canUngroup,
   docMeta, pages, activePage, dispatch, canGoToMain,
@@ -175,6 +177,59 @@ function FrameLayout() {
       </If>
     </Section>
   );
+}
+
+function Constraints() {
+  const framed = computed(() => nodes().every((n) => n.parent && (Kyanbasu.node(n.parent) as Node | null)?.kind === "frame"));
+  const flow = computed(() => nodes().some((n) => n.layout_positioning !== "absolute" && hasLayoutParent(n)));
+  const disabled = () => !canEdit() || flow();
+  type Axis = "horizontal" | "vertical";
+  const expanded = linkedSignal<Axis | undefined>(() => {
+    void nodes();
+    void canEdit();
+    return undefined;
+  });
+  const value = (axis: Axis) => common((n) => n.constraints?.[axis] ?? "start");
+  const pinned = (axis: Axis, side: Constraint) => value(axis) === side || value(axis) === "both";
+  function choose(axis: Axis, mode: Constraint) {
+    if (disabled()) return;
+    expanded.set(undefined);
+    // Preserve the other axis even when selection values differ.
+    dispatch(...nodes().map((n) => ({
+      type: "set_constraints", ids: [n.id], horizontal: "start", vertical: "start",
+      ...(Kyanbasu.node(n.id) as Node | null)?.constraints, [axis]: mode,
+    })));
+  }
+  return <If when={framed()}>
+    <Section title="Constraints">
+      <View class="flex-row items-center gap-2">
+        <View class="size-14 items-center justify-center border border-border rounded-md">
+          <View class="w-0.5 flex-1" classList={{ "bg-primary": pinned("vertical", "start") }} />
+          <View class="w-full flex-row items-center">
+            <View class="h-0.5 flex-1" classList={{ "bg-primary": pinned("horizontal", "start") }} />
+            <View class="size-4 border border-primary rounded-sm" />
+            <View class="h-0.5 flex-1" classList={{ "bg-primary": pinned("horizontal", "end") }} />
+          </View>
+          <View class="w-0.5 flex-1" classList={{ "bg-primary": pinned("vertical", "end") }} />
+        </View>
+        <View class="flex-1 gap-1">
+          {(["horizontal", "vertical"] as const).map((axis) => (
+            <View class="gap-1">
+              <Action label={title(axis) + " · " + (title(value(axis)) || "Mixed") + " ▾"} disabled={disabled()}
+                onPress={() => expanded.set(expanded() === axis ? undefined : axis)} />
+              <If when={expanded() === axis}>
+                {(["start", "end", "both", "center", "scale"] as const).map((mode) => (
+                  <Action label={title(axis) + " " + title(mode)} disabled={disabled()} selected={value(axis) === mode}
+                    onPress={() => choose(axis, mode)} />
+                ))}
+              </If>
+            </View>
+          ))}
+        </View>
+      </View>
+      <If when={flow()}><Text class="text-xs text-muted-foreground">Auto Layout controls flow children. Choose Absolute to use constraints.</Text></If>
+    </Section>
+  </If>;
 }
 
 function Sizing() {
@@ -395,7 +450,12 @@ function Outline() {
 }
 
 function DropShadow() {
-  const enabled = () => common((n) => !!n.shadow?.visible);
+  const first = (n: Node) => n.effects?.find((effect) => effect.kind === "drop_shadow");
+  function shadow(n: Node) {
+    const effect = first(n);
+    return effect && "shadow" in effect ? effect.shadow : undefined;
+  }
+  const enabled = () => common((n) => !!first(n)?.visible);
   return (
     <Section
       title={enabled() === undefined ? "Drop shadow · Mixed" : "Drop shadow"}
@@ -411,31 +471,31 @@ function DropShadow() {
         <View class="flex-row">
           <Color
             label="Shadow color"
-            value={common((n) => n.shadow?.color)}
+            value={common((n) => shadow(n)?.color)}
             commit={(color) => editPaint({ shadow_color: color })}
           />
         </View>
         <View class="flex-row gap-2">
           <Numeric
             label="Shadow X"
-            value={common((n) => n.shadow?.x)}
+            value={common((n) => shadow(n)?.x)}
             commit={(x) => editPaint({ shadow_x: x })}
           />
           <Numeric
             label="Shadow Y"
-            value={common((n) => n.shadow?.y)}
+            value={common((n) => shadow(n)?.y)}
             commit={(y) => editPaint({ shadow_y: y })}
           />
         </View>
         <View class="flex-row gap-2">
           <Numeric
             label="Blur"
-            value={common((n) => n.shadow?.blur)}
+            value={common((n) => shadow(n)?.blur)}
             commit={(blur) => editPaint({ shadow_blur: blur })}
           />
           <Numeric
             label="Spread"
-            value={common((n) => n.shadow?.spread)}
+            value={common((n) => shadow(n)?.spread)}
             commit={(spread) => editPaint({ shadow_spread: spread })}
           />
         </View>
@@ -445,12 +505,25 @@ function DropShadow() {
 }
 
 function BlurEffect(props: { field: "layer_blur" | "background_blur"; label: string }) {
-  const present = () => nodes().every((n) => !!n[props.field]);
-  const visible = () => common((n) => n[props.field]?.visible);
-  function update(changes: Partial<Blur> | null) {
-    patchSelection((n) => ({
-      [props.field]: changes && { radius: 8, visible: true, ...n[props.field], ...changes },
-    }));
+  const first = (n: Node) => n.effects?.find((effect) => effect.kind === props.field);
+  const present = () => nodes().every((n) => !!first(n));
+  const visible = () => common((n) => first(n)?.visible);
+  function radius(n: Node) {
+    const effect = first(n);
+    return effect && "blur" in effect ? effect.blur.radius : undefined;
+  }
+  function update(changes: Partial<Blur> & { visible?: boolean } | null) {
+    patchSelection((n) => {
+      const effects = n.effects ?? [];
+      const current = first(n);
+      if (!changes) return { effects: effects.filter((effect) => effect !== current) };
+      const visible = changes.visible ?? current?.visible ?? true;
+      const next = {
+        id: current?.id ?? randomUUID(), kind: props.field, visible,
+        blur: { radius: changes.radius ?? radius(n) ?? 8 },
+      };
+      return { effects: current ? effects.map((effect) => effect === current ? next : effect) : [...effects, next] };
+    });
   }
   return (
     <View class="gap-2">
@@ -465,7 +538,7 @@ function BlurEffect(props: { field: "layer_blur" | "background_blur"; label: str
           onChange={({ checked }) => update({ visible: checked })}>
           <Text class="text-xs text-foreground">Visible</Text>
         </Checkbox>
-        <Numeric label={props.label + " radius"} value={common((n) => n[props.field]?.radius)}
+        <Numeric label={props.label + " radius"} value={common(radius)}
           commit={(radius) => {
             if (radius < 0 || radius > 256) return report("Enter a radius from 0 to 256.");
             update({ radius });
@@ -519,6 +592,7 @@ function Properties() {
         <If when={nodes()[0]?.kind === "frame" || nodes()[0]?.kind === "instance"}><FrameLayout /></If>
         <Sizing />
       </If>
+      <Constraints />
       <Arrange />
       <Section title="Path">
         <Each of={pathActions}>{(label) => (
@@ -554,6 +628,10 @@ function Arrange() {
   const ids = () => nodes().map((n) => n.id);
   const action = (type: string, extra: Record<string, unknown> = {}) => arrange(type, extra);
   return <Section title="Arrange">
+    <View class="flex-row gap-1">
+      <Action label="Flip Horizontal" disabled={!canEdit() || !ids().length} onPress={() => action("flip_nodes", { axis: "horizontal" })} />
+      <Action label="Flip Vertical" disabled={!canEdit() || !ids().length} onPress={() => action("flip_nodes", { axis: "vertical" })} />
+    </View>
     <View class="flex-row gap-1"><Action label="Group" disabled={!canGroup()} onPress={() => action("group_nodes")} /><Action label="Ungroup" disabled={!canUngroup()} onPress={() => action("ungroup_nodes")} /></View>
     <View class="flex-row gap-1">{(["left", "center", "right"] as const).map((align) => <Action label={align} disabled={!canEdit() || !ids().length} onPress={() => action("align_nodes", { align })} />)}</View>
     <View class="flex-row gap-1">{(["top", "middle", "bottom"] as const).map((align) => <Action label={align} disabled={!canEdit() || !ids().length} onPress={() => action("align_nodes", { align })} />)}</View>

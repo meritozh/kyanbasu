@@ -133,6 +133,11 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
           { label: "Group", shortcut: "cmd+g", disabled: !canGroup(), onSelect: () => arrange("group_nodes") },
           { label: "Ungroup", shortcut: "cmd+shift+g", disabled: !canUngroup(), onSelect: () => arrange("ungroup_nodes") },
           { type: "separator" },
+          ...(["horizontal", "vertical"] as const).map((axis) => ({
+            label: axis === "horizontal" ? "Flip Horizontal" : "Flip Vertical",
+            shortcut: textInputFocused() || inlineInput().id ? undefined : axis === "horizontal" ? "shift+h" : "shift+v",
+            disabled, onSelect: () => transform("flip_nodes", { axis }),
+          })),
           ...(["left", "center", "right", "top", "middle", "bottom"] as const).map((align) => ({ label: "Align " + align, disabled: !canEdit() || !selectedIds().length, onSelect: () => transform("align_nodes", { align }) })),
           ...(["horizontal", "vertical"] as const).map((axis) => ({ label: "Distribute " + axis, disabled: !canEdit() || selectedIds().length < 3, onSelect: () => transform("distribute_nodes", { axis }) })),
           {

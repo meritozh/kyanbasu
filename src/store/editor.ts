@@ -19,7 +19,7 @@ export type ImagePaint = {
   transform?: number[];
 };
 export type Paint = Solid | Gradient | ImagePaint;
-export type Blur = { radius: number; visible: boolean };
+export type Blur = { radius: number };
 export type Stroke = {
   paint: Paint;
   width: number;
@@ -30,7 +30,7 @@ export type Stroke = {
   join: "miter" | "round" | "bevel";
   miter_limit: number;
 };
-export type Shadow = { color: string; x: number; y: number; blur: number; spread: number; visible: boolean };
+export type Shadow = { color: string; x: number; y: number; blur: number; spread: number };
 export type AutoLayout = {
   direction: string;
   gap: number;
@@ -40,6 +40,11 @@ export type AutoLayout = {
   wrap: boolean;
   counter_gap: number;
 };
+export type Constraint = "start" | "end" | "both" | "center" | "scale";
+type Effect = { id: string; visible: boolean } & (
+  | { kind: "drop_shadow" | "inner_shadow"; shadow: Shadow }
+  | { kind: "layer_blur" | "background_blur"; blur: Blur }
+);
 export type Node = {
   component?: string | { description: string };
   source?: string;
@@ -66,9 +71,10 @@ export type Node = {
   opacity: number;
   fills: Paint[];
   stroke: Stroke | null;
-  shadow: Shadow | null;
-  layer_blur?: Blur | null;
-  background_blur?: Blur | null;
+  effects?: Effect[];
+  flip_x?: boolean;
+  flip_y?: boolean;
+  constraints?: { horizontal: Constraint; vertical: Constraint };
   content?: string;
   font_size?: number;
   font_weight?: number;
@@ -143,7 +149,7 @@ export async function chooseImage(index?: number) {
   }
 }
 
-export function edit(patch: Partial<Omit<Node, "fills" | "stroke" | "shadow">> & { stroke_patch?: Partial<Stroke>; component_description?: string }, scrub = false) {
+export function edit(patch: Partial<Omit<Node, "fills" | "stroke" | "effects">> & { stroke_patch?: Partial<Stroke>; component_description?: string }, scrub = false) {
   const commands: Command[] = nodes().map((n) => ({ type: "update_node", id: n.id, patch }));
   if (scrub && !Kyanbasu.scrubbing()) commands.unshift({ type: "begin_gesture", label: "Opacity" });
   dispatch(...commands);

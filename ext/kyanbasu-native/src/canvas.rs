@@ -26,6 +26,7 @@ fn cursor(kind: CursorKind) -> Cursor {
         CursorKind::Rotate => Cursor::Grab,
         CursorKind::Grab => Cursor::Grab,
         CursorKind::Grabbing => Cursor::Grabbing,
+        // Core quantizes the transformed handle direction into world-space octants.
         CursorKind::Resize(Top | Bottom) => Cursor::NsResize,
         CursorKind::Resize(Left | Right) => Cursor::EwResize,
         CursorKind::Resize(TopLeft | BottomRight) => Cursor::NwseResize,
@@ -135,6 +136,8 @@ pub fn Canvas() -> impl IntoElement {
         "right",
         "up",
         "down",
+        "shift+h",
+        "shift+v",
         "shift+left",
         "shift+right",
         "shift+up",

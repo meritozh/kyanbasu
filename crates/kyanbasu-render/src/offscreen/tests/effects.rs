@@ -22,11 +22,15 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> NodeInit {
         ..Default::default()
     }
 }
-fn blur(radius: f32) -> Option<Blur> {
-    Some(Blur {
-        radius,
-        visible: true,
-    })
+fn backdrop(radius: f32) -> Effect {
+    effect(
+        "backdrop",
+        EffectKind::BackgroundBlur {
+            blur: Blur {
+                radius,
+            },
+        },
+    )
 }
 fn check(session: &Session, mut verify: impl FnMut(&[u8], u32)) {
     let mut export = exporter(session).expect("Metal adapter");
@@ -55,7 +59,7 @@ fn falloff_and_downsample() {
             "r",
             None,
             NodeInit {
-                layer_blur: blur(radius),
+                effects: vec![layer(radius)],
                 ..rect(48., 48., 64., 64.)
             },
         )]);
@@ -111,6 +115,7 @@ fn opacity_isolates_frame_and_group() {
                 name: None,
             });
             commands.push(Command::UpdateNode {
+                ignore_constraints: false,
                 id: "container".into(),
                 patch: NodePatch {
                     opacity: Some(0.5),
@@ -153,7 +158,7 @@ fn rotated_rounded_backdrop_has_zero_leaks() {
             rotation: 29.,
             corner_radius: [18.; 4],
             fills: vec![],
-            background_blur: blur(12.),
+            effects: vec![backdrop(12.)],
             ..rect(30., 48., 100., 64.)
         },
     ));
@@ -192,7 +197,7 @@ fn backdrop_preserves_evenodd_hole() {
                 fill_rule: FillRule::EvenOdd,
             },
             fills: vec![],
-            background_blur: blur(12.),
+            effects: vec![backdrop(12.)],
             ..rect(30., 30., 100., 100.)
         },
     ));
@@ -209,9 +214,69 @@ fn shadow() -> DropShadow {
         y: 0.,
         blur: 4.,
         spread: 1.,
-        visible: true,
     }
 }
+#[test]
+fn mirrored_glyphs_and_local_shadow_reflect_together() {
+    let session = scene(vec![create(
+        "ink",
+        None,
+        NodeInit {
+            kind: NodeKind::Text {
+                content: "F".into(),
+                font_family: "Inter".into(),
+                font_size: 40.,
+                font_weight: 600,
+                line_height: None,
+                letter_spacing: 0.,
+                align: TextAlign::Left,
+                sizing: TextSizing::Fixed,
+            },
+            effects: vec![drop_shadow(shadow())],
+            ..rect(20., 40., 120., 80.)
+        },
+    )]);
+    let mut export = exporter(&session).expect("Metal adapter");
+    let mut render = || {
+        pixels(
+            export.gpu().unwrap(),
+            &session,
+            TextureFormat::Rgba8Unorm,
+            1.,
+            160,
+            160,
+        )
+    };
+    let original = render();
+    session
+        .dispatch(
+            Origin::Ui,
+            vec![Command::FlipNodes {
+                ids: vec!["ink".into()],
+                axis: Axis::Horizontal,
+            }],
+            None,
+        )
+        .unwrap();
+    let mirrored = render();
+    for channel in [0, 2] {
+        let mut signal = 0u64;
+        let mut error = 0u64;
+        for y in 0..160 {
+            for x in 0..160 {
+                let a = pixel(&original, 160, x, y)[channel];
+                let b = pixel(&mirrored, 160, 159 - x, y)[channel];
+                signal += u64::from(a);
+                error += u64::from(a.abs_diff(b));
+            }
+        }
+        assert!(
+            signal > 10000 && error * 10 < signal,
+            "channel {channel}: {error}/{signal}"
+        );
+    }
+}
+
 #[test]
 fn text_and_path_shadows_rotate_offset() {
     for kind in [
@@ -236,7 +301,7 @@ fn text_and_path_shadows_rotate_offset() {
             NodeInit {
                 kind,
                 rotation: 90.,
-                shadow: Some(shadow()),
+                effects: vec![drop_shadow(shadow())],
                 ..rect(45., 30., 30., 30.)
             },
         )]);
@@ -263,8 +328,7 @@ fn export_contains_shadow_and_blur() {
         "r",
         None,
         NodeInit {
-            shadow: Some(shadow()),
-            layer_blur: blur(8.),
+            effects: vec![drop_shadow(shadow()), layer(8.)],
             ..rect(10., 10., 30., 30.)
         },
     )]);
@@ -306,7 +370,7 @@ fn oversized_glass_keeps_native_mask_across_tile_boundary() {
             "glass",
             None,
             NodeInit {
-                background_blur: blur(12.),
+                effects: vec![backdrop(12.)],
                 fills: vec![],
                 ..rect(11., 9., 2150., 41.)
             },
@@ -348,7 +412,7 @@ fn nested_layer_blur_respects_ancestor_clip() {
             "ink",
             Some("clip"),
             NodeInit {
-                layer_blur: blur(8.),
+                effects: vec![layer(8.)],
                 ..rect(-10., 20., 60., 60.)
             },
         ),
@@ -371,7 +435,7 @@ fn odd_backdrop_edges_preserve_opaque_color() {
             None,
             NodeInit {
                 fills: vec![],
-                background_blur: blur(40.),
+                effects: vec![backdrop(40.)],
                 ..rect(61., 61., 100., 100.)
             },
         ),
@@ -387,12 +451,14 @@ fn frosted_glass_excludes_its_own_shadow() {
     for path in [false, true] {
         let mut glass = NodeInit {
             fills: vec![],
-            shadow: Some(DropShadow {
-                x: 20.,
-                color: "#000000ff".into(),
-                ..shadow()
-            }),
-            background_blur: blur(12.),
+            effects: vec![
+                drop_shadow(DropShadow {
+                    x: 20.,
+                    color: "#000000ff".into(),
+                    ..shadow()
+                }),
+                backdrop(12.),
+            ],
             ..rect(30., 30., 80., 80.)
         };
         if path {
@@ -401,7 +467,7 @@ fn frosted_glass_excludes_its_own_shadow() {
                 fill_rule: FillRule::EvenOdd,
             };
             glass.fills = vec![solid("#ffffff80")];
-            glass.layer_blur = blur(2.);
+            glass.effects.push(layer(2.));
         }
         let session = scene(vec![
             create(
@@ -448,7 +514,7 @@ fn cropped_layers_match_full_resolution_reference() {
                 "glass",
                 Some("layer"),
                 NodeInit {
-                    background_blur: blur(6.),
+                    effects: vec![backdrop(6.)],
                     fills: vec![],
                     ..rect(10., 40., width, 35.)
                 },
@@ -461,11 +527,11 @@ fn cropped_layers_match_full_resolution_reference() {
                         path: format!("M0 0H{width}V8H0Z"),
                         fill_rule: FillRule::NonZero,
                     },
-                    shadow: Some(DropShadow {
+                    effects: vec![drop_shadow(DropShadow {
                         x: -32.,
                         y: 18.,
                         ..shadow()
-                    }),
+                    })],
                     ..rect(172., 112., width, 8.)
                 },
             ),
@@ -473,7 +539,7 @@ fn cropped_layers_match_full_resolution_reference() {
                 "soft",
                 Some("layer"),
                 NodeInit {
-                    layer_blur: blur(8.),
+                    effects: vec![layer(8.)],
                     ..rect(161., 80., width, 20.)
                 },
             ),

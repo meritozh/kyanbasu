@@ -16,6 +16,29 @@ fn create(id: &str, parent: Option<&str>, node: NodeInit) -> Command {
     }
 }
 
+fn effect(id: &str, kind: EffectKind) -> Effect {
+    Effect {
+        id: id.into(),
+        visible: true,
+        kind,
+    }
+}
+
+fn drop_shadow(shadow: DropShadow) -> Effect {
+    effect("shadow", EffectKind::DropShadow { shadow })
+}
+
+fn layer(radius: f32) -> Effect {
+    effect(
+        "layer",
+        EffectKind::LayerBlur {
+            blur: Blur {
+                radius,
+            },
+        },
+    )
+}
+
 fn solid(color: &str) -> Paint {
     Paint::Solid {
         color: color.into(),
@@ -115,14 +138,13 @@ fn fixture() -> Arc<Session> {
                 width: 30.,
                 height: 30.,
                 fills: vec![solid("#ffffffff")],
-                shadow: Some(DropShadow {
+                effects: vec![drop_shadow(DropShadow {
                     color: "#000000ff".into(),
                     x: 20.,
                     y: 0.,
                     blur: 10.,
                     spread: 0.,
-                    visible: true,
-                }),
+                })],
                 ..Default::default()
             },
         ),
@@ -745,14 +767,13 @@ fn rotated_text_stays_inside_oriented_box_and_shadow_offset_rotates() {
                         height: 20.,
                         rotation: 90.,
                         fills: vec![solid("#ffffffff")],
-                        shadow: Some(DropShadow {
+                        effects: vec![drop_shadow(DropShadow {
                             color: "#000000ff".into(),
                             x: 20.,
                             y: 0.,
                             blur: 2.,
                             spread: 0.,
-                            visible: true,
-                        }),
+                        })],
                         ..Default::default()
                     },
                 ),

@@ -1,4 +1,4 @@
-use crate::{require, DispatchError, ResultOf};
+use crate::{BlendMode, Constraints, Effect, LayoutGrid, RulerGuide, require, DispatchError, ResultOf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
@@ -22,8 +22,6 @@ fn default_one() -> f32 { 1. }
 #[serde(deny_unknown_fields)]
 pub struct Blur {
     pub radius: f32,
-    #[serde(default = "yes")]
-    pub visible: bool,
 }
 
 pub type NodeId = String;
@@ -33,6 +31,8 @@ pub type PageId = String;
 pub struct Page {
     pub id: PageId,
     pub name: String,
+    #[serde(default)]
+    pub guides: Vec<RulerGuide>,
     pub roots: Vec<NodeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
@@ -62,6 +62,7 @@ impl Default for Document {
             pages: vec![Arc::new(Page {
                 id: "p1".into(),
                 name: "Page 1".into(),
+                guides: vec![],
                 roots: vec![],
                 background: None,
             })],
@@ -209,8 +210,6 @@ pub struct DropShadow {
     pub y: f32,
     pub blur: f32,
     pub spread: f32,
-    #[serde(default = "yes")]
-    pub visible: bool,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -301,7 +300,7 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-fn yes() -> bool {
+pub(crate) fn yes() -> bool {
     true
 }
 fn family() -> String {
@@ -436,11 +435,14 @@ pub struct NodeInit {
     pub locked: bool,
     pub fills: Vec<Paint>,
     pub stroke: Option<Stroke>,
-    pub shadow: Option<DropShadow>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer_blur: Option<Blur>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background_blur: Option<Blur>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub flip_x: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub flip_y: bool,
+    pub constraints: Constraints,
+    pub blend_mode: BlendMode,
+    pub effects: Vec<Effect>,
+    pub layout_grids: Vec<LayoutGrid>,
 }
 impl Default for NodeInit {
     fn default() -> Self {
@@ -467,9 +469,12 @@ impl Default for NodeInit {
                 color: "#000000ff".into(),
             }],
             stroke: None,
-            shadow: None,
-            layer_blur: None,
-            background_blur: None,
+            flip_x: Default::default(),
+            flip_y: Default::default(),
+            constraints: Default::default(),
+            blend_mode: Default::default(),
+            effects: Default::default(),
+            layout_grids: Default::default(),
         }
     }
 }
@@ -541,12 +546,18 @@ pub struct NodePatch {
     pub stroke_patch: Option<StrokePatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill_rule: Option<FillRule>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
-    pub shadow: Option<Option<DropShadow>>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
-    pub layer_blur: Option<Option<Blur>>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
-    pub background_blur: Option<Option<Blur>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flip_x: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flip_y: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<Constraints>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blend_mode: Option<BlendMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effects: Option<Vec<Effect>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout_grids: Option<Vec<LayoutGrid>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip_content: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -664,15 +675,12 @@ impl NodeInit {
         if let Some(value) = p.stroke {
             self.stroke = value;
         }
-        if let Some(value) = p.layer_blur {
-            self.layer_blur = value;
-        }
-        if let Some(value) = p.background_blur {
-            self.background_blur = value;
-        }
-        if let Some(value) = p.shadow {
-            self.shadow = value;
-        }
+        if let Some(value) = p.flip_x { self.flip_x = value; }
+        if let Some(value) = p.flip_y { self.flip_y = value; }
+        if let Some(value) = p.constraints { self.constraints = value; }
+        if let Some(value) = p.blend_mode { self.blend_mode = value; }
+        if let Some(value) = p.effects { self.effects = value; }
+        if let Some(value) = p.layout_grids { self.layout_grids = value; }
         if let Some(value) = p.fill_rule {
             let NodeKind::Path { fill_rule, .. } = &mut self.kind else {
                 return Err(DispatchError::invalid("fill_rule", "expected a path"));
@@ -773,7 +781,7 @@ impl NodeInit {
         }
         require(self.rotation.is_finite(), "rotation")?;
         if matches!(self.kind, NodeKind::Group { .. }) {
-            require(self.fills.is_empty() && self.stroke.is_none() && self.shadow.is_none() && self.background_blur.is_none() && self.corner_radius == [0.; 4], "group")?;
+            require(self.fills.is_empty() && self.stroke.is_none() && self.corner_radius == [0.; 4], "group")?;
         }
         require(unit(self.opacity), "opacity")?;
         require(
@@ -793,17 +801,7 @@ impl NodeInit {
             require(s.miter_limit.is_finite() && s.miter_limit > 0., "stroke.miter_limit")?;
             s.paint.validate()?;
         }
-        for (path, blur) in [("layer_blur", self.layer_blur), ("background_blur", self.background_blur)] {
-            require(blur.is_none_or(|b| (0. ..=256.).contains(&b.radius)), path)?;
-        }
-        if let Some(s) = &self.shadow {
-            require(
-                [s.x, s.y, s.blur, s.spread].into_iter().all(f32::is_finite)
-                    && s.blur >= 0.
-                    && color(&s.color),
-                "shadow",
-            )?;
-        }
+        self.validate_visuals()?;
         if let NodeKind::Text {
             font_family,
             font_size,
@@ -890,9 +888,12 @@ pub enum OverrideField {
     Locked,
     Fills,
     Stroke,
-    Shadow,
-    LayerBlur,
-    BackgroundBlur,
+    FlipX,
+    FlipY,
+    Constraints,
+    BlendMode,
+    Effects,
+    LayoutGrids,
     Layout,
     LayoutSizing,
     LayoutPositioning,

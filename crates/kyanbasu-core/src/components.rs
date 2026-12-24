@@ -24,8 +24,8 @@ fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Field
     }
     macro_rules! common { ($($k:ident:$f:ident),*)=>{$(field!($k,&local.$f,&mut base.$f);)*} }
     common!(Name:name,X:x,Y:y,Width:width,Height:height,Rotation:rotation,
-    Opacity:opacity,Visible:visible,Locked:locked,Fills:fills,Stroke:stroke,Shadow:shadow,
-    LayerBlur:layer_blur,BackgroundBlur:background_blur,LayoutSizing:layout_sizing,
+    Opacity:opacity,Visible:visible,Locked:locked,Fills:fills,Stroke:stroke,Effects:effects,
+    FlipX:flip_x,FlipY:flip_y,Constraints:constraints,BlendMode:blend_mode,LayoutGrids:layout_grids,LayoutSizing:layout_sizing,
     LayoutPositioning:layout_positioning,MinWidth:min_width,MinHeight:min_height,MaxWidth:max_width,MaxHeight:max_height);
     if matches!(base.kind, NodeKind::Rectangle | NodeKind::Frame { .. } | NodeKind::Instance { .. }) {
         common!(CornerRadius:corner_radius);
@@ -167,7 +167,7 @@ impl Document {
                     return Ok(vec![self.nodes[id].clone()]);
                 }
             }
-            RotateNodes { ids, .. } | AlignNodes { ids, .. } | DistributeNodes { ids, .. } => {
+            FlipNodes { ids, .. } | SetConstraints { ids, .. } | RotateNodes { ids, .. } | AlignNodes { ids, .. } | DistributeNodes { ids, .. } => {
                 return Ok(ids
                     .iter()
                     .filter(|id| self.owner(id).is_some())
@@ -426,6 +426,38 @@ impl Document {
         Ok(order)
     }
 
+    // A local frame size override makes its constrained descendants' geometry
+    // local too. Preserve just the axes owned by that resize, without adding
+    // override bits for the children. Both sync paths must agree on ownership.
+    fn retain_constrained_geometry(&self, old: &Node, props: &mut NodeInit, masks: &Overrides) {
+        if masks.is_empty() || old.constraints == Constraints::default() { return; }
+        let mut child = old;
+        let mut axes = [true, true];
+        while let Some(parent) = child.parent.as_ref().and_then(|id| self.nodes.get(id)) {
+            let Some(key) = &parent.source else { break };
+            if !matches!(parent.kind, NodeKind::Frame { .. })
+                || (parent.layout().is_some() && child.layout_positioning != LayoutPositioning::Absolute)
+            {
+                break;
+            }
+            for (i, field) in [OverrideField::Width, OverrideField::Height].into_iter().enumerate() {
+                if axes[i] && masks.get(key).is_some_and(|mask| mask.contains(&field)) {
+                    let mode = [old.constraints.horizontal, old.constraints.vertical][i];
+                    if matches!(mode, Constraint::End | Constraint::Center | Constraint::Scale) {
+                        if i == 0 { props.x = old.x; } else { props.y = old.y; }
+                    }
+                    if matches!(mode, Constraint::Both | Constraint::Scale) {
+                        if i == 0 { props.width = old.width; } else { props.height = old.height; }
+                    }
+                    axes[i] = false;
+                }
+                axes[i] &= matches!([parent.constraints.horizontal, parent.constraints.vertical][i], Constraint::Both | Constraint::Scale);
+            }
+            if !axes.contains(&true) { break; }
+            child = parent;
+        }
+    }
+
     // In the common property-only case walk the trees in parallel. Only
     // structural changes need a source -> destination map and fresh ids.
     fn matching_tree(
@@ -529,6 +561,7 @@ impl Document {
             };
             let mut props = source.props.clone();
             props.source = Some(key.clone());
+            self.retain_constrained_geometry(old, &mut props, overrides);
             if let Some(mask) = overrides.get(key) {
                 fields(old, &mut props, Some(mask));
             }
@@ -623,6 +656,18 @@ impl Document {
                 let parent = if key == *component {
                     props.x = root.x;
                     props.y = root.y;
+                    // The containing frame owns stretched instance axes, just
+                    // as it owns placement. No explicit width/height override.
+                    if root.parent.as_ref().is_some_and(|p| matches!(self.nodes[p].kind, NodeKind::Frame { .. }))
+                        && layout::flow_parent(self, &root).is_none()
+                    {
+                        if matches!(root.constraints.horizontal, Constraint::Both | Constraint::Scale) {
+                            props.width = root.width;
+                        }
+                        if matches!(root.constraints.vertical, Constraint::Both | Constraint::Scale) {
+                            props.height = root.height;
+                        }
+                    }
                     let mut retained = overrides.clone();
                     if !stable {
                         retained.retain(|s, _| links.contains_key(s));
@@ -660,6 +705,9 @@ impl Document {
                             *child = links[child].clone();
                         }
                     }
+                }
+                if old.id == *dst && key != *component {
+                    self.retain_constrained_geometry(old, &mut props, overrides);
                 }
                 if let Some(mask) = overrides.get(&key) {
                     fields(old, &mut props, Some(mask));

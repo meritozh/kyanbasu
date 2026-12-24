@@ -193,7 +193,7 @@ Document tree with nested `children` for the requested page (default active), pl
 {"depth": 1}
 ```
 ```json
-{"id":"<uuid>","name":"Untitled","version":6,"rev":4,"active_page":"p1","pages":[{"id":"p1","name":"Page 1","background":null,"root_count":1,"node_count":1}],"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
+{"id":"<uuid>","name":"Untitled","version":7,"rev":4,"active_page":"p1","pages":[{"id":"p1","name":"Page 1","background":null,"root_count":1,"node_count":1}],"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
 ```
 
 ### `query_nodes { page?, ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit? }`
@@ -244,7 +244,7 @@ with `stale_revision` if the document revision differs; it applies to any batch.
       "kind":"rectangle","x":10,"y":10,"width":200,"height":120,"corner_radius":[12,12,12,12],
       "fills":[{"type":"linear_gradient","from":[0,0],"to":[1,0],"stops":[
         {"offset":0,"color":"#ff0000ff"},{"offset":1,"color":"#0000ffff"}]}],
-      "shadow":{"color":"#00000099","x":0,"y":4,"blur":4,"spread":0}}},
+      "effects":[{"id":"shade","kind":"drop_shadow","visible":true,"shadow":{"color":"#00000099","x":0,"y":4,"blur":4,"spread":0}}]}},
     {"type":"create_node","id":"title","parent":"card","node":{
       "kind":"text","x":30,"y":80,"width":160,"height":30,"content":"こんにちは","font_size":18,
       "fills":[{"type":"solid","color":"#ffffffff"}]}}
@@ -258,7 +258,7 @@ with `stale_revision` if the document revision differs; it applies to any batch.
 ### `undo`, `redo`
 
 No parameters. Return `DispatchOk`. Fail with a `validation` error (`path: "history"`) when the stack is empty.
-Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v6 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1.
+Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v7 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1. Version 6 retains its pages. The v7 migration adds empty page `guides` and frame `layout_grids`, clears both flip flags, and sets both constraints to `start`. Background blur, shadow and layer blur migrate in that order with IDs `legacy_bg_blur`, `legacy_shadow` and `legacy_layer_blur`. Instance overrides of any of these fields become one `effects` override. Newer files are rejected.
 
 ### `get_editor_state`
 
@@ -339,7 +339,7 @@ Kyanbasu --cli call import_image '{"path":"/Users/me/photo.jpg","name":"Photo","
 
 The result is `{image, width, height, node_id}`. Import creates one undoable rectangle with
 one point per pixel and a single image fill. Coordinates default to (0, 0) relative to the
-parent or page root. Each v6 `.kyan` JSON file embeds only the original PNG or JPEG bytes
+parent or page root. Each v7 `.kyan` JSON file embeds only the original PNG or JPEG bytes
 referenced by the saved document as base64 in an `images` table keyed by `sha256:<hex>`.
 Repeated paints share the same entry, while deleted images remain in memory only while
 undo/redo or an active edit references them. Opening the document needs no access to the
@@ -355,10 +355,10 @@ To reuse the image, substitute the returned hash and node ID in this subsequent 
 
 ```json
 {"commands":[
-  {"type":"update_node","id":"<node_id>","patch":{"layer_blur":{"radius":4}}},
+  {"type":"update_node","id":"<node_id>","patch":{"effects":[{"id":"soft","kind":"layer_blur","blur":{"radius":4}}]}},
   {"type":"create_node","node":{"kind":"rectangle","x":320,"width":240,"height":180,
     "fills":[{"type":"image","image":"sha256:<hex>","scale_mode":"fit","opacity":1}],
-    "background_blur":{"radius":8},"opacity":0.8}}
+    "effects":[{"id":"glass","kind":"background_blur","blur":{"radius":8}}],"opacity":0.8}}
 ]}
 ```
 
@@ -404,7 +404,9 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `set_page_background` | `id`, `color?` as `#rrggbbaa`. Omit or pass null to restore `#f5f5f5ff`. |
 | `create_node` | `id?`, `page?`, `parent?` (frame or group, omit for a root), `index?`, `node` (below) |
 | `delete_nodes` | `ids` |
-| `update_node` | `id`, `patch` (below) |
+| `update_node` | `id`, `patch` (below), `ignore_constraints?` (default false) |
+| `flip_nodes` | `ids`, `axis` (`horizontal` or `vertical`) |
+| `set_constraints` | `ids`, `horizontal`, `vertical` (each `start`, `end`, `both`, `center` or `scale`) |
 | `edit_paint` | `id`, `edit` (one operation below) |
 | `move_nodes` | `ids`, `parent?`, `page?`, `index?`, `preserve_world?` (default true) (reparent and reorder, preserving rotated world geometry) |
 | `rotate_nodes` | `ids`, `by`, `pivot?` (clockwise degrees in y-down space; default is the union world AABB centre) |
@@ -433,7 +435,7 @@ For `create_node`, `create_instance`, `move_nodes`, `paste_nodes` and `import_im
 
 **`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true, optional `layout`; `component` is read back on mains and created with `create_component`) |
 `group` (read back only, create with `group_nodes`) | `instance` (read back only, create with `create_instance`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
-`[tl,tr,br,bl]` (frames, instances and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `shadow`, `layer_blur`, `background_blur`, `layout_sizing`, `layout_positioning`, `min_width`, `max_width`, `min_height`, `max_height` (plus read-only `source` on materialized instance descendants).
+`[tl,tr,br,bl]` (frames, instances and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `flip_x`, `flip_y`, `constraints`, `effects`, `blend_mode`, `layout_sizing`, `layout_positioning`, `min_width`, `max_width`, `min_height`, `max_height` (plus read-only `source` on materialized instance descendants).
 
 Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font_weight` (400), `line_height`
 (absolute points; omit for the font default), `letter_spacing`, `align` (`left|center|right|justify`),
@@ -455,20 +457,36 @@ and positive `miter_limit` (4, clamped to at least 1 during tessellation). Round
 Solid strokes on frames, rectangles and ellipses render on the analytic SDF path (`inside`, `center` or `outside` alignment);
 all path strokes and dashed strokes on frames, rectangles and ellipses tessellate centered on the outline (keeping the SDF fill on primitives).
 
-**Shadow**: `{color, x, y, blur, spread, visible?}` is supported on text, paths and image-filled rectangles too.
-`layer_blur` and `background_blur` each accept `{radius, visible?}` with radius 0–256 and visibility
-defaulting to true. Set either to `null` to clear it. Groups cannot have background blur.
+**Flips and constraints**
+
+`flip_x` and `flip_y` reflect local coordinates about the box center before rotation, including glyphs and shadow offsets. False flags may be omitted. `flip_nodes` toggles the selected axis. For multiple roots it also reflects their world centers across the center of the selection’s world bounds. Shift+H and Shift+V invoke the same operation.
+
+`constraints` has independent `horizontal` and `vertical` fields. Start preserves the leading offset and size. End preserves the trailing offset. Both preserves the two margins with a minimum size of 0.01 pt. Center preserves the offset from the center. Scale multiplies position and extent by the parent size ratio.
+
+Resizing a frame applies these rules recursively to direct children, excluding Auto Layout flow children. Absolute children remain eligible. Each scripted resize uses the preceding dimensions. A handle drag uses the gesture’s initial geometry. Hold Cmd to bypass constraints, or pass `ignore_constraints` on the command outside `patch`.
+
+```json
+{"type":"flip_nodes","ids":["panel"],"axis":"horizontal"}
+{"type":"set_constraints","ids":["panel"],"horizontal":"both","vertical":"center"}
+{"type":"update_node","id":"card","patch":{"width":300},"ignore_constraints":true}
+```
+
+**Effects and blending**
+
+Replace the ordered `effects` array as a unit, preserving stable, unique per-node IDs. Use `[]` to clear it. Up to 16 entries are accepted, each with `id`, `kind` and `visible` (default true). A `drop_shadow` or `inner_shadow` carries `shadow: {color,x,y,blur,spread}`. A `layer_blur` or `background_blur` carries `blur: {radius}` from 0 through 256. Each blur kind may occur once, including hidden entries. Groups accept only layer blur.
+
+`blend_mode` defaults to `pass_through` on frames, groups and instances and `normal` on leaves. This schema stage stores the W3C modes and inner shadows. Rendering currently uses the first visible drop shadow and the two visible blur kinds. Full compositing follows in M2b-2.
 
 **`patch`**: any subset of the node fields above, plus `clip_content` and `layout` (frames and instances), `component_description` (main component frames), `fill_rule` (paths) and the text fields (text nodes).
 Use `stroke_patch` to update individual fields on an existing stroke (fails with `validation` at `path: "stroke"` if the node has no stroke, or `path: "stroke_patch"` if `stroke` is also present).
-A missing key leaves the value unchanged. `layout`, `min_width`, `max_width`, `min_height`, `max_height`, `stroke`, `shadow`, `layer_blur`, `background_blur` and `line_height` accept explicit `null` to remove them.
+A missing key leaves the value unchanged. `layout`, `min_width`, `max_width`, `min_height`, `max_height`, `stroke` and `line_height` accept explicit `null` to remove them.
 Locked nodes accept only `{"locked": false}`.
 
 Stored text box sizes follow parley layout for `auto_width` and `auto_height` after each non-gesture batch and when a
 document opens. The scene's laid-out-size substitution remains a fallback during an open gesture.
 
 ```json
-{"type":"update_node","id":"panel","patch":{"opacity":0.8,"shadow":null,"fills":[{"type":"solid","color":"#223344ff"}]}}
+{"type":"update_node","id":"panel","patch":{"opacity":0.8,"effects":[],"fills":[{"type":"solid","color":"#223344ff"}]}}
 {"type":"move_nodes","ids":["dot"],"parent":"card","index":0,"preserve_world":true}
 ```
 
@@ -558,7 +576,7 @@ Each has a `source` id in the enclosing main. Repeated nested instances have dis
 After commit the tree follows main additions, removals and reordering. Editing a copy pins changed
 fields on its outer instance, for example `"overrides":{"tile":["width","fills"]}`.
 Root overrides use the main id. Text edits pin `content`, path edits pin `path` and image changes
-pin the whole `fills` array. Each stroke, shadow, blur and layout object is a separate field.
+pin the whole `fills` array. The entire `effects` array is one override. Stroke and layout remain separate fields.
 When the main flattens a rectangle to a path, sync skips its radius override. If the copy loses
 Auto Layout, any unsupported `hug` axis becomes `fixed`.
 If an inherited size limit conflicts with a local override, the inherited limit temporarily
@@ -699,7 +717,7 @@ For validation failures, inspect `error.kind.validation.path`.
 | `name`, `index`, `color` | Trimmed page name outside 1–128 characters, out-of-range page or child insertion index, or invalid `#rrggbbaa` colour. |
 | `fragment`, `fragment.size`, `fragment.nodes`, `fragment.id`, `fragment.origin`, `fragment.images`, `fragment.hash` | Missing `KYAN/1 ` prefix or invalid fragment header/JSON (`fragment`), fragment exceeding 8 MiB UTF-8 (`fragment.size`), empty roots or > 10,000 nodes (`fragment.nodes`), duplicate fragment node IDs (`fragment.id`), `origin` mismatching root world bounds (`fragment.origin`), unreferenced or missing embedded image map entries (`fragment.images`), or image bytes mismatching their `sha256:<hex>` key (`fragment.hash`). |
 | `group` | Groups cannot have fills, stroke, shadow, background blur or nonzero corner radii. |
-| `layer_blur`, `background_blur` | Radius must be finite and in 0–256. |
+| `effects.blur` | Radius must be finite and in 0–256. |
 | `image`, `image.hash` | Invalid image reference, missing blob or embedded bytes that do not match their hash. |
 | `image.opacity`, `image.transform` | Opacity outside 0–1 or non-finite transform entries. |
 | `image.size`, `image.dimensions` | Encoded image exceeds 32 MiB or dimensions fall outside 1–8192 pixels per side. |
@@ -736,7 +754,7 @@ layout failures, `io` for PNG write failures and `internal` for a failed worker 
 ### Rotation and export notes
 
 Dragging a `rotate` handle opens one `Rotate` gesture and creates one undo entry. Rotation is clockwise degrees in y-down space around the oriented box centre. Shift snaps a single node's local rotation angle, or a multi-selection delta, to 15 degrees. A rotated single-node resize projects the pointer into local axes and keeps the opposite handle fixed (or the box centre when Alt is held). Multi-node resize keeps uniform and 90-degree-relative members exact. Other relative angles use the approximation `w' = w·hypot(sx·cosφ, sy·sinφ)` and `h' = h·hypot(sx·sinφ, sy·cosφ)` with rotation unchanged, so no skew is introduced.
-Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. For a node region, `export_png` crops to world-space `visual_bounds`, including stroke/miter extent, rotated shadows and layer blur (plus visible descendants for groups and unclipped frames).
+Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate and mirror with it. For a node region, `export_png` crops to world-space `visual_bounds`, including stroke/miter extent, rotated shadows and layer blur (plus visible descendants for groups and unclipped frames).
 
 ### Groups and arrange
 

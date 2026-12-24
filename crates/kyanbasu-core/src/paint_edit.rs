@@ -62,6 +62,16 @@ impl Paint {
 }
 
 impl NodeInit {
+    fn first_shadow_mut(&mut self) -> ResultOf<(&mut bool, &mut DropShadow)> {
+        self.effects
+            .iter_mut()
+            .find_map(|effect| match &mut effect.kind {
+                EffectKind::DropShadow { shadow } => Some((&mut effect.visible, shadow)),
+                _ => None,
+            })
+            .ok_or_else(|| DispatchError::invalid("shadow", "shadow no longer exists"))
+    }
+
     fn set_fill_mode(&mut self, index: usize, mode: FillMode) -> ResultOf<()> {
         // Mixed selections can include the first missing slot.
         require(index <= self.fills.len(), "fills.index")?;
@@ -117,7 +127,6 @@ impl NodeInit {
 
     pub(crate) fn edit_paint(&mut self, edit: PaintEdit) -> ResultOf<()> {
         let missing_stroke = || DispatchError::invalid("stroke", "stroke no longer exists");
-        let missing_shadow = || DispatchError::invalid("shadow", "shadow no longer exists");
         match edit {
             PaintEdit::AppendFill(paint) => self.fills.push(paint),
             PaintEdit::FillMode { index, mode } => self.set_fill_mode(index, mode)?,
@@ -147,31 +156,30 @@ impl NodeInit {
                 self.stroke.as_mut().ok_or_else(missing_stroke)?.align = align
             }
             PaintEdit::ShadowVisible(true) => {
-                self.shadow
-                    .get_or_insert_with(|| DropShadow {
-                        color: "#00000040".into(),
-                        x: 0.,
-                        y: 4.,
-                        blur: 12.,
-                        spread: 0.,
+                if let Ok((visible, _)) = self.first_shadow_mut() {
+                    *visible = true;
+                } else {
+                    self.effects.push(Effect {
+                        id: uuid::Uuid::new_v4().to_string(),
                         visible: true,
-                    })
-                    .visible = true;
+                        kind: EffectKind::DropShadow {
+                            shadow: DropShadow {
+                                color: "#00000040".into(),
+                                x: 0.,
+                                y: 4.,
+                                blur: 12.,
+                                spread: 0.,
+                            },
+                        },
+                    });
+                }
             }
-            PaintEdit::ShadowVisible(false) => {
-                self.shadow.as_mut().ok_or_else(missing_shadow)?.visible = false
-            }
-            PaintEdit::ShadowColor(color) => {
-                self.shadow.as_mut().ok_or_else(missing_shadow)?.color = color
-            }
-            PaintEdit::ShadowX(x) => self.shadow.as_mut().ok_or_else(missing_shadow)?.x = x,
-            PaintEdit::ShadowY(y) => self.shadow.as_mut().ok_or_else(missing_shadow)?.y = y,
-            PaintEdit::ShadowBlur(blur) => {
-                self.shadow.as_mut().ok_or_else(missing_shadow)?.blur = blur
-            }
-            PaintEdit::ShadowSpread(spread) => {
-                self.shadow.as_mut().ok_or_else(missing_shadow)?.spread = spread
-            }
+            PaintEdit::ShadowVisible(false) => *self.first_shadow_mut()?.0 = false,
+            PaintEdit::ShadowColor(color) => self.first_shadow_mut()?.1.color = color,
+            PaintEdit::ShadowX(x) => self.first_shadow_mut()?.1.x = x,
+            PaintEdit::ShadowY(y) => self.first_shadow_mut()?.1.y = y,
+            PaintEdit::ShadowBlur(blur) => self.first_shadow_mut()?.1.blur = blur,
+            PaintEdit::ShadowSpread(spread) => self.first_shadow_mut()?.1.spread = spread,
         }
         self.validate()
     }

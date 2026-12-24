@@ -151,7 +151,7 @@ fn rotate_zone_snaps_and_undoes_as_one_gesture() {
 fn rotated_resize_keeps_the_opposite_corner_fixed() {
     let s = Session::new();
     let id = draw(&s, "r", 10., 20., 100., 50.);
-    s.dispatch(Origin::Ui, vec![Command::UpdateNode { id: id.clone(), patch: NodePatch { rotation: Some(30.), ..Default::default() } }], None).unwrap();
+    s.dispatch(Origin::Ui, vec![Command::UpdateNode { ignore_constraints: false, id: id.clone(), patch: NodePatch { rotation: Some(30.), ..Default::default() } }], None).unwrap();
     let before = s.node(&id).unwrap().corners[2];
     let corner = s.snapshot().overlay.handles.iter().find(|(h, _)| *h == Handle::TopLeft).unwrap().1;
     down(&s, corner.x, corner.y, false);
@@ -1343,7 +1343,7 @@ fn alt_resize_preserves_rotated_fractional_center() {
     let id = draw(&s, "r", 220.817, 522.479, 193.306, 143.142);
     s.dispatch(
         Origin::Ui,
-        vec![Command::UpdateNode {
+        vec![Command::UpdateNode { ignore_constraints: false,
             id: id.clone(),
             patch: NodePatch { rotation: Some(75.), ..Default::default() },
         }],

@@ -607,7 +607,7 @@ mod tests {
             session
                 .dispatch(
                     Origin::Ui,
-                    vec![Command::UpdateNode {
+                    vec![Command::UpdateNode { ignore_constraints: false,
                         id: "dusk".into(),
                         patch,
                     }],

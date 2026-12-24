@@ -47,6 +47,8 @@ impl Document {
                 "page",
             )?;
             require(p.name == pages::page_name(&p.name)?, "name")?;
+            let mut guides = HashSet::new();
+            require(p.guides.iter().all(|g| valid_id(&g.id) && guides.insert(&g.id) && g.position.is_finite()), "guides")?;
             require(p.background.as_deref().is_none_or(model::color), "color")?;
         }
         let mut pending: Vec<_> = self
@@ -140,7 +142,7 @@ impl Document {
                 ));
             }
             let local = Affine::translate(n.x + n.width / 2., n.y + n.height / 2.)
-                .mul(Affine::rotate_deg(n.rotation))
+                .mul(n.orientation())
                 .mul(Affine::translate(-n.width / 2., -n.height / 2.));
             transform = local.mul(transform);
             depth += 1;
@@ -317,7 +319,7 @@ impl Document {
             for child in &children {
                 let n = &self.nodes[child];
                 let t = Affine::translate(n.x + n.width/2., n.y + n.height/2.)
-                    .mul(Affine::rotate_deg(n.rotation)).mul(Affine::translate(-n.width/2., -n.height/2.));
+                    .mul(n.orientation()).mul(Affine::translate(-n.width/2., -n.height/2.));
                 let ps = [Point{x:0.,y:0.}, Point{x:n.width,y:0.}, Point{x:n.width,y:n.height}, Point{x:0.,y:n.height}].map(|p| t.apply(p));
                 let r = Rect { x: ps.iter().map(|p|p.x).fold(f64::INFINITY,f64::min), y: ps.iter().map(|p|p.y).fold(f64::INFINITY,f64::min), width: ps.iter().map(|p|p.x).fold(f64::NEG_INFINITY,f64::max)-ps.iter().map(|p|p.x).fold(f64::INFINITY,f64::min), height: ps.iter().map(|p|p.y).fold(f64::NEG_INFINITY,f64::max)-ps.iter().map(|p|p.y).fold(f64::INFINITY,f64::min) };
                 bounds = Some(bounds.map_or(r, |b| b.union(r)));
@@ -329,7 +331,7 @@ impl Document {
             [u.width, u.height] = layout::intrinsic_size(self, &g, [u.width, u.height]);
             if u.x.abs() > 1e-9 || u.y.abs() > 1e-9 || (g.width-u.width).abs() > 1e-9 || (g.height-u.height).abs() > 1e-9 {
                 for child in &children { let n = self.edit(child, g.rev); n.props.x -= u.x; n.props.y -= u.y; }
-                let centre = Affine::translate(g.x + g.width/2., g.y + g.height/2.).mul(Affine::rotate_deg(g.rotation))
+                let centre = Affine::translate(g.x + g.width/2., g.y + g.height/2.).mul(g.orientation())
                     .mul(Affine::translate(-g.width/2., -g.height/2.))
                     .apply(Point{x:u.x+u.width/2., y:u.y+u.height/2.});
                 let n = self.edit(&id, g.rev); n.props.x = centre.x - u.width/2.; n.props.y = centre.y - u.height/2.; n.props.width = u.width.max(0.01); n.props.height = u.height.max(0.01);
@@ -353,7 +355,7 @@ impl Document {
         let mut world = Affine::IDENTITY;
         for n in chain.into_iter().rev() {
             let local = Affine::translate(n.x + n.width / 2., n.y + n.height / 2.)
-                .mul(Affine::rotate_deg(n.rotation))
+                .mul(n.orientation())
                 .mul(Affine::translate(-n.width / 2., -n.height / 2.));
             world = world.mul(local);
         }
@@ -424,10 +426,15 @@ impl Document {
         rev: u64,
         created: &mut Vec<NodeId>,
     ) -> ResultOf<()> {
+        self.apply_with_baseline(cmd, rev, created, None)
+    }
+    pub(crate) fn apply_with_baseline(
+        &mut self, cmd: Command, rev: u64, created: &mut Vec<NodeId>, start: Option<&Document>,
+    ) -> ResultOf<()> {
         let tracked = self.before_command(&cmd)?;
         if !matches!(cmd, Command::UpdateNode { .. } | Command::EditPaint { .. }
             | Command::EditText { .. } | Command::EditPath { .. } | Command::RotateNodes { .. }
-            | Command::AlignNodes { .. } | Command::DistributeNodes { .. } | Command::SetDocumentName { .. }) {
+            | Command::FlipNodes { .. } | Command::SetConstraints { .. } | Command::AlignNodes { .. } | Command::DistributeNodes { .. } | Command::SetDocumentName { .. }) {
             self.invalidate_index();
         }
         match cmd {
@@ -526,7 +533,15 @@ impl Document {
                     }),
                 );
             }
-            Command::UpdateNode { id, patch } => {
+            Command::SetConstraints { ids, horizontal, vertical } => {
+                require(!ids.is_empty(), "ids")?;
+                self.check_ids(&ids)?;
+                for id in ids {
+                    self.ancestry(Some(&id))?;
+                    self.edit(&id, rev).props.constraints = Constraints { horizontal, vertical };
+                }
+            }
+            Command::UpdateNode { id, patch, ignore_constraints } => {
                 self.ancestry(self.get(&id)?.parent.as_deref())?;
                 let node = self.get(&id)?;
                 if patch.layout_positioning.unwrap_or(node.layout_positioning) == LayoutPositioning::Auto
@@ -546,7 +561,12 @@ impl Document {
                     self.derived.index.take();
                     self.derived.dirty.nodes.extend(self.nodes[&id].kind.children().iter().cloned());
                 }
+                let before = (patch.width.is_some() || patch.height.is_some())
+                    .then(|| self.nodes[&id].clone());
                 self.edit(&id, rev).props.patch(patch)?;
+                if let Some(before) = before {
+                    self.constrain_children(&before, start, ignore_constraints, rev)?;
+                }
             }
             Command::EditPaint { id, edit } => {
                 self.ancestry(Some(&id))?;
@@ -601,6 +621,12 @@ impl Document {
                 node.x = 0.;
                 node.y = 0.;
                 node.rotation = 0.;
+                if node.blend_mode == BlendMode::PassThrough {
+                    node.blend_mode = BlendMode::Normal;
+                }
+                node.layout_grids.clear();
+                node.flip_x = false;
+                node.flip_y = false;
                 // Insert before the front operand, then retire all selected subtrees.
                 let index = self
                     .siblings(page, parent.as_deref(), rev)
@@ -702,9 +728,7 @@ impl Document {
                         let local_centre = parent_inv.apply(centre);
                         n.props.x = local_centre.x - n.width / 2.;
                         n.props.y = local_centre.y - n.height / 2.;
-                        let world_rot = world.rotation_deg();
-                        let parent_rot = parent_world.rotation_deg();
-                        n.props.rotation = normalize_rotation(world_rot - parent_rot)?;
+                        n.props.set_orientation(parent_inv.mul(world))?;
                         n.validate()?;
                     }
                     n.parent = parent.clone();
@@ -713,6 +737,39 @@ impl Document {
                 let i = index.unwrap_or(list.len());
                 require(i <= list.len(), "index")?;
                 list.splice(i..i, ids);
+            }
+            Command::FlipNodes { ids, axis } => {
+                let ids = self.top_level(&ids)?;
+                let mut bounds = None;
+                if ids.len() > 1 {
+                    for id in &ids {
+                        let rect = self.world_aabb(id)?;
+                        bounds = Some(bounds.map_or(rect, |b: Rect| b.union(rect)));
+                    }
+                }
+                for id in ids {
+                    let n = self.get(&id)?;
+                    let mut center = Point { x: n.x + n.width / 2., y: n.y + n.height / 2. };
+                    if let Some(r) = bounds {
+                        let parent = self.ancestry(n.parent.as_deref())?.0;
+                        let mut world = parent.apply(center);
+                        match axis {
+                            Axis::Horizontal => world.x = 2. * r.x + r.width - world.x,
+                            Axis::Vertical => world.y = 2. * r.y + r.height - world.y,
+                        }
+                        center = parent.inverse().ok_or_else(parent_error)?.apply(world);
+                    }
+                    let node = &mut self.edit(&id, rev).props;
+                    if bounds.is_some() {
+                        node.x = center.x - node.width / 2.;
+                        node.y = center.y - node.height / 2.;
+                    }
+                    match axis {
+                        Axis::Horizontal => node.flip_x = !node.flip_x,
+                        Axis::Vertical => node.flip_y = !node.flip_y,
+                    }
+                    node.validate()?;
+                }
             }
             Command::RotateNodes { ids, by, pivot } => {
                 require(by.is_finite(), "by")?;
@@ -735,11 +792,11 @@ impl Document {
                     let rotated = pivot_offset(turn, centre, pivot);
                     let parent_world = n.parent.as_deref().map_or(Ok(Affine::IDENTITY), |p| self.world_transform(p))?;
                     let local = parent_world.inverse().ok_or_else(parent_error)?.apply(rotated);
-                    let parent_rot = parent_world.rotation_deg();
+                    let direction = parent_world.det().signum();
                     let node = self.edit(&id, rev);
                     node.props.x = local.x - node.width / 2.;
                     node.props.y = local.y - node.height / 2.;
-                    node.props.rotation = normalize_rotation(world.rotation_deg() + by - parent_rot)?;
+                    node.props.rotation = normalize_rotation(n.rotation + direction * by)?;
                     node.validate()?;
                 }
             }
@@ -751,7 +808,7 @@ impl Document {
                 let list = self.siblings(page, parent.as_deref(), rev);
                 let index = list.iter().position(|x| x == front).unwrap();
                 let gid = self.allocate(id)?;
-                let g = Node { id: gid.clone(), parent: parent.clone(), rev, props: NodeInit { kind: NodeKind::Group { children: vec![] }, name: name.unwrap_or_else(|| "Group".into()), x: 0., y: 0., width: 0.01, height: 0.01, rotation: 0., corner_radius: [0.;4], opacity: 1., visible: true, locked: false, fills: vec![], stroke: None, shadow: None, layer_blur: None, background_blur: None, ..Default::default() } };
+                let g = Node { id: gid.clone(), parent: parent.clone(), rev, props: NodeInit { kind: NodeKind::Group { children: vec![] }, name: name.unwrap_or_else(|| "Group".into()), x: 0., y: 0., width: 0.01, height: 0.01, rotation: 0., corner_radius: [0.;4], opacity: 1., visible: true, locked: false, fills: vec![], stroke: None, blend_mode: BlendMode::PassThrough, ..Default::default() } };
                 // Insert before the front member while it still occupies its slot.
                 // Moving the members out then shifts that slot by exactly the right amount.
                 self.nodes.insert(gid.clone(), Arc::new(g));
@@ -779,12 +836,12 @@ impl Document {
                         .position(|x| x == &gid)
                         .unwrap();
                     let children = g.kind.children().to_vec();
-                    let gt = Affine::translate(g.x + g.width/2., g.y + g.height/2.).mul(Affine::rotate_deg(g.rotation)).mul(Affine::translate(-g.width/2., -g.height/2.));
+                    let gt = Affine::translate(g.x + g.width/2., g.y + g.height/2.).mul(g.orientation()).mul(Affine::translate(-g.width/2., -g.height/2.));
                     for child in &children {
                         let c = self.nodes[child].clone();
-                        let ct = Affine::translate(c.x+c.width/2.,c.y+c.height/2.).mul(Affine::rotate_deg(c.rotation)).mul(Affine::translate(-c.width/2.,-c.height/2.));
+                        let ct = Affine::translate(c.x+c.width/2.,c.y+c.height/2.).mul(c.orientation()).mul(Affine::translate(-c.width/2.,-c.height/2.));
                         let wt = gt.mul(ct); let centre=wt.apply(Point{x:c.width/2.,y:c.height/2.});
-                        let n = self.edit(child, rev); n.parent=parent.clone(); n.props.x=centre.x-c.width/2.; n.props.y=centre.y-c.height/2.; n.props.rotation=normalize_rotation(wt.rotation_deg())?; n.props.opacity=(n.opacity*g.opacity).clamp(0.,1.); n.props.visible &= g.visible;
+                        let n = self.edit(child, rev); n.parent=parent.clone(); n.props.x=centre.x-c.width/2.; n.props.y=centre.y-c.height/2.; n.props.set_orientation(wt)?; n.props.opacity=(n.opacity*g.opacity).clamp(0.,1.); n.props.visible &= g.visible;
                     }
                     self.siblings(page, parent.as_deref(), rev).retain(|x| x != &gid);
                     let list=self.siblings(page, parent.as_deref(), rev); list.splice(index..index, children.iter().cloned());
@@ -851,6 +908,7 @@ impl Document {
                     Arc::new(Page {
                         id,
                         name,
+                        guides: vec![],
                         background,
                         roots: vec![],
                     }),

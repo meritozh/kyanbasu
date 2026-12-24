@@ -109,14 +109,13 @@ fn rotated_stroke_shadow_and_clipped_even_odd_path() {
                         align: StrokeAlign::Inside,
                         ..Default::default()
                     }),
-                    shadow: Some(DropShadow {
+                    effects: vec![drop_shadow(DropShadow {
                         x: 70.,
                         y: 0.,
                         blur: 4.,
                         spread: 0.,
-                        visible: true,
                         color: "#ff00ffff".into(),
-                    }),
+                    })],
                     ..Default::default()
                 },
             ),
@@ -224,10 +223,7 @@ fn mip_filter_and_stacked_paint_opacity() {
                     height: 64.,
                     opacity: 0.5,
                     fills: vec![image(&stripe, Fill), photo, solid("#0000ff80")],
-                    layer_blur: Some(Blur {
-                        radius: 2.,
-                        visible: true,
-                    }),
+                    effects: vec![layer(2.)],
                     ..Default::default()
                 },
             ),

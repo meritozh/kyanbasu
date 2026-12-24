@@ -41,6 +41,24 @@ impl Affine {
             ..Self::IDENTITY
         }
     }
+    pub fn scale(x: f64, y: f64) -> Self {
+        Self {
+            a: x,
+            d: y,
+            ..Self::IDENTITY
+        }
+    }
+    pub fn det(self) -> f64 {
+        self.a * self.d - self.b * self.c
+    }
+    /// Canonical O(2) factorization as rotation followed (on the right) by an X flip.
+    pub fn decompose_o2(self) -> (f64, bool) {
+        if self.det() < 0. {
+            ((-self.b).atan2(-self.a).to_degrees(), true)
+        } else {
+            (self.b.atan2(self.a).to_degrees(), false)
+        }
+    }
     pub fn rotate_deg(degrees: f64) -> Self {
         let r = degrees.to_radians();
         let (sin, cos) = r.sin_cos();
@@ -65,7 +83,7 @@ impl Affine {
         }
     }
     pub fn inverse(self) -> Option<Self> {
-        let det = self.a * self.d - self.b * self.c;
+        let det = self.det();
         if !det.is_finite() || det.abs() <= f64::EPSILON {
             return None;
         }
@@ -92,7 +110,7 @@ impl Affine {
         }
     }
     pub fn rotation_deg(self) -> f64 {
-        self.b.atan2(self.a).to_degrees()
+        self.decompose_o2().0
     }
     pub fn is_translation(self) -> bool {
         (self.a - 1.).abs() <= 1e-9
@@ -195,5 +213,22 @@ impl Camera {
             viewport.height / 2. - (bounds.y + bounds.height / 2.) * z,
             z,
         )
+    }
+}
+
+impl crate::NodeInit {
+    pub(crate) fn orientation(&self) -> Affine {
+        Affine::rotate_deg(self.rotation).mul(Affine::scale(
+            if self.flip_x { -1. } else { 1. },
+            if self.flip_y { -1. } else { 1. },
+        ))
+    }
+    pub(crate) fn set_orientation(&mut self, transform: Affine) -> crate::ResultOf<()> {
+        // Retain the Y flag when changing bases to avoid spurious instance overrides.
+        let (angle, reflected) = transform.decompose_o2();
+        self.rotation =
+            crate::model::normalize_rotation(if self.flip_y { angle + 180. } else { angle })?;
+        self.flip_x = reflected ^ self.flip_y;
+        Ok(())
     }
 }

@@ -129,7 +129,7 @@ fn marked_text_is_overlay_only_and_blocks_takeover() {
     assert!(matches!(
         s.dispatch(
             Origin::Ui,
-            vec![Command::UpdateNode {
+            vec![Command::UpdateNode { ignore_constraints: false,
                 id: "t".into(),
                 patch
             }],

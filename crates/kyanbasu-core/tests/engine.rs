@@ -24,6 +24,7 @@ fn rect(id: Option<&str>) -> Command {
 }
 fn edit(id: &str, x: f64) -> Command {
     Command::UpdateNode {
+        ignore_constraints: false,
         id: id.into(),
         patch: NodePatch {
             x: Some(x),
@@ -112,6 +113,8 @@ fn document_commands_keep_the_default_exclusive_control_gate() {
         cmd(json!({"type":"align_nodes","align":"top","ids":["a"]})),
         cmd(json!({"type":"distribute_nodes","axis":"vertical","ids":["a","b","c"]})),
         cmd(json!({"type":"rotate_nodes","by":90,"ids":["a"]})),
+        cmd(json!({"type":"flip_nodes","ids":["a"],"axis":"horizontal"})),
+        cmd(json!({"type":"set_constraints","ids":["a"],"horizontal":"end","vertical":"scale"})),
         cmd(json!({"type":"update_node","id":"a","patch":{"rotation":30}})),
     ] {
         let s = Session::new();
@@ -133,7 +136,7 @@ fn wire_commands() {
     {"type":"create_node","id":"a","node":{"kind":"frame"}},
     {"type":"create_component","ids":["a"]},{"type":"create_instance","component":"a","x":0,"y":0},
     {"type":"reset_overrides","ids":["i"],"fields":["content"]},{"type":"detach_instance","ids":["i"]},
-    {"type":"update_node","id":"a","patch":{"shadow":null,"line_height":null}},
+    {"type":"update_node","id":"a","patch":{"effects":[],"line_height":null}},
     {"type":"delete_nodes","ids":["a"]},{"type":"duplicate_nodes","ids":["a"]},
     {"type":"move_nodes","ids":["a"],"preserve_world":true},{"type":"set_document_name","name":"N"},
     {"type":"set_selection","ids":[],"mode":"add"},{"type":"set_hover"},{"type":"set_tool","tool":"hand"},
@@ -487,7 +490,7 @@ fn file_roundtrip_and_staging() {
         {"type":"create_node","parent":"f","id":"box","node":{"kind":"rectangle","x":0.1234567890123456,
         "corner_radius":[1,2,3,4],"fills":[{"type":"linear_gradient","from":[0,0],"to":[1,1],"stops":[{"offset":0,"color":"#000000ff"},{"offset":1,"color":"#ffffffff"}]}],
         "stroke":{"paint":{"type":"solid","color":"#ffff00ff"},"width":2,"align":"outside"},
-        "shadow":{"color":"#ffaa0077","x":0,"y":2,"blur":4,"spread":1}}},
+        "effects":[{"kind":"drop_shadow","id":"s","visible":true,"shadow":{"color":"#ffaa0077","x":0,"y":2,"blur":4,"spread":1}}]}},
         {"type":"create_node","node":{"kind":"text","content":"日本語"}},
         {"type":"set_selection","ids":["box"]}
         ]),
@@ -508,9 +511,9 @@ fn file_roundtrip_and_staging() {
     );
     apply(
         &s,
-        cmd(json!({"type":"update_node","id":"box","patch":{"shadow":null}})),
+        cmd(json!({"type":"update_node","id":"box","patch":{"effects":[]}})),
     );
-    assert!(s.node("box").unwrap().node.shadow.is_none());
+    assert!(s.node("box").unwrap().node.shadow().is_none());
     assert!(s.doc_meta().dirty);
     apply(&s, Command::Undo);
     assert!(!s.doc_meta().dirty);
@@ -550,12 +553,12 @@ fn m0_v1_fixture_opens_node_by_node() {
     s.dispatch(Origin::Ui, vec![Command::Open { path: path.clone() }], None)
         .unwrap();
     let snapshot = s.snapshot();
-    assert_eq!(snapshot.document.version, 6);
+    assert_eq!(snapshot.document.version, 7);
     let dir = tempfile::tempdir().unwrap();
-    let migrated = dir.path().join("v5.kyan");
+    let migrated = dir.path().join("v7.kyan");
     apply(&s, Command::Save { path: Some(migrated.clone()) });
     let bytes = fs::read(&migrated).unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 6);
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 7);
     apply(&s, Command::Open { path: migrated.clone() });
     assert_eq!(snapshot.document, s.snapshot().document);
     apply(&s, Command::Save { path: None });
@@ -595,6 +598,7 @@ fn m0_v1_fixture_opens_node_by_node() {
         "clip-frame",
         None,
         NodeInit {
+            blend_mode: BlendMode::PassThrough,
             kind: NodeKind::Frame {
                 component: None,
                 layout: None,
@@ -654,14 +658,13 @@ fn m0_v1_fixture_opens_node_by_node() {
                     },
                 ],
             }],
-            shadow: Some(DropShadow {
+            effects: vec![Effect { id: "legacy_shadow".into(), visible: true, kind: EffectKind::DropShadow { shadow: DropShadow {
                 color: "#10182866".into(),
                 x: 0.,
                 y: 8.,
                 blur: 18.,
                 spread: 2.,
-                visible: true,
-            }),
+            } } }],
             ..Default::default()
         },
     );
@@ -777,6 +780,7 @@ fn m0_v1_fixture_opens_node_by_node() {
         "nested-frame",
         None,
         NodeInit {
+            blend_mode: BlendMode::PassThrough,
             kind: NodeKind::Frame {
                 component: None,
                 layout: None,
@@ -936,7 +940,7 @@ fn validation_and_ownership() {
         json!({"kind":"ellipse","corner_radius":[1,2,3,4]}),
         json!({"kind":"text","font_size":0}),
         json!({"kind":"frame","children":["missing"]}),
-        json!({"kind":"text","shadow":{"x":0,"y":0,"blur":-1,"spread":0,"color":"#000000ff"}}),
+        json!({"kind":"text","effects":[{"kind":"drop_shadow","id":"s","visible":true,"shadow":{"x":0,"y":0,"blur":-1,"spread":0,"color":"#000000ff"}}]}),
         json!({"kind":"rectangle","fills":[{"type":"solid","color":"#fff"}]}),
         json!({"kind":"rectangle","fills":[{"type":"linear_gradient","from":[0,0],"to":[1,1],"stops":[{"offset":1,"color":"#000000ff"},{"offset":0,"color":"#ffffffff"}]}]}),
     ] {
@@ -1083,7 +1087,7 @@ fn stale_inspector_edits_preserve_agent_paint_and_history() {
             {"type":"solid","color":"#aabbccff"}
         ],
         "stroke":{"paint":{"type":"solid","color":"#00ff00ff"},"align":"outside","width":1},
-        "shadow":{"color":"#00000040","x":9,"y":2,"blur":10,"spread":1,"visible":false}
+        "effects":[{"kind":"drop_shadow","id":"s","visible":false,"shadow":{"color":"#00000040","x":9,"y":2,"blur":10,"spread":1}}]
     });
     s.dispatch(
         agent.clone(),
@@ -1115,7 +1119,8 @@ fn stale_inspector_edits_preserve_agent_paint_and_history() {
         unreachable!()
     };
     stops[2].color = "#ff00ffff".into();
-    expected.shadow.as_mut().unwrap().blur = 24.;
+    let EffectKind::DropShadow { shadow } = &mut expected.effects[0].kind else { unreachable!() };
+    shadow.blur = 24.;
     assert_eq!(s.node("a").unwrap().node.props, expected);
     apply(&s, Command::Undo);
     assert_eq!(
@@ -1431,6 +1436,7 @@ fn rotation_normalizes_and_exposes_world_geometry() {
             .dispatch(
                 Origin::Ui,
                 vec![Command::UpdateNode {
+                    ignore_constraints: false,
                     id: "box".into(),
                     patch: NodePatch {
                         rotation: Some(value),
@@ -1460,6 +1466,7 @@ fn rotation_update_obeys_exclusive_control_gate() {
     };
     s.acquire(owner.clone()).unwrap();
     let update = || Command::UpdateNode {
+        ignore_constraints: false,
         id: "box".into(),
         patch: NodePatch {
             rotation: Some(45.),
@@ -1849,12 +1856,12 @@ fn component_propagation_and_overrides() {
         json!([
             {"type":"update_node","id":"a","patch":{"x":8,"fills":fills,
                 "stroke":{"paint":{"type":"solid","color":"#ffff00ff"},"width":2,"align":"outside"},
-                "shadow":{"color":"#ffaa0077","x":0,"y":2,"blur":4,"spread":1}}}
+                "effects":[{"kind":"drop_shadow","id":"s","visible":true,"shadow":{"color":"#ffaa0077","x":0,"y":2,"blur":4,"spread":1}}]}}
         ]),
     );
     let n = s.node(&key).unwrap().node;
     assert_eq!(n.x, 8.);
-    assert!(n.stroke.is_some() && n.shadow.is_some());
+    assert!(n.stroke.is_some() && n.shadow().is_some());
     assert_eq!(n.fills, s.node("a").unwrap().node.fills);
     batch(
         &s,

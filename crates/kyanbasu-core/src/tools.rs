@@ -155,7 +155,7 @@ impl EditorState {
             Some(Action::Marquee { .. }) => Crosshair,
             Some(Action::Draw { .. }) => Crosshair,
             Some(Action::Rotate { .. }) => Grabbing,
-            Some(Action::Transform { handle, .. }) => handle.map_or(Move, Resize),
+            Some(Action::Transform { handle, box_transform, .. }) => handle.map_or(Move, |h| Resize(cursor_handle(h, *box_transform))),
             None if self.input.space || self.tool == Tool::Hand => Grab,
             None if self.tool == Tool::Text => Text,
             None if self.tool != Tool::Select => Crosshair,
@@ -282,7 +282,7 @@ impl EditorState {
                 self.input.modifiers = modifiers;
                 let p = point(x, y)?;
                 if let Some(drag) = &mut self.input.drag {
-                    drag.update(p, modifiers.shift, modifiers.alt, false, doc, scene, &mut out)?;
+                    drag.update(p, modifiers, false, doc, scene, &mut out)?;
                 } else {
                     self.hover_at(p, scene, &mut out);
                 }
@@ -293,7 +293,7 @@ impl EditorState {
                 if let Some(start) = self.input.pen_down.take() {
                     self.place_point(start, self.camera.view_to_world(p), doc, scene, &mut out)?;
                 } else if let Some(mut drag) = self.input.drag.take() {
-                    drag.update(p, self.input.modifiers.shift, self.input.modifiers.alt, true, doc, scene, &mut out)?;
+                    drag.update(p, self.input.modifiers, true, doc, scene, &mut out)?;
                     out.push(Command::CommitGesture);
                 }
             }
@@ -329,8 +329,8 @@ impl EditorState {
                         if self.tool == Tool::Pen { out.push(Command::SetTool { tool: Tool::Select }); }
                     }
                 } else if let Some(drag) = &mut self.input.drag {
-                    if key == "shift" {
-                        drag.update(drag.last, modifiers.shift, modifiers.alt, false, doc, scene, &mut out)?;
+                    if matches!(key.as_str(), "shift" | "meta" | "command") {
+                        drag.update(drag.last, modifiers, false, doc, scene, &mut out)?;
                     }
                 } else if down {
                     if self.tool == Tool::Pen && matches!(key.as_str(), "enter" | "return") {
@@ -352,7 +352,9 @@ impl EditorState {
             return;
         }
         let hit = scene.hit(self, self.camera.view_to_world(p));
-        self.input.handle = hit.as_ref().and_then(|h| h.handle);
+        self.input.handle = hit.as_ref().and_then(|h| h.handle).map(|handle| {
+            scene.selection_box(self).map_or(handle, |b| cursor_handle(handle, b.transform))
+        });
         out.push(Command::SetHover {
             id: hit.map(|h| h.id),
         });
@@ -397,6 +399,14 @@ impl EditorState {
             }
             return Ok(());
         }
+        if m.shift && matches!(key, "h" | "v") {
+            let ids: Vec<_> = self.selection.iter().filter(|id| !scene.locked(id)).cloned().collect();
+            if !ids.is_empty() {
+                let axis = if key == "h" { Axis::Horizontal } else { Axis::Vertical };
+                out.push(Command::FlipNodes { ids, axis });
+            }
+            return Ok(());
+        }
         let tool = match key {
             "v" => Tool::Select,
             "f" => Tool::Frame,
@@ -429,7 +439,7 @@ impl EditorState {
                         y: Some(n.y + delta.y),
                         ..Default::default()
                     };
-                    out.push(Command::UpdateNode { id, patch });
+                    out.push(Command::UpdateNode { ignore_constraints: false, id, patch });
                 }
                 return Ok(());
             }
@@ -640,13 +650,13 @@ impl Drag {
     fn update(
         &mut self,
         p: Point,
-        shift: bool,
-        alt: bool,
+        modifiers: Modifiers,
         end: bool,
         doc: &Document,
         scene: &Scene,
         out: &mut Vec<Command>,
     ) -> ResultOf<()> {
+        let Modifiers { shift, alt, meta, .. } = modifiers;
         self.last = p;
         let dx = p.x - self.start.x;
         let dy = p.y - self.start.y;
@@ -688,7 +698,7 @@ impl Drag {
                 while delta <= -180. { delta += 360.; }
                 let turn = if shift {
                     if *multi { (delta / 15.).round() * 15. } else {
-                        let base = targets.first().map_or(0., |t| t.rotation);
+                        let base = targets.first().map_or(0., |t| t.rotation * t.parent_inv.det().signum());
                         ((base + delta) / 15.).round() * 15. - base
                     }
                 } else { delta };
@@ -698,7 +708,7 @@ impl Drag {
                     let centre = Point { x: pivot.x + cos * d.x - sin * d.y, y: pivot.y + sin * d.x + cos * d.y };
                     let local = target.parent_inv.apply(centre);
                     let free = flow_parent(doc, doc.get(&target.id)?).is_none();
-                    out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch { x: free.then_some(local.x - target.size.0 / 2.), y: free.then_some(local.y - target.size.1 / 2.), rotation: Some(target.rotation + turn), ..Default::default() } });
+                    out.push(Command::UpdateNode { ignore_constraints: false, id: target.id.clone(), patch: NodePatch { x: free.then_some(local.x - target.size.0 / 2.), y: free.then_some(local.y - target.size.1 / 2.), rotation: Some(target.rotation + turn * target.parent_inv.det().signum()), ..Default::default() } });
                 }
             }
             Action::Draw {
@@ -750,7 +760,7 @@ impl Drag {
                         if end {
                             let centre = target.transform.apply(Point { x: target.size.0 / 2., y: target.size.1 / 2. });
                             out.push(Command::MoveNodes { page: None, ids: vec![target.id.clone()], parent: None, index: None, preserve_world: true });
-                            out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch {
+                            out.push(Command::UpdateNode { ignore_constraints: false, id: target.id.clone(), patch: NodePatch {
                                 x: Some(centre.x + x - target.size.0 / 2.), y: Some(centre.y + y - target.size.1 / 2.), ..Default::default()
                             } });
                         }
@@ -764,9 +774,9 @@ impl Drag {
                     let target = &nodes[0];
                     let n = doc.get(&target.id)?;
                     let mut patch = rotated_resize_patch(target, n, h, x, y, shift, alt);
-                    resize_axes(doc, n, &mut patch);
+                    resize_axes(doc, n, target.size, &mut patch);
                     if patch.width.is_some() || patch.height.is_some() {
-                        out.push(Command::UpdateNode { id: target.id.clone(), patch });
+                        out.push(Command::UpdateNode { ignore_constraints: meta, id: target.id.clone(), patch });
                     }
                     return Ok(());
                 }
@@ -793,7 +803,7 @@ impl Drag {
                             if (width - target.size.0).abs() > 1e-9 { sizing.horizontal = SizingMode::Fixed; }
                             if (height - target.size.1).abs() > 1e-9 { sizing.vertical = SizingMode::Fixed; }
                             if sizing != n.layout_sizing {
-                                out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch {
+                                out.push(Command::UpdateNode { ignore_constraints: meta, id: target.id.clone(), patch: NodePatch {
                                     layout_sizing: Some(sizing), ..Default::default()
                                 } });
                             }
@@ -801,8 +811,8 @@ impl Drag {
                         }
                         let local = target.parent_inv.apply(world_centre);
                         let mut patch = NodePatch { x: Some(local.x - width / 2.), y: Some(local.y - height / 2.), width: Some(width.max(0.01)), height: Some(height.max(0.01)), sizing: matches!(n.kind, NodeKind::Text { .. }).then_some(TextSizing::Fixed), ..Default::default() };
-                        resize_axes(doc, n, &mut patch);
-                        out.push(Command::UpdateNode { id: target.id.clone(), patch });
+                        resize_axes(doc, n, target.size, &mut patch);
+                        out.push(Command::UpdateNode { ignore_constraints: meta, id: target.id.clone(), patch });
                     }
                     return Ok(());
                 }
@@ -815,7 +825,7 @@ impl Drag {
                         ..Default::default()
                     };
                     if patch.x != Some(n.x) || patch.y != Some(n.y) {
-                        out.push(Command::UpdateNode { id: target.id.clone(), patch });
+                        out.push(Command::UpdateNode { ignore_constraints: false, id: target.id.clone(), patch });
                     }
                 }
             }
@@ -824,15 +834,17 @@ impl Drag {
     }
 }
 
-fn resize_axes(doc: &Document, n: &Node, patch: &mut NodePatch) {
+fn resize_axes(doc: &Document, n: &Node, start: (f64, f64), patch: &mut NodePatch) {
     if flow_parent(doc, n).is_some() {
         patch.x = None;
         patch.y = None;
     }
-    if patch.width.is_some_and(|w| (w - n.width).abs() < 1e-9) {
+    // Re-send changed frame axes when Command toggles at a stationary pointer.
+    let frame = matches!(n.kind, NodeKind::Frame { .. });
+    if (!frame || (start.0 - n.width).abs() < 1e-9) && patch.width.is_some_and(|w| (w - n.width).abs() < 1e-9) {
         patch.width = None;
     }
-    if patch.height.is_some_and(|h| (h - n.height).abs() < 1e-9) {
+    if (!frame || (start.1 - n.height).abs() < 1e-9) && patch.height.is_some_and(|h| (h - n.height).abs() < 1e-9) {
         patch.height = None;
     }
 }
@@ -923,10 +935,20 @@ fn rotated_resize_patch(
         Point { x: if hx > 0. { 0. } else if hx < 0. { r.width } else { r.width / 2. }, y: if hy > 0. { 0. } else if hy < 0. { r.height } else { r.height / 2. } }
     };
     let anchor_parent = target.parent_inv.apply(target.transform.apply(anchor_old));
-    let rot = Affine::rotate_deg(n.rotation);
+    let rot = n.orientation();
     let offset = rot.linear_apply(Vec2 { x: anchor_new.x - r.width / 2., y: anchor_new.y - r.height / 2. });
     let centre = Point { x: anchor_parent.x - offset.x, y: anchor_parent.y - offset.y };
     NodePatch { x: Some(centre.x - r.width / 2.), y: Some(centre.y - r.height / 2.), width: Some(r.width), height: Some(r.height), sizing: matches!(n.kind, NodeKind::Text { .. }).then_some(TextSizing::Fixed), ..Default::default() }
+}
+
+// Quantize the actual world-space handle direction, including ancestor reflections.
+fn cursor_handle(handle: Handle, transform: Affine) -> Handle {
+    use Handle::*;
+    if handle == Rotate { return Rotate; }
+    let (x, y) = handle_sign(handle);
+    let dir = transform.linear_apply(Vec2 { x, y });
+    let octant = (dir.y.atan2(dir.x).to_degrees() / 45.).round() as i32;
+    [Right, BottomRight, Bottom, BottomLeft, Left, TopLeft, Top, TopRight][octant.rem_euclid(8) as usize]
 }
 
 fn handle_sign(handle: Handle) -> (f64, f64) {
@@ -1028,9 +1050,11 @@ fn create(
     let node = NodeInit {
         kind,
         name: format!("{tool:?}"),
+        blend_mode: if tool == Tool::Frame { BlendMode::PassThrough } else { BlendMode::Normal },
         x: centre.x - r.width / 2.,
         y: centre.y - r.height / 2.,
         rotation: inverse.rotation_deg(),
+        flip_x: inverse.det() < 0.,
         width: r.width,
         height: r.height,
         fills: vec![Paint::Solid {

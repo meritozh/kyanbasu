@@ -67,7 +67,7 @@ pub(crate) fn refit(doc: &crate::Document, node: &crate::Node) -> Option<NodeIni
     };
     if !fitted {
         // Map the new box centre through the old transform before changing the pivot.
-        let centre = Affine::rotate_deg(node.rotation).apply(Point {
+        let centre = node.orientation().apply(Point {
             x: b.x0 + (width - node.width) / 2.,
             y: b.y0 + (height - node.height) / 2.,
         });

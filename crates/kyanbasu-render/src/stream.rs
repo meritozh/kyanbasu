@@ -31,7 +31,7 @@ pub(super) enum Op {
     },
 }
 fn radius(b: Option<Blur>) -> f32 {
-    b.filter(|b| b.visible).map_or(0., |b| b.radius)
+    b.map_or(0., |b| b.radius)
 }
 
 const SHAPE: u32 = 0;
@@ -245,7 +245,7 @@ impl Stream {
             chain.clear();
             let mut cursor = Some(node);
             while let Some(n) = cursor {
-                if radius(n.layer_blur) > 0.
+                if radius(n.layer_blur()) > 0.
                     || ((matches!(n.kind, NodeKind::Group { .. } | NodeKind::Instance { .. } | NodeKind::Frame { .. })
                         || n.fills
                             .iter()
@@ -266,12 +266,11 @@ impl Stream {
                 .zip(&chain)
                 .take_while(|(a, b)| **a == b.id.as_str())
                 .count();
-            let backdrop = radius(node.background_blur);
-            let shadow = node.shadow.as_ref().filter(|s| {
-                s.visible
-                    && (item.text.is_some()
-                        || matches!(node.kind, NodeKind::Path { .. })
-                        || node.fills.iter().any(|p| matches!(p, Paint::Image { .. })))
+            let backdrop = radius(node.background_blur());
+            let shadow = node.shadow().filter(|_| {
+                item.text.is_some()
+                    || matches!(node.kind, NodeKind::Path { .. })
+                    || node.fills.iter().any(|p| matches!(p, Paint::Image { .. }))
             });
             let special = backdrop > 0. || shadow.is_some();
             let clip = item.clip.unwrap_or(0);
@@ -287,7 +286,7 @@ impl Stream {
                     stream.ops.push(Op::Push {
                         bounds: snapshot.visual_bounds(&n.id).unwrap(),
                         opacity: n.opacity,
-                        radius: radius(n.layer_blur),
+                        radius: radius(n.layer_blur()),
                         clip,
                     });
                 }
@@ -461,8 +460,7 @@ impl Stream {
         let mut separate_shadow = false;
         if !path
             && !raster_shadow
-            && let Some(s) = &node.shadow
-            && s.visible
+            && let Some(s) = node.shadow()
             && limit + s.spread > 0.
         {
             let mut shadow = shape;
@@ -482,7 +480,7 @@ impl Stream {
             shadow.xform = item.transform.coefficients().map(|v| v as f32);
             shadow.clip = item.clip.unwrap_or(0);
             stream.push(shadow, item.clip_aabb);
-            if radius(node.background_blur) > 0. {
+            if radius(node.background_blur()) > 0. {
                 separate_shadow = true;
                 stream.barrier = true;
             }

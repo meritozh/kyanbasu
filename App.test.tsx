@@ -131,8 +131,9 @@ test("paint, shadow, opacity gesture and text edits reach the session", async ()
   await app.press("label:Turn on");
   await change(app, "Spread", "8");
   await app.press("label:Turn off");
-  expect(node().shadow?.visible).toBe(false);
-  expect(node().shadow?.spread).toBe(8);
+  expect(node().effects?.find((e) => e.kind === "drop_shadow")?.visible).toBe(false);
+  const drop = node().effects?.find((e) => e.kind === "drop_shadow");
+  expect(drop && "shadow" in drop && drop.shadow.spread).toBe(8);
   await app.press("label:Heading");
   await change(app, "Weight", "700");
   await change(app, "Size", "26");
@@ -239,6 +240,33 @@ function chooseMenu(label: string, ids: string[]) {
   throw new Error("Missing or disabled menu item " + label);
 }
 
+test("Flip shortcuts, Arrange menu and Inspector share selection and control", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 1200 });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "rectangle", name: "Flip test" } },
+    { type: "set_selection", ids: ["box"] });
+  await app.waitFor("label:Flip Horizontal");
+  await app.waitUntil(() => app.value("label:Name") === "Flip test");
+  for (const [label, shortcut, key] of [
+    ["Flip Horizontal", "shift+h", "flip_x"], ["Flip Vertical", "shift+v", "flip_y"],
+  ] as const) {
+    await app.keyboard.press(shortcut);
+    expect(node()[key]).toBe(true);
+    chooseMenu(label, ["box"]);
+    expect(!!node()[key]).toBe(false);
+    await app.press("label:" + label);
+    expect(node()[key]).toBe(true);
+    await app.press("label:" + label);
+  }
+  expect(Kyanbasu.testAcquire("Flip")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Flip Horizontal", "Flip Vertical"]) expect(app.enabled("label:" + label)).toBe(false);
+  await app.keyboard.press("shift+h");
+  await app.keyboard.press("shift+v");
+  expect(!!node().flip_x || !!node().flip_y).toBe(false);
+  await app.press("label:Stop >> nth=0");
+});
+
 test("Arrange menu and Inspector act on the selection", async () => {
   const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 960 });
   dispatch({ type: "new_document" });
@@ -328,7 +356,7 @@ test("agent control disables every Arrange action and Select All", async () => {
     await app.rightClick("id:probe");
     expect(app.menu()!.find((item) => item.label === "Insert > Image…")?.disabled).toBe(disabled);
     const actions = app.menu()!.filter(({ label }) => label.startsWith("Arrange > ") || label === "Edit > Select All");
-    expect(actions.length).toBe(22);
+    expect(actions.length).toBe(24);
     for (const item of actions) {
       const incompatible = pathLabels.some((name) => item.label === "Arrange > " + name);
       expect(item.disabled).toBe(disabled || incompatible);
@@ -611,16 +639,19 @@ test("blur controls, text and path shadows, and group limits", async () => {
   );
   await app.waitFor("label:Content");
   await app.press("label:Turn on");
-  expect(node().shadow?.visible).toBe(true);
+  expect(node().effects?.find((e) => e.kind === "drop_shadow")?.visible).toBe(true);
   for (const [label, field] of [["Layer Blur", "layer_blur"], ["Background Blur", "background_blur"]] as const) {
     await app.press("label:Add " + label);
     await change(app, label + " radius", "256");
     await app.press("label:" + label + " visible");
-    expect(node()[field]).toEqual({ radius: 256, visible: false });
+    const effect = () => node().effects?.find((e) => e.kind === field);
+    const changed = effect();
+    expect(changed?.visible).toBe(false);
+    expect(changed && "blur" in changed && changed.blur.radius).toBe(256);
     await app.press("label:Remove " + label);
-    expect(!!node()[field]).toBe(false);
+    expect(!!effect()).toBe(false);
     await app.press("label:Undo");
-    expect(node()[field]?.radius).toBe(256);
+    expect(effect()).toEqual(changed);
   }
   expect(Kyanbasu.testAcquire("Effects test")).toBe(true);
   await app.waitFor("is working");
@@ -634,7 +665,7 @@ test("blur controls, text and path shadows, and group limits", async () => {
   await app.press("label:Flatten");
   await app.waitFor("label:Evenodd");
   await app.press("label:Turn on");
-  expect(node("shape").shadow?.visible).toBe(true);
+  expect(node("shape").effects?.find((e) => e.kind === "drop_shadow")?.visible).toBe(true);
   expect(Kyanbasu.testAcquire("Path effects")).toBe(true);
   await app.waitFor("is working");
   for (const label of ["Turn off", "Add Layer Blur", "Add Background Blur"])
@@ -645,7 +676,7 @@ test("blur controls, text and path shadows, and group limits", async () => {
   expect(app.shows("label:Turn on")).toBe(false);
   expect(app.shows("label:Add Background Blur")).toBe(false);
   await app.press("label:Add Layer Blur");
-  expect(node("group").layer_blur?.visible).toBe(true);
+  expect(node("group").effects?.find((e) => e.kind === "layer_blur")?.visible).toBe(true);
 });
 
 test("Auto Layout frame, flow child limits and viewer controls", async () => {
@@ -679,6 +710,8 @@ test("Auto Layout frame, flow child limits and viewer controls", async () => {
   await app.press("label:Stop >> nth=0");
   dispatch({ type: "set_selection", ids: ["box"] });
   await app.waitFor("label:Absolute");
+  expect(app.enabled("label:Horizontal · Start ▾")).toBe(false);
+  expect(app.shows("Auto Layout controls flow children. Choose Absolute to use constraints.")).toBe(true);
   expect(app.shows("label:Hug")).toBe(false);
   expect(app.enabled("label:X")).toBe(false);
   expect(app.enabled("label:Y")).toBe(false);
@@ -686,6 +719,11 @@ test("Auto Layout frame, flow child limits and viewer controls", async () => {
   expect(node().layout_sizing?.vertical).toBe("fill");
   await app.press("label:Absolute");
   expect(node().layout_positioning).toBe("absolute");
+  await app.press("label:Horizontal · Start ▾");
+  await app.press("label:Horizontal Both");
+  await app.press("label:Vertical · Start ▾");
+  await app.press("label:Vertical Scale");
+  expect(node().constraints).toEqual({ horizontal: "both", vertical: "scale" });
   expect(app.enabled("label:X")).toBe(true);
   await change(app, "Min Width", "10");
   await change(app, "Max Height", "90");
@@ -693,7 +731,7 @@ test("Auto Layout frame, flow child limits and viewer controls", async () => {
   expect(node().max_height).toBe(90);
   expect(Kyanbasu.testAcquire("Child sizing")).toBe(true);
   await app.waitFor("is working");
-  for (const label of ["Auto", "Absolute", "Fixed >> nth=0", "Fill >> nth=1", "Min Width", "Max Height"])
+  for (const label of ["Horizontal · Both ▾", "Vertical · Scale ▾", "Auto", "Absolute", "Fixed >> nth=0", "Fill >> nth=1", "Min Width", "Max Height"])
     expect(app.enabled("label:" + label)).toBe(false);
   await app.press("label:Stop >> nth=0");
   dispatch({ type: "set_selection", ids: ["art"] });

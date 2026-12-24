@@ -623,7 +623,7 @@ impl Session {
                         None if index == len => fills.push(paint.clone()),
                         None => return Err(stale()),
                     }
-                    cmds.push(Command::UpdateNode {
+                    cmds.push(Command::UpdateNode { ignore_constraints: false,
                         id: id.clone(),
                         patch: NodePatch {
                             fills: Some(fills),
@@ -1386,6 +1386,8 @@ impl Session {
                         | Command::EditPaint { id, .. }
                         | Command::EditPath { id, .. } => doc.node_page(id).map(str::to_owned),
                         Command::DeleteNodes { ids }
+                        | Command::FlipNodes { ids, .. }
+                        | Command::SetConstraints { ids, .. }
                         | Command::RotateNodes { ids, .. }
                         | Command::AlignNodes { ids, .. }
                         | Command::DistributeNodes { ids, .. }
@@ -1421,7 +1423,7 @@ impl Session {
                             .map_err(|e| e.at(i))?;
                     } else {
                         draft.last_paste = None;
-                        doc.apply(c, previous.rev + 1, &mut created).map_err(|e| e.at(i))?;
+                        doc.apply_with_baseline(c, previous.rev + 1, &mut created, draft.gesture_start.as_ref().map(|start| start.doc.as_ref())).map_err(|e| e.at(i))?;
                     }
                     if creates_page {
                         hint_page = created.get(first_created).cloned();

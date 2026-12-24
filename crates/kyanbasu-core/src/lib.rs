@@ -6,11 +6,14 @@
 //! Use a second create with `"parent":"card"` to attach a child. Move indices
 //! refer to the destination list after removal. Node-local positions and text
 //! sizes are in points. Camera translation and handle hit radii use view points.
-//! Omit a property to leave it alone, or send null to clear a stroke, shadow
+//! Omit a property to leave it alone, or send null to clear a stroke
 //! or explicit line height. Undo and cancel never recycle published IDs.
 mod clipboard;
 mod command;
 mod components;
+mod constraints;
+mod v7;
+pub use v7::*;
 mod document;
 mod document_index;
 mod file;

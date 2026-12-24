@@ -240,7 +240,7 @@ fn expand(r: Rect, x: f64, y: f64) -> Rect {
 }
 
 fn layer_bounds(n: &Node, r: Rect) -> Rect {
-    let pad = n.layer_blur.filter(|b| b.visible).map_or(0., |b| 1.5 * f64::from(b.radius));
+    let pad = n.layer_blur().map_or(0., |b| 1.5 * f64::from(b.radius));
     expand(r, pad, pad)
 }
 
@@ -262,7 +262,7 @@ fn effect_bounds(n: &Node, transform: Affine, r: Rect) -> Rect {
         }
     });
     let r = expand(r, stroke, stroke);
-    let Some(s) = n.shadow.as_ref().filter(|s| s.visible) else { return r };
+    let Some(s) = n.shadow() else { return r };
     let offset = transform.linear_apply(Vec2 { x: s.x.into(), y: s.y.into() });
     let pad = 1.5 * f64::from(s.blur) + f64::from(s.spread);
     expand(r, (offset.x.abs() + pad).max(0.), (offset.y.abs() + pad).max(0.))
@@ -337,7 +337,7 @@ impl Scene {
                 }
             }
             let local = Affine::translate(n.x + width / 2., n.y + height / 2.)
-                .mul(Affine::rotate_deg(n.rotation))
+                .mul(n.orientation())
                 .mul(Affine::translate(-width / 2., -height / 2.));
             let transform = a.transform.mul(local);
             let corners = [
@@ -520,7 +520,7 @@ impl Scene {
             let rotation = selected[0].transform.rotation_deg();
             let oriented = selected
                 .iter()
-                .all(|g| (g.transform.rotation_deg() - rotation).abs() <= 0.01);
+                .all(|g| ((g.transform.rotation_deg() - rotation + 90.).rem_euclid(180.) - 90.).abs() <= 0.01);
             if oriented {
                 let inv = Affine::rotate_deg(-rotation);
                 let bounds = selected
@@ -1165,6 +1165,7 @@ fn components_10k() {
         builds.push(start.elapsed());
         assert_eq!(scene.list.len(), 10000);
         let cmd = Command::UpdateNode {
+            ignore_constraints: false,
             id: "box0".into(),
             patch: NodePatch {
                 x: Some(i as f64),

@@ -11,7 +11,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub const CURRENT_VERSION: u32 = 6;
+pub const CURRENT_VERSION: u32 = 7;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +39,8 @@ struct FilePage {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     background: Option<String>,
+    #[serde(default)]
+    guides: Vec<RulerGuide>,
     children: Vec<Value>,
 }
 
@@ -112,6 +114,87 @@ fn v5_to_v6(value: &mut Value) -> ResultOf<()> {
     value["version"] = Value::from(6);
     Ok(())
 }
+fn v6_to_v7(value: &mut Value) -> ResultOf<()> {
+    fn visit(node: &mut Value) -> ResultOf<()> {
+        let obj = node
+            .as_object_mut()
+            .ok_or_else(|| DispatchError::invalid("children", "expected node"))?;
+        let mut effects = vec![];
+        for (key, id, kind, payload) in [
+            (
+                "background_blur",
+                "legacy_bg_blur",
+                "background_blur",
+                "blur",
+            ),
+            ("shadow", "legacy_shadow", "drop_shadow", "shadow"),
+            ("layer_blur", "legacy_layer_blur", "layer_blur", "blur"),
+        ] {
+            if let Some(mut data) = obj.remove(key).filter(|v| !v.is_null()) {
+                let visible = data
+                    .as_object_mut()
+                    .and_then(|o| o.remove("visible"))
+                    .unwrap_or(Value::Bool(true));
+                effects.push(
+                    serde_json::json!({"kind":kind,"id":id,"visible":visible,(payload):data}),
+                );
+            }
+        }
+        obj.insert("effects".into(), Value::Array(effects));
+        let container = matches!(
+            obj.get("kind").and_then(Value::as_str),
+            Some("frame" | "group" | "instance")
+        );
+        obj.insert(
+            "blend_mode".into(),
+            if container { "pass_through" } else { "normal" }.into(),
+        );
+        obj.insert(
+            "constraints".into(),
+            serde_json::json!({"horizontal":"start","vertical":"start"}),
+        );
+        obj.insert("layout_grids".into(), Value::Array(vec![]));
+        for key in ["flip_x", "flip_y"] {
+            obj.insert(key.into(), false.into());
+        }
+        if let Some(masks) = obj.get_mut("overrides").and_then(Value::as_object_mut) {
+            for mask in masks.values_mut().filter_map(Value::as_array_mut) {
+                for field in mask {
+                    if matches!(
+                        field.as_str(),
+                        Some("shadow" | "layer_blur" | "background_blur")
+                    ) {
+                        *field = "effects".into();
+                    }
+                }
+            }
+        }
+        if let Some(children) = obj.get_mut("children").and_then(Value::as_array_mut) {
+            for child in children {
+                visit(child)?;
+            }
+        }
+        Ok(())
+    }
+    let pages = value
+        .get_mut("document")
+        .and_then(|d| d.get_mut("pages"))
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| DispatchError::invalid("pages", "expected pages"))?;
+    for page in pages {
+        let obj = page
+            .as_object_mut()
+            .ok_or_else(|| DispatchError::invalid("page", "expected object"))?;
+        obj.insert("guides".into(), Value::Array(vec![]));
+        if let Some(children) = obj.get_mut("children").and_then(Value::as_array_mut) {
+            for child in children {
+                visit(child)?;
+            }
+        }
+    }
+    value["version"] = 7.into();
+    Ok(())
+}
 fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
     let mut version = from;
     while version < CURRENT_VERSION {
@@ -121,6 +204,7 @@ fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
             3 => v3_to_v4(value)?,
             4 => v4_to_v5(value)?,
             5 => v5_to_v6(value)?,
+            6 => v6_to_v7(value)?,
             _ => return Err(DispatchError::invalid("version", "unsupported migration")),
         }
         version += 1;
@@ -172,6 +256,7 @@ impl Document {
                         id: p.id.clone(),
                         name: p.name.clone(),
                         background: p.background.clone(),
+                        guides: p.guides.clone(),
                         children: self.nested(&p.roots, usize::MAX),
                     })
                     .collect(),
@@ -231,6 +316,7 @@ impl Document {
                 id: p.id,
                 name: p.name,
                 background: p.background,
+                guides: p.guides,
                 roots,
             }));
         }
@@ -274,4 +360,22 @@ impl Document {
         }
         Ok(id)
     }
+}
+
+#[test]
+fn legacy_effect_overrides_collapse_and_preserve_hidden_entries() {
+    use serde_json::json;
+    let mut file = json!({"version":6,"document":{"pages":[{"children":[{
+        "kind":"instance","component":"c","overrides":{"c":["shadow","layer_blur","background_blur","name"]},
+        "shadow":{"visible":false,"x":3,"y":0,"color":"#abcdef99","blur":8,"spread":1},
+        "layer_blur":{"radius":4},"background_blur":{"radius":9}
+    }]}]}});
+    v6_to_v7(&mut file).unwrap();
+    let node: NodeInit = serde_json::from_value(file["document"]["pages"][0]["children"][0].take()).unwrap();
+    let NodeKind::Instance { overrides, .. } = &node.kind else { panic!() };
+    assert_eq!(overrides["c"], BTreeSet::from([OverrideField::Name, OverrideField::Effects]));
+    assert_eq!(node.effects.len(), 3);
+    assert_eq!(node.effects[1].id, "legacy_shadow");
+    assert!(!node.effects[1].visible);
+    assert!(node.shadow().is_none());
 }

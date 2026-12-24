@@ -19,6 +19,39 @@ fn png(width: u32) -> Vec<u8> {
 }
 const JPEG: &[u8] = include_bytes!("fixtures/red.jpg");
 
+// Compare every legacy field while checking the new effect IDs and payloads.
+fn assert_migrated_children(current: &Value, old: &Value) {
+    let mut current = current.clone();
+    let nodes = current.as_array_mut().unwrap();
+    assert_eq!(nodes.len(), old.as_array().unwrap().len());
+    for (i, node) in nodes.iter_mut().enumerate() {
+        if node.get("children").is_some() {
+            assert_migrated_children(&node["children"], &old[i]["children"]);
+            node["children"] = old[i]["children"].clone();
+        }
+        let obj = node.as_object_mut().unwrap();
+        for key in ["blend_mode", "constraints", "layout_grids"] {
+            obj.remove(key);
+        }
+        obj.insert("shadow".into(), Value::Null);
+        if let Some(effects) = obj.remove("effects") {
+            for fx in effects.as_array().unwrap() {
+                let (field, id, data) = match fx["kind"].as_str().unwrap() {
+                    "layer_blur" => ("layer_blur", "legacy_layer_blur", "blur"),
+                    "background_blur" => ("background_blur", "legacy_bg_blur", "blur"),
+                    "drop_shadow" => ("shadow", "legacy_shadow", "shadow"),
+                    _ => panic!("unexpected migrated effect {fx}"),
+                };
+                assert_eq!(fx["id"], id);
+                let mut legacy = fx[data].clone();
+                legacy["visible"] = fx["visible"].clone();
+                obj.insert(field.into(), legacy);
+            }
+        }
+        assert_eq!(*node, old[i]);
+    }
+}
+
 #[test]
 fn v3_ring_survives_migration_and_roundtrip() {
     let s = Session::new();
@@ -27,7 +60,7 @@ fn v3_ring_survives_migration_and_roundtrip() {
     assert_eq!(old["version"], 3);
     run(&s, json!({"type":"open","path":path})).unwrap();
     let before = s.snapshot();
-    assert_eq!(before.document.version, 6);
+    assert_eq!(before.document.version, 7);
     let ring = &before.document.nodes["ring"];
     assert!(matches!(
         ring.kind,
@@ -38,15 +71,15 @@ fn v3_ring_survives_migration_and_roundtrip() {
     ));
     assert!(matches!(ring.fills[0], Paint::RadialGradient { .. }));
     assert_eq!(ring.stroke.as_ref().unwrap().dash, [5., 3.]);
-    assert!(ring.layer_blur.is_none() && ring.background_blur.is_none());
+    assert!(ring.effects.is_empty());
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v6.kyan");
+    let path = dir.path().join("v7.kyan");
     run(&s, json!({"type":"save","path":path})).unwrap();
     let new: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert!(new.get("images").is_none());
-    assert_eq!(
-        new["document"]["pages"][0]["children"],
-        old["document"]["children"]
+    assert_migrated_children(
+        &new["document"]["pages"][0]["children"],
+        &old["document"]["children"],
     );
     run(&s, json!({"type":"open","path":path})).unwrap();
     assert_eq!(before.document, s.snapshot().document);
@@ -140,8 +173,8 @@ fn embedded_images_are_file_local_and_history_reachable() {
 fn effects_patch_and_rotated_visual_bounds() {
     let s = Session::new();
     let shadow = json!({"color":"#000000ff","x":4,"y":2,"blur":6,"spread":1});
-    run(&s,json!({"type":"create_node","id":"t","node":{"kind":"text","content":"abc","shadow":shadow}})).unwrap();
-    run(&s,json!({"type":"create_node","id":"r","node":{"kind":"rectangle","rotation":90,"stroke":Stroke::default(),"shadow":shadow,"layer_blur":{"radius":4},"background_blur":{"radius":256}}})).unwrap();
+    run(&s,json!({"type":"create_node","id":"t","node":{"kind":"text","content":"abc","effects":[{"kind":"drop_shadow","id":"s","visible":true,"shadow":shadow}]}})).unwrap();
+    run(&s,json!({"type":"create_node","id":"r","node":{"kind":"rectangle","rotation":90,"stroke":Stroke::default(),"effects":[{"kind":"drop_shadow","id":"s","visible":true,"shadow":shadow},{"id":"l","kind":"layer_blur","visible":true,"blur":{"radius":4}},{"id":"b","kind":"background_blur","visible":true,"blur":{"radius":256}}]}})).unwrap();
     let snap = s.snapshot();
     let r = snap.node("r").unwrap().bounds;
     let v = snap.visual_bounds("r").unwrap();
@@ -150,12 +183,12 @@ fn effects_patch_and_rotated_visual_bounds() {
     for key in ["background_blur", "layer_blur"] {
         for radius in [-1, 257] {
             assert_eq!(
-                patch(json!({key:{"radius":radius}})).unwrap_err().kind,
-                ErrorKind::Validation { path: key.into() }
+                patch(json!({"effects":[{"id":"b","kind":key,"visible":true,"blur":{"radius":radius}}]})).unwrap_err().kind,
+                ErrorKind::Validation { path: "effects.blur".into() }
             );
         }
     }
-    patch(json!({"layer_blur":null,"background_blur":null,"shadow":null,"stroke":null})).unwrap();
+    patch(json!({"effects":[],"stroke":null})).unwrap();
     assert_eq!(s.snapshot().visual_bounds("r"), Some(r));
 }
 
@@ -179,18 +212,15 @@ fn paint_and_group_validation() {
     }
     n.fills.clear();
     n.kind = NodeKind::Group { children: vec![] };
-    n.layer_blur = Some(Blur {
-        radius: 1.,
-        visible: true,
-    });
+    let blur = Blur { radius: 1. };
+    n.effects.push(Effect { id: "blur".into(), visible: true, kind: EffectKind::LayerBlur { blur } });
     assert!(n.validate().is_ok());
-    n.background_blur = n.layer_blur;
+    n.effects[0].kind = EffectKind::BackgroundBlur { blur };
     assert!(n.validate().is_err());
-    n.background_blur = None;
-    n.shadow = Some(
-        serde_json::from_value(json!({"x":0,"y":0,"blur":1,"spread":0,"color":"#000000ff"}))
-            .unwrap(),
-    );
+    let shadow: DropShadow = serde_json::from_value(json!({"x":0,"y":0,"blur":1,"spread":0,"color":"#000000ff"})).unwrap();
+    n.effects[0].kind = EffectKind::DropShadow { shadow: shadow.clone() };
+    assert!(n.validate().is_err());
+    n.effects[0].kind = EffectKind::InnerShadow { shadow };
     assert!(n.validate().is_err());
 }
 
@@ -208,7 +238,7 @@ fn visual_bounds_include_path_miter_and_group_blur() {
     run(&s, json!({"type":"group_nodes","ids":["ring"],"id":"g"})).unwrap();
     run(
         &s,
-        json!({"type":"update_node","id":"g","patch":{"layer_blur":{"radius":10}}}),
+        json!({"type":"update_node","id":"g","patch":{"effects":[{"id":"l","kind":"layer_blur","visible":true,"blur":{"radius":10}}]}}),
     )
     .unwrap();
     assert_eq!(
@@ -217,7 +247,7 @@ fn visual_bounds_include_path_miter_and_group_blur() {
     );
     run(
         &s,
-        json!({"type":"update_node","id":"g","patch":{"layer_blur":{"radius":10,"visible":false}}}),
+        json!({"type":"update_node","id":"g","patch":{"effects":[{"id":"l","kind":"layer_blur","visible":false,"blur":{"radius":10}}]}}),
     )
     .unwrap();
     assert_eq!(s.snapshot().visual_bounds("g").unwrap(), ring);
@@ -329,9 +359,9 @@ fn m1d_v5_opens_and_roundtrips_node_by_node() {
     run(&s, json!({"type":"save","path":saved})).unwrap();
     let written: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
     assert_eq!(written["images"], frozen["images"]);
-    assert_eq!(
-        written["document"]["pages"][0]["children"],
-        frozen["document"]["children"]
+    assert_migrated_children(
+        &written["document"]["pages"][0]["children"],
+        &frozen["document"]["children"],
     );
     let reopened = Session::new();
     run(&reopened, json!({"type":"open","path":saved})).unwrap();

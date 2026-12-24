@@ -5,7 +5,7 @@ mod canvas;
 pub use bridge::Kyanbasu;
 use canvas::Canvas;
 use kyanbasu_core::{
-    Command, DropShadow, GradientStop, NodeInit, NodeKind, Paint, Session,
+    BlendMode, Effect, EffectKind, Command, DropShadow, GradientStop, NodeInit, NodeKind, Paint, Session,
 };
 use nsh_core::prelude::*;
 use std::sync::{Arc, OnceLock};
@@ -72,14 +72,20 @@ fn demo() -> Vec<Command> {
                 })
                 .collect(),
         }],
-        shadow: Some(DropShadow {
-            color: "#21194344".into(),
-            x: 0.,
-            y: 12.,
-            blur: 32.,
-            spread: 0.,
+        blend_mode: BlendMode::PassThrough,
+        effects: vec![Effect {
+            id: "dusk_shadow".into(),
             visible: true,
-        }),
+            kind: EffectKind::DropShadow {
+                shadow: DropShadow {
+                    color: "#21194344".into(),
+                    x: 0.,
+                    y: 12.,
+                    blur: 32.,
+                    spread: 0.,
+                },
+            },
+        }],
         ..Default::default()
     };
     let ellipse = |name: &str, x, y, width, height, color: &str| {

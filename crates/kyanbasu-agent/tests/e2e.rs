@@ -106,7 +106,7 @@ fn card() -> Value {
             "kind":"rectangle","x":10,"y":10,"width":200,"height":120,"corner_radius":[12,12,12,12],
             "fills":[{"type":"linear_gradient","from":[0,0],"to":[1,0],"stops":[
                 {"offset":0,"color":"#ff0000ff"},{"offset":1,"color":"#0000ffff"}]}],
-            "shadow":{"color":"#00000099","x":0,"y":4,"blur":4,"spread":0}
+            "effects":[{"kind":"drop_shadow","id":"s","visible":true,"shadow":{"color":"#00000099","x":0,"y":4,"blur":4,"spread":0}}]
         }},
         {"type":"create_node","id":"dot","parent":"card","node":{
             "kind":"ellipse","x":30,"y":30,"width":30,"height":30,"fills":[{"type":"solid","color":"#00ff00ff"}]
@@ -149,7 +149,7 @@ async fn exercise(path: &Path, session: &Session) {
     for command in [
         "bring_to_front", "bring_forward", "send_backward", "send_to_back",
         "create_component", "create_instance", "detach_instance", "reset_overrides",
-        "create_node", "rotate_nodes", "group_nodes", "ungroup_nodes", "align_nodes",
+        "create_node", "rotate_nodes", "flip_nodes", "set_constraints", "ignore_constraints", "group_nodes", "ungroup_nodes", "align_nodes",
         "distribute_nodes", "edit_path", "boolean_nodes", "flatten_nodes",
         "edit_text", "begin_text_edit", "set_composition", "end_text_edit",
     ] {
@@ -364,12 +364,17 @@ async fn exercise(path: &Path, session: &Session) {
             {"type":"create_node","id":"board","node":{"kind":"frame","width":400,"height":300}},
             {"type":"create_node","id":"card-a","parent":"board","node":{"kind":"frame","x":50,"width":100,"height":60}},
             {"type":"create_node","id":"card-b","parent":"board","node":{"kind":"frame","x":200,"width":100,"height":60}},
+            {"type":"flip_nodes","ids":["card-a"],"axis":"horizontal"},
+            {"type":"set_constraints","ids":["card-b"],"horizontal":"center","vertical":"end"},
+            {"type":"update_node","id":"board","patch":{"width":420},"ignore_constraints":true},
             {"type":"rotate_nodes","ids":["card-a"],"by":45},
             {"type":"group_nodes","ids":["card-a","card-b"],"id":"cards"},
             {"type":"align_nodes","ids":["cards"],"align":"middle","to":"parent"}
         ]}),
     )
     .await;
+    assert_eq!(ok(&client, "get_node", json!({"id":"card-a"})).await["flip_x"], true);
+    assert_eq!(ok(&client, "get_node", json!({"id":"card-b"})).await["constraints"]["vertical"], "end");
     let group = ok(&client, "get_node", json!({"id":"cards"})).await;
     assert_eq!(group["kind"], "group");
     assert_eq!(group["children"], json!(["card-a", "card-b"]));
@@ -380,7 +385,7 @@ async fn exercise(path: &Path, session: &Session) {
         "dash":[4,3],"dash_offset":1,"cap":"round","join":"bevel","miter_limit":5});
     ok(&client, "dispatch", json!({"commands":[
         {"type":"create_node","id":"tri","node":{"kind":"path","x":800,"path":"m0 0h40v40z","stroke":stroke,
-            "shadow":{"color":"#000000ff","x":1,"y":2,"blur":3,"spread":0}}},
+            "effects":[{"kind":"drop_shadow","id":"s","visible":true,"shadow":{"color":"#000000ff","x":1,"y":2,"blur":3,"spread":0}}]}},
         {"type":"edit_path","id":"tri","ops":[{"op":"move","subpath":0,"index":1,"point":{"x":50,"y":0}}]},
         {"type":"create_node","id":"disc","node":{"kind":"ellipse","x":800}},
         {"type":"flatten_nodes","ids":["disc"]}
@@ -388,7 +393,7 @@ async fn exercise(path: &Path, session: &Session) {
     let tri = ok(&client, "get_node", json!({"id":"tri"})).await;
     assert_eq!(tri["fill_rule"], "nonzero");
     assert_eq!(tri["width"], 50.);
-    assert_eq!(tri["shadow"]["blur"], 3.);
+    assert_eq!(tri["effects"][0]["shadow"]["blur"], 3.);
     assert!(tri["path"].as_str().unwrap().starts_with('M'));
     assert_eq!(tri["stroke"]["cap"], "round");
     assert_eq!(tri["stroke"]["join"], "bevel");
@@ -424,7 +429,8 @@ async fn exercise(path: &Path, session: &Session) {
     // Both cards started at y=0. The aligned group centres them at y=150.
     let rotated = ok(&client, "get_node", json!({"id":"card-a"})).await;
     let unit = std::f64::consts::FRAC_1_SQRT_2;
-    for (i, (x, y)) in [(-20., -80.), (80., 20.), (20., 80.), (-80., -20.)]
+    // Horizontal reflection swaps left/right corners before the 45° rotation.
+    for (i, (x, y)) in [(80., 20.), (-20., -80.), (-80., -20.), (20., 80.)]
         .into_iter()
         .enumerate()
     {
@@ -499,16 +505,16 @@ async fn exercise(path: &Path, session: &Session) {
     let copy = ok(&client, "import_image", json!({"path":png})).await;
     assert_eq!(copy["image"], photo["image"]);
     ok(&client, "dispatch", json!({"commands":[
-        {"type":"update_node","id":id,"patch":{"layer_blur":{"radius":4},"background_blur":{"radius":2}}},
-        {"type":"update_node","id":"title","patch":{"shadow":{"color":"#000000ff","x":1,"y":2,"blur":3,"spread":0}}}
+        {"type":"update_node","id":id,"patch":{"effects":[{"id":"l","kind":"layer_blur","visible":true,"blur":{"radius":4}},{"id":"b","kind":"background_blur","visible":true,"blur":{"radius":2}}]}},
+        {"type":"update_node","id":"title","patch":{"effects":[{"kind":"drop_shadow","id":"s","visible":true,"shadow":{"color":"#000000ff","x":1,"y":2,"blur":3,"spread":0}}]}}
     ]})).await;
     let query = ok(&client, "query_nodes", json!({"ids":[id]})).await;
     let row = &query["nodes"][0];
-    assert_eq!(row["layer_blur"]["radius"], 4.);
-    assert_eq!(row["background_blur"]["radius"], 2.);
+    assert_eq!(row["effects"][0]["blur"]["radius"], 4.);
+    assert_eq!(row["effects"][1]["blur"]["radius"], 2.);
     assert_eq!(row["fills"], node["fills"]);
     assert_eq!(
-        ok(&client, "get_node", json!({"id":"title"})).await["shadow"]["blur"],
+        ok(&client, "get_node", json!({"id":"title"})).await["effects"][0]["shadow"]["blur"],
         3.
     );
     let bad = error(&client, "import_image", json!({"data":"R0lGODlh"})).await;
@@ -830,7 +836,7 @@ async fn image_roundtrip(client: &Client<'_>, file: PathBuf) {
         .dispatch(Origin::Ui, vec![Command::Open { path: file }], None)
         .unwrap();
     let snapshot = fresh.snapshot();
-    assert_eq!(snapshot.document.version, 6);
+    assert_eq!(snapshot.document.version, 7);
     let mut exporter = Offscreen::new(fresh.fonts());
     for (id, original) in exports {
         let reopened = exporter
