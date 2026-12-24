@@ -38,7 +38,7 @@ fn setup(frame: Value, children: Vec<(&str, Value)>) -> Session {
 fn migrations() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("saved.kyan");
-    for (i, name) in ["m0-v1", "m1a-v2", "m1b-v3", "m1c-v4", "m1d-v5"].iter().enumerate() {
+    for (i, name) in ["m0-v1", "m1a-v2", "m1b-v3", "m1c-v4", "m1d-v5", "m2a-v6"].iter().enumerate() {
         let path = std::path::PathBuf::from(format!("tests/fixtures/{name}.kyan"));
         let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(file["version"], i + 1);
@@ -54,11 +54,18 @@ fn migrations() {
         );
         let saved: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
         assert_eq!(saved["version"], 6);
-        if i == 3 {
+        if i == 5 {
+            assert_eq!(saved["document"]["pages"], file["document"]["pages"]);
+            assert_eq!(saved["document"]["retired"], file["document"]["retired"]);
+        }
+        if i == 3 || i == 5 {
             assert_eq!(saved["images"], file["images"]);
             assert_eq!(saved["images"].as_object().unwrap().len(), 2);
         }
         apply(&s, Command::Open { path: out.clone() });
+        for (id, original) in &before.document.nodes {
+            assert_eq!(original, &s.snapshot().document.nodes[id], "{id}");
+        }
         assert_eq!(s.snapshot().document, before.document);
         stable(&s);
     }
@@ -377,4 +384,28 @@ fn instance_reflow_preserves_surrounding_arcs() {
     stable(&s);
     let edit = s.dispatch(Origin::Ui, vec![patch("other", json!({"opacity":0.5}))], None).unwrap();
     assert_eq!(edit.changed_ids, ["other"]);
+}
+
+#[test]
+fn taffy_wraps_rotated_bounds_and_reflows_bounded_fill() {
+    let s = setup(
+        json!({"kind":"frame","width":120,"layout_sizing":{"vertical":"hug"},
+               "layout":{"wrap":true,"gap":5,"counter_gap":7,"primary_align":"space_between"}}),
+        vec![
+            ("r", json!({"kind":"rectangle","width":60,"height":20,"rotation":90})),
+            ("t", json!({"kind":"text","sizing":"auto_width","content":"one two three four five six seven eight",
+                        "layout_sizing":{"horizontal":"fill","vertical":"hug"},"min_width":50,"max_width":80})),
+            ("next", json!({"kind":"ellipse","width":60,"height":10})),
+        ],
+    );
+    let r = node(&s, "r");
+    assert_eq!((r.x + r.width / 2., r.y + r.height / 2.), (10., 30.));
+    let t = node(&s, "t");
+    assert_eq!((t.x, t.width), (40., 80.));
+    assert_eq!(node(&s, "next").y, t.height.max(60.) + 7.);
+    apply(&s, patch("f", json!({"width":50})));
+    let narrow = node(&s, "t");
+    assert_eq!((narrow.y, narrow.width), (67., 50.));
+    assert!(narrow.height > t.height);
+    stable(&s);
 }

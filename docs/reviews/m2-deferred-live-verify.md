@@ -36,7 +36,7 @@ Headless baseline (`93e6c94..19c70cd`, `nsh 0.10.1`, `rustc 1.100.1`, lockfiles 
 
 ## M2b — Precision tools and visual effects, schema v7
 
-Headless baseline pending.
+- [ ] Open `m2a-v6.kyan`, resize the Auto Layout main and check rotated bounds, wrapping, absolute placement and the overridden instance on Page 2. Verify undo and redo.
 - [ ] Verify guides, snapping, rulers, grids, effects, blend modes, flips and constraints with live gestures.
 
 ## M2c — Rich text, SVG and exports, schema v8

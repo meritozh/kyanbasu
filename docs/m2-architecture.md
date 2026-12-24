@@ -216,7 +216,7 @@ All probes ran offline against exact copies of root `Cargo.lock` (`421` pkgs) an
 | Phase | Direct Pin Added (`kyanbasu-core`) | Root `Cargo.lock` | Native `Cargo.lock` | Third-Party `DEPS-CHANGED` | `wgpu` | Probe Evidence |
 |---|---|---|---|---|---|---|
 | **M2a** | *(none)* | `421 -> 421` (`+0/-0`) | `396 -> 396` (`+0/-0`) | None | `['30.0.2']` | Byte-identical to `7afe402` `[V]` |
-| **M2b** | *(none)* | `421 -> 421` (`+0/-0`) | `396 -> 396` (`+0/-0`) | None | `['30.0.2']` | Byte-identical to `7afe402` `[V]` |
+| **M2b** | `taffy = "=0.16.1"` (already locked, U10) | `421 -> 421` (`+0/-0`) | `396 -> 396` (`+0/-0`) | None | `['30.0.2']` | Only core adds `taffy`, then both locks freeze `[V]` |
 | **M2c** | `roxmltree = "=0.21.3"` (already locked), `unicode-segmentation = "=1.14.0"` (already locked), **`svgtypes = "=0.16.2"`** (subject to §12 U6) | `421 -> 422` (`+1/-0`) *(or `+0/-0` if U6 chooses `roxmltree`-only)* | `396 -> 397` (`+1/-0`) *(or `+0/-0`)* | **None** (`kyanbasu-core 0.1.0` only) | `['30.0.2']` | `[V]` Neon `roxmltree_svgtypes`, Astra `candidate/result.log`, Carbon `lockdiff.log` |
 | **M2d** | *(none)* | `422 -> 422` (`+0/-0`) | `397 -> 397` (`+0/-0`) | None | `['30.0.2']` | Frozen after M2c `[V]` |
 
@@ -470,6 +470,7 @@ Each item gives a recommended default. A blocking item must be answered before t
 - **U7:** (a) Color Emoji via `swash 0.2.11` (`sbix` + `CBDT` + `COLRv0`, 0 new crates).
 - **U8:** (a) All 4 variable types (`Color`, `Number`, `String`, `Boolean`) + `Alias` + Page and Frame/Instance `mode_overrides` + undoable detach-on-delete in use (preserving last resolved values).
 - **U9:** (a) Frame-backed `ComponentSet` + 3-tier override transfer (`PropId` -> `slot_id` -> unambiguous `(name, kind)`) with `on_unmapped: "drop"` default + diagnostic warnings (`"reject"` opt-in).
+- **U10 (added 2026-12-24):** Migrate `crates/kyanbasu-core/src/layout.rs` from the hand-rolled M1d subset to the already-locked **`taffy = "=0.16.1"` (`default-features = false, features = ["std", "flexbox", "grid"]`)** as the **first node of M2b** (`m2b-taffy-layout-migration`), matching `nsh-core 0.10.1`'s exact feature subset (avoiding `flexbox_balance`, `+0` new packages in both lockfiles — only `kyanbasu-core` adding a dependency edge to locked `taffy 0.16.1`), preserving rotated-child AABB wrapping, Parley `Measure` integration, `Arc::ptr_eq` idempotence, and R12 `<= 0.5 ms` normalize budget.
 
 Later runs treat these as binding and do not ask again. The table below keeps the original options for reference.
 

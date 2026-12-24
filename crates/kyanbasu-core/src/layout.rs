@@ -150,40 +150,117 @@ pub(crate) fn intrinsic_size(doc: &Document, n: &Node, intrinsic: [f64; 2]) -> [
     })
 }
 
-// Solve for an equal share after reserving fixed items. Freeze saturated
-// children and redistribute the remaining space among the others.
-fn distribute(doc: &mut Document, parent: &str, line: &[NodeId], a: usize, space: f64) -> bool {
-    let mut left = space;
-    let mut pending = vec![];
-    for id in line {
-        let n = &doc.nodes[id];
-        if fills(&doc.nodes[parent], n, a) {
-            pending.push(id);
+// A frame is a shallow Taffy tree. Nested frames participate as measured boxes
+// in the existing bottom-up Hug / top-down Fill waves. Absolute and invisible
+// nodes retain their document coordinates outside the flow.
+use taffy::prelude::{
+    AlignContent, AlignItems, AlignmentSafety, FlexDirection, FlexWrap, Layout, NodeId as Key,
+    Size, Style, auto, length,
+};
+use taffy::tree::{LayoutInput, LayoutOutput, RunMode};
+
+struct Item<'a> {
+    node: &'a Node,
+    style: Style,
+}
+
+struct Frame<'a> {
+    style: Style,
+    items: Vec<Item<'a>>,
+    layouts: Vec<Layout>,
+    measure: &'a mut dyn Measure,
+}
+
+// Children use dense indices, the frame itself is at items.len().
+impl taffy::TraversePartialTree for Frame<'_> {
+    type ChildIter<'a>
+        = std::iter::Map<std::ops::Range<usize>, fn(usize) -> Key>
+    where
+        Self: 'a;
+    fn child_ids(&self, id: Key) -> Self::ChildIter<'_> {
+        (0..self.child_count(id)).map(Key::from)
+    }
+    fn child_count(&self, id: Key) -> usize {
+        if usize::from(id) == self.items.len() {
+            self.items.len()
         } else {
-            left -= extent(n, a);
+            0
         }
     }
-    let mut changed = false;
-    while !pending.is_empty() {
-        let share = left / pending.len() as f64;
-        let delta: f64 = pending
-            .iter()
-            .map(|id| bound(&doc.nodes[*id], a, share) - share)
-            .sum();
-        pending.retain(|id| {
-            let n = &doc.nodes[*id];
-            let value = bound(n, a, share);
-            if (delta > 1e-9 && value <= share) || (delta < -1e-9 && value >= share) {
-                return true;
-            }
-            let mut dims = size(n);
-            dims[a] = value;
-            left -= value;
-            changed |= resize(doc, id, dims);
-            false
-        });
+    fn get_child_id(&self, _: Key, index: usize) -> Key {
+        Key::from(index)
     }
-    changed
+}
+
+impl taffy::LayoutPartialTree for Frame<'_> {
+    type CustomIdent = String;
+    type CoreContainerStyle<'a>
+        = &'a Style
+    where
+        Self: 'a;
+    fn get_core_container_style(&self, id: Key) -> &Style {
+        self.items
+            .get(usize::from(id))
+            .map_or(&self.style, |item| &item.style)
+    }
+    fn set_unrounded_layout(&mut self, id: Key, layout: &Layout) {
+        self.layouts[usize::from(id)] = *layout;
+    }
+    fn compute_child_layout(&mut self, id: Key, input: LayoutInput) -> LayoutOutput {
+        let item = &self.items[usize::from(id)];
+        let n = item.node;
+        taffy::compute_leaf_layout(
+            input,
+            &item.style,
+            |_, _| 0.,
+            |known, _| {
+                let mut result = Size {
+                    width: extent(n, 0) as f32,
+                    height: extent(n, 1) as f32,
+                };
+                if let NodeKind::Text { sizing, .. } = n.kind
+                    && text_axes(n, sizing)[1]
+                    && n.rotation == 0.
+                    && let Some(w) = known.width
+                {
+                    let mut probe = n.clone();
+                    probe.props.width = bound(n, 0, w as f64);
+                    probe.props.max_width = Some(probe.width);
+                    if let NodeKind::Text { sizing, .. } = &mut probe.props.kind {
+                        *sizing = TextSizing::AutoHeight;
+                    }
+                    if let Some((_, h)) = self.measure.text_size(&probe) {
+                        result.height = bound(n, 1, h) as f32;
+                    }
+                }
+                result
+            },
+        )
+    }
+}
+
+impl taffy::LayoutFlexboxContainer for Frame<'_> {
+    type FlexboxContainerStyle<'a>
+        = &'a Style
+    where
+        Self: 'a;
+    type FlexboxItemStyle<'a>
+        = &'a Style
+    where
+        Self: 'a;
+    fn get_flexbox_container_style(&self, _: Key) -> &Style {
+        &self.style
+    }
+    fn get_flexbox_child_style(&self, id: Key) -> &Style {
+        &self.items[usize::from(id)].style
+    }
+}
+
+fn axes<T>(f: impl Fn(usize) -> T) -> Size<T> {
+    Size {
+        width: f(0),
+        height: f(1),
+    }
 }
 
 fn frame(doc: &mut Document, id: &str, measure: &mut dyn Measure, arrange: bool) -> bool {
@@ -191,131 +268,160 @@ fn frame(doc: &mut Document, id: &str, measure: &mut dyn Measure, arrange: bool)
     let l = parent.layout().unwrap();
     let a = usize::from(l.direction == LayoutDirection::Vertical);
     let b = 1 - a;
-    let [top, right, bottom, left] = l.padding;
-    let start = [left, top];
-    let padding = [left + right, top + bottom];
-    let inner = |axis: usize| (size(&parent)[axis] - padding[axis]).max(0.);
-    let limit = if mode(&parent, a) == SizingMode::Hug {
-        [parent.max_width, parent.max_height][a].unwrap_or(f64::INFINITY) - padding[a]
-    } else {
-        inner(a)
+    if !arrange && mode(&parent, 0) != SizingMode::Hug && mode(&parent, 1) != SizingMode::Hug {
+        return false;
+    }
+    let cross_space = size(&parent)[b] - l.padding[a] - l.padding[a + 2];
+    let [top, right, bottom, left] = l.padding.map(|v| length(v as f32));
+    let hug = |i| mode(&parent, i) == SizingMode::Hug;
+    let style = Style {
+        display: taffy::Display::Flex,
+        flex_direction: if a == 0 {
+            FlexDirection::Row
+        } else {
+            FlexDirection::Column
+        },
+        flex_wrap: if l.wrap {
+            FlexWrap::Wrap
+        } else {
+            FlexWrap::NoWrap
+        },
+        padding: taffy::Rect {
+            top,
+            right,
+            bottom,
+            left,
+        },
+        gap: axes(|i| length(if i == a { l.gap } else { l.counter_gap } as f32)),
+        size: axes(|i| {
+            if hug(i) && !arrange {
+                auto()
+            } else {
+                length(size(&parent)[i] as f32)
+            }
+        }),
+        min_size: axes(|i| length(bound(&parent, i, 0.) as f32)),
+        max_size: axes(|i| {
+            [parent.max_width, parent.max_height][i].map_or_else(auto, |v| length(v as f32))
+        }),
+        justify_content: match l.primary_align {
+            PrimaryAlign::Start => AlignContent::START,
+            PrimaryAlign::Center => AlignContent::CENTER,
+            PrimaryAlign::End => AlignContent::END,
+            PrimaryAlign::SpaceBetween => AlignContent::SPACE_BETWEEN,
+        }
+        .with_safety(AlignmentSafety::Safe),
+        align_items: match l.counter_align {
+            CounterAlign::Start => AlignItems::START,
+            CounterAlign::Center => AlignItems::CENTER,
+            CounterAlign::End => AlignItems::END,
+        },
+        align_content: AlignContent::START,
+        ..Default::default()
     };
-    let mut lines: Vec<Vec<NodeId>> = vec![];
-    let mut used = 0.;
-    let mut changed = false;
+    let mut tree = Frame {
+        style,
+        items: vec![],
+        layouts: vec![],
+        measure,
+    };
+    let mut children = vec![];
     for child in parent.kind.children() {
         let n = &doc.nodes[child];
         if !n.visible || n.layout_positioning == LayoutPositioning::Absolute {
             continue;
         }
-        if arrange && fills(&parent, n, b) && !l.wrap {
-            let mut dims = size(n);
-            dims[b] = inner(b);
+        children.push(child);
+        let fill = |i| fills(&parent, n, i);
+        let reflow = matches!(n.kind, NodeKind::Text { sizing, .. } if text_axes(n, sizing)[1])
+            && fill(0)
+            && n.rotation == 0.;
+        let style = Style {
+            flex_shrink: 0.,
+            flex_grow: if fill(a) { 1. } else { 0. },
+            flex_basis: if fill(a) { length(0.) } else { auto() },
+            align_self: (l.wrap && fill(b)).then_some(AlignItems::STRETCH),
+            size: axes(|i| {
+                // A capped cross Fill still follows counter alignment. CSS
+                // stretch would pin a max-constrained item to the start.
+                if i == b && fill(b) && !l.wrap {
+                    length(bound(n, b, cross_space) as f32)
+                } else if fill(i) || (i == 1 && reflow) {
+                    auto()
+                } else {
+                    length(extent(n, i) as f32)
+                }
+            }),
+            min_size: axes(|i| length(if fill(i) { bound(n, i, 0.) as f32 } else { 0. })),
+            max_size: axes(|i| {
+                if fill(i) {
+                    [n.max_width, n.max_height][i].map_or_else(auto, |v| length(v as f32))
+                } else {
+                    auto()
+                }
+            }),
+            ..Default::default()
+        };
+        tree.items.push(Item { node: n, style });
+    }
+    tree.layouts.resize(children.len(), Layout::default());
+    let root = Key::from(tree.items.len());
+    let result = taffy::compute_flexbox_layout(
+        &mut tree,
+        root,
+        LayoutInput {
+            run_mode: RunMode::PerformLayout,
+            ..LayoutInput::HIDDEN
+        },
+    );
+    if !arrange {
+        let mut dims = size(&parent);
+        for (i, v) in [result.size.width, result.size.height]
+            .into_iter()
+            .enumerate()
+        {
+            if hug(i) {
+                dims[i] = v as f64;
+            }
+        }
+        return resize(doc, id, dims);
+    }
+    let mut changed = false;
+    for (child, layout) in children.into_iter().zip(tree.layouts) {
+        let n = &doc.nodes[child];
+        let mut dims = size(n);
+        for (i, v) in [layout.size.width, layout.size.height]
+            .into_iter()
+            .enumerate()
+        {
+            if fills(&parent, n, i) {
+                dims[i] = v as f64;
+            }
+        }
+        if dims != size(n) {
             changed |= resize(doc, child, dims);
             changed |= measure_node(doc, child, measure);
         }
         let n = &doc.nodes[child];
-        let basis = if fills(&parent, n, a) {
-            bound(n, a, 0.)
-        } else {
-            extent(n, a)
-        };
-        if lines.is_empty() || (l.wrap && used + l.gap + basis > limit) {
-            lines.push(vec![]);
-            used = 0.;
+        let mut pos = [layout.location.x as f64, layout.location.y as f64];
+        for i in 0..2 {
+            pos[i] += (extent(n, i) - size(n)[i]) / 2.;
         }
-        let line = lines.last_mut().unwrap();
-        if !line.is_empty() {
-            used += l.gap;
+        if (n.x - pos[0]).abs() > 1e-9 || (n.y - pos[1]).abs() > 1e-9 {
+            let props = &mut doc.edit(child, n.rev).props;
+            [props.x, props.y] = pos;
+            changed = true;
         }
-        line.push(child.clone());
-        used += basis;
-    }
-    let mut primary: f64 = 0.;
-    let mut cross = 0.;
-    for (i, line) in lines.iter().enumerate() {
-        let gaps = (line.len() - 1) as f64;
-        if arrange && mode(&parent, a) != SizingMode::Hug {
-            changed |= distribute(doc, id, line, a, inner(a) - l.gap * gaps);
-            for child in line {
-                if mode(&doc.nodes[child], a) == SizingMode::Fill {
-                    changed |= measure_node(doc, child, measure);
-                }
-            }
-        }
-        let length = line.iter().map(|k| extent(&doc.nodes[k], a)).sum::<f64>() + l.gap * gaps;
-        let mut thickness = line
-            .iter()
-            .map(|k| extent(&doc.nodes[k], b))
-            .fold(0., f64::max);
-        if !l.wrap && mode(&parent, b) != SizingMode::Hug {
-            thickness = inner(b);
-        }
-        primary = primary.max(length);
-        if i > 0 {
-            cross += l.counter_gap;
-        }
-        if arrange {
-            let free = (inner(a) - length).max(0.);
-            let mut cursor = start[a]
-                + match l.primary_align {
-                    PrimaryAlign::Center => free / 2.,
-                    PrimaryAlign::End => free,
-                    _ => 0.,
-                };
-            let gap = l.gap
-                + if l.primary_align == PrimaryAlign::SpaceBetween && gaps > 0. {
-                    free / gaps
-                } else {
-                    0.
-                };
-            for child in line {
-                let n = &doc.nodes[child];
-                if l.wrap && fills(&parent, n, b) {
-                    let mut dims = size(n);
-                    dims[b] = thickness;
-                    changed |= resize(doc, child, dims);
-                    changed |= measure_node(doc, child, measure);
-                }
-                let n = &doc.nodes[child];
-                let mut pos = [0.; 2];
-                pos[a] = cursor + (extent(n, a) - size(n)[a]) / 2.;
-                let offset = match l.counter_align {
-                    CounterAlign::Start => 0.,
-                    CounterAlign::Center => 0.5,
-                    CounterAlign::End => 1.,
-                };
-                pos[b] = start[b]
-                    + cross
-                    + offset * (thickness - extent(n, b))
-                    + (extent(n, b) - size(n)[b]) / 2.;
-                cursor += extent(n, a) + gap;
-                if (n.x - pos[0]).abs() > 1e-9 || (n.y - pos[1]).abs() > 1e-9 {
-                    let props = &mut doc.edit(child, n.rev).props;
-                    [props.x, props.y] = pos;
-                    changed = true;
-                }
-            }
-        }
-        cross += thickness;
-    }
-    if !arrange {
-        let mut dims = size(&parent);
-        if mode(&parent, a) == SizingMode::Hug {
-            dims[a] = primary + padding[a];
-        }
-        if mode(&parent, b) == SizingMode::Hug {
-            dims[b] = cross + padding[b];
-        }
-        changed |= resize(doc, id, dims);
     }
     changed
 }
 
 pub(crate) fn run(doc: &mut Document, ids: &[NodeId], measure: &mut dyn Measure) -> bool {
-    let mut frames: Vec<_> = ids.iter()
+    let mut frames: Vec<_> = ids
+        .iter()
         .filter(|id| doc.nodes.get(*id).is_some_and(|n| n.layout().is_some()))
-        .cloned().collect();
+        .cloned()
+        .collect();
     if frames.is_empty() {
         return false;
     }
