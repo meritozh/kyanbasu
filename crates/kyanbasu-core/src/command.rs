@@ -232,6 +232,7 @@ pub enum Command {
     },
     BeginTextEdit { id: NodeId, #[serde(default)] created_empty: bool },
     EndTextEdit { commit: bool },
+    FormatText { id: NodeId, start: usize, end: usize, style: crate::TextSpanStyle },
     EditText { id: NodeId, start: usize, end: usize, text: String },
     SetTextSelection { anchor: usize, caret: usize },
     SetComposition { composition: Option<crate::Composition> },
@@ -455,6 +456,7 @@ fn inline_editor_commands_are_controller_only() {
     }
     for command in [
         Command::BeginTextEdit { id: "t".into(), created_empty: false },
+        Command::FormatText { id: "t".into(), start: 0, end: 1, style: Default::default() },
         Command::EditText { id: "t".into(), start: 0, end: 0, text: String::new() },
         Command::EndTextEdit { commit: true },
     ] {

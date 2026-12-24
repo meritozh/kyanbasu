@@ -1694,13 +1694,16 @@ dependencies = [
  "parking_lot",
  "parley",
  "png",
+ "roxmltree",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "sha2",
+ "svgtypes",
  "taffy",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
  "uuid",
  "zune-jpeg",
 ]
@@ -2998,6 +3001,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "svgtypes"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
+dependencies = [
+ "kurbo",
+ "siphasher",
 ]
 
 [[package]]

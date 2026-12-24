@@ -1032,7 +1032,7 @@ impl Session {
             } => true,
             Command::Input {
                 event: InputEvent::PointerMove { .. },
-            } => viewer || !draft.state.input.dragging(),
+            } => viewer || (!draft.state.input.dragging() && !draft.state.text_edit.as_ref().is_some_and(|e| e.selecting)),
             _ => false,
         });
         // Lower against the current draft (including earlier commands in this
@@ -1080,9 +1080,12 @@ impl Session {
                 }
             }
             if let Some(edit) = &draft.state.text_edit {
-                let same = matches!(&cmd, Command::EditText { id, .. } if id == &edit.node);
+                let same = matches!(&cmd, Command::FormatText { id, .. } | Command::EditText { id, .. } if id == &edit.node);
                 let returning = matches!(cmd, Command::SetControl(Controller::User));
                 let composing = edit.composition.is_some();
+                if composing && matches!(cmd, Command::FormatText { .. }) {
+                    return Err(text_busy().at(i));
+                }
                 if origin == Origin::Ui
                     && matches!(&cmd, Command::UpdateNode { patch, .. } if patch.content.is_some())
                 {
@@ -1179,8 +1182,17 @@ impl Session {
                         anchor: caret,
                         caret,
                         composition: None,
+                        selecting: false,
+                        pending: None,
                         created_empty,
                     });
+                }
+                Command::FormatText { id, start, end, style } if start == end => {
+                    let edit = draft.state.text_edit.as_mut()
+                        .filter(|e| e.node == id && e.anchor == start && e.caret == start)
+                        .ok_or_else(|| DispatchError::invalid("range", "expected active caret").at(i))?;
+                    style.validate().map_err(|e| e.at(i))?;
+                    edit.pending.get_or_insert_with(Default::default).overlay(&style);
                 }
                 Command::EndTextEdit { .. } => {
                     return Err(DispatchError::invalid("text_edit", "no active edit").at(i));
@@ -1209,7 +1221,7 @@ impl Session {
                     let commands = if viewer {
                         draft.state.lower_view(event, &scene)
                     } else {
-                        draft.state.lower(event, doc, &scene)
+                        draft.state.lower(event, doc, &scene, self.text.lock().get_or_insert_with(TextService::new))
                     }
                     .map_err(|e| e.at(i))?;
                     if placing && !commands.is_empty() {
@@ -1369,9 +1381,6 @@ impl Session {
                     }
                     let fresh = matches!(&c, Command::CreateNode { node, .. } if matches!(&node.kind, NodeKind::Text { content, .. } if content.is_empty()))
                         && draft.version.token == base.token;
-                    if let Some(edit) = &mut draft.state.text_edit {
-                        edit.update(&draft.version.doc, &c).map_err(|e| e.at(i))?;
-                    }
                     let doc = &draft.version.doc;
                     let mut deleting = None;
                     hint_page = match &mut c {
@@ -1396,6 +1405,7 @@ impl Session {
                         | Command::SetPageGuides { id, .. }
                         | Command::SetPageBackground { id, .. } => Some(id.clone()),
                         Command::UpdateNode { id, .. }
+                        | Command::FormatText { id, .. }
                         | Command::EditText { id, .. }
                         | Command::SetLayoutGrids { id, .. }
                         | Command::SetEffects { id, .. }
@@ -1439,7 +1449,14 @@ impl Session {
                             .map_err(|e| e.at(i))?;
                     } else {
                         draft.last_paste = None;
-                        doc.apply_with_baseline(c, previous.rev + 1, &mut created, draft.gesture_start.as_ref().map(|start| start.doc.as_ref())).map_err(|e| e.at(i))?;
+                        let edit = draft.state.text_edit.as_mut().filter(|_| matches!(c, Command::EditText { .. }));
+                        let update = edit.as_ref().map(|_| c.clone());
+                        doc.apply_with_baseline(c, previous.rev + 1, &mut created,
+                            draft.gesture_start.as_ref().map(|start| start.doc.as_ref()),
+                            edit.as_ref().and_then(|e| e.pending.as_ref())).map_err(|e| e.at(i))?;
+                        if let (Some(edit), Some(update)) = (edit, update) {
+                            edit.update(doc, &update).map_err(|e| e.at(i))?;
+                        }
                     }
                     if creates_page {
                         hint_page = created.get(first_created).cloned();

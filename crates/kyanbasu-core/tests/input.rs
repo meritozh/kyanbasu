@@ -1472,3 +1472,49 @@ fn grid_snap_projects_into_rotated_frame_and_validates_replacements() {
     s.dispatch(Origin::Ui, vec![serde_json::from_value(serde_json::json!({"type":"set_view_options","show_layout_grids":false})).unwrap()], None).unwrap();
     assert_eq!(query().delta, delta(42.));
 }
+
+#[test]
+fn inline_click_drag_word_line_and_grapheme_stops() {
+    let s = Session::new();
+    key(&s, "t", true, false);
+    down(&s, 30., 30., false);
+    up(&s, 30., 30.);
+    let id = s.editor_state().text_edit.unwrap().node;
+    s.dispatch(Origin::Input, vec![Command::EditText {
+        id: id.clone(), start: 0, end: 0, text: "Hello world\n👨‍👩‍👧‍👦".into(),
+    }], None).unwrap();
+    let selection = || {
+        let edit = s.editor_state().text_edit.unwrap();
+        (edit.anchor, edit.caret)
+    };
+    down(&s, 31., 39., false);
+    assert_eq!(selection(), (0, 0));
+    drag(&s, 250., 39.);
+    assert_eq!(selection(), (0, 11));
+    assert!(!s.snapshot().overlay.text_edit.as_ref().unwrap().selection.is_empty());
+    up(&s, 250., 39.);
+    let click = |clicks| {
+        send(&s, PointerDown { x: 45., y: 39., clicks, modifiers: Modifiers::default() });
+        up(&s, 45., 39.);
+    };
+    click(2);
+    assert_eq!(selection(), (0, 5));
+    click(3);
+    assert_eq!(selection(), (0, 11));
+    let move_to = |i| {
+        s.dispatch(Origin::Input, vec![Command::SetTextSelection { anchor: i, caret: i }], None).unwrap();
+    };
+    move_to(13);
+    assert_eq!(selection(), (19, 19));
+    move_to(18);
+    assert_eq!(selection(), (12, 12));
+    s.dispatch(Origin::Input, vec![Command::SetTextSelection { anchor: 18, caret: 13 }], None).unwrap();
+    assert_eq!(selection(), (19, 12));
+
+    // Inserting a ZWJ can join both neighbours into a single cluster.
+    s.dispatch(Origin::Input, vec![
+        Command::EditText { id: id.clone(), start: 12, end: 19, text: "👩👧".into() },
+        Command::EditText { id, start: 13, end: 13, text: "\u{200d}".into() },
+    ], None).unwrap();
+    assert_eq!(selection(), (15, 15));
+}

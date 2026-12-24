@@ -101,6 +101,7 @@ fn document_commands_keep_the_default_exclusive_control_gate() {
         cmd(json!({"type":"detach_instance","ids":["a"]})),
         cmd(json!({"type":"reset_overrides","ids":["a"]})),
         cmd(json!({"type":"create_node","node":{"kind":"path","path":"M0 0L1 1"}})),
+        cmd(json!({"type":"format_text","id":"a","start":0,"end":1,"style":{"italic":true}})),
         cmd(json!({"type":"begin_text_edit","id":"a"})),
         cmd(json!({"type":"edit_text","id":"a","start":0,"end":0,"text":"文"})),
         cmd(json!({"type":"set_text_selection","anchor":0,"caret":0})),
@@ -554,12 +555,12 @@ fn m0_v1_fixture_opens_node_by_node() {
     s.dispatch(Origin::Ui, vec![Command::Open { path: path.clone() }], None)
         .unwrap();
     let snapshot = s.snapshot();
-    assert_eq!(snapshot.document.version, 7);
+    assert_eq!(snapshot.document.version, 8);
     let dir = tempfile::tempdir().unwrap();
     let migrated = dir.path().join("v7.kyan");
     apply(&s, Command::Save { path: Some(migrated.clone()) });
     let bytes = fs::read(&migrated).unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 7);
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 8);
     apply(&s, Command::Open { path: migrated.clone() });
     assert_eq!(snapshot.document, s.snapshot().document);
     apply(&s, Command::Save { path: None });
@@ -702,6 +703,7 @@ fn m0_v1_fixture_opens_node_by_node() {
                 font_family: "Inter".into(),
                 font_size: 20.,
                 font_weight: 500,
+                italic: false, underline: false, strikethrough: false, spans: vec![],
                 line_height: None,
                 letter_spacing: 0.,
                 align: TextAlign::Left,
@@ -727,6 +729,7 @@ fn m0_v1_fixture_opens_node_by_node() {
                 font_family: "PingFang SC".into(),
                 font_size: 18.,
                 font_weight: 400,
+                italic: false, underline: false, strikethrough: false, spans: vec![],
                 line_height: Some(24.),
                 letter_spacing: 0.5,
                 align: TextAlign::Center,

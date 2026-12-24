@@ -38,13 +38,13 @@ fn setup(frame: Value, children: Vec<(&str, Value)>) -> Session {
 fn migrations() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("saved.kyan");
-    for (i, name) in ["m0-v1", "m1a-v2", "m1b-v3", "m1c-v4", "m1d-v5", "m2a-v6"].iter().enumerate() {
+    for (i, name) in ["m0-v1", "m1a-v2", "m1b-v3", "m1c-v4", "m1d-v5", "m2a-v6", "m2b-v7"].iter().enumerate() {
         let path = std::path::PathBuf::from(format!("tests/fixtures/{name}.kyan"));
         let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(file["version"], i + 1);
         let s = Session::new();
         apply(&s, Command::Open { path });
-        assert_eq!(s.snapshot().document.version, 7);
+        assert_eq!(s.snapshot().document.version, 8);
         let before = s.snapshot();
         apply(
             &s,
@@ -53,7 +53,7 @@ fn migrations() {
             },
         );
         let saved: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
-        assert_eq!(saved["version"], 7);
+        assert_eq!(saved["version"], 8);
         if i == 5 {
             for (page, original) in before.document.pages.iter().zip(file["document"]["pages"].as_array().unwrap()) {
                 assert_eq!(page.id, original["id"]);
@@ -75,7 +75,16 @@ fn migrations() {
             }
             assert_eq!(saved["document"]["retired"], file["document"]["retired"]);
         }
-        if i == 3 || i == 5 {
+        if i == 6 {
+            let node = &before.document.nodes["gradient-box"];
+            assert!(node.flip_x && node.flip_y);
+            assert_eq!(node.blend_mode, BlendMode::Multiply);
+            assert_eq!(node.effects.len(), 4);
+            assert_eq!(before.document.pages[0].guides.len(), 1);
+            assert_eq!(before.document.nodes["clip-frame"].layout_grids.len(), 1);
+            assert_eq!(before.document.nodes["overflow-child"].constraints.horizontal, Constraint::Both);
+        }
+        if i == 3 || i >= 5 {
             assert_eq!(saved["images"], file["images"]);
             assert_eq!(saved["images"].as_object().unwrap().len(), 2);
         }

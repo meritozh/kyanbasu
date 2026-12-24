@@ -1,7 +1,7 @@
 use crate::{Node, NodeKind, Paint, TextAlign, TextEdit, TextGeometry, scalar_byte};
 use parking_lot::RwLock;
 use parley::{
-    Alignment, FontContext, FontFamily, FontWeight, Layout, LayoutContext, LineHeight,
+    Alignment, FontContext, FontFamily, FontStyle, FontWeight, Layout, LayoutContext, LineHeight,
     PositionedLayoutItem, StyleProperty, fontique::Blob,
 };
 use schemars::JsonSchema;
@@ -71,6 +71,8 @@ pub struct TextRun {
     pub color: [u8; 4],
     pub opacity: f32,
     pub glyphs: Arc<[Glyph]>,
+    pub underline: Option<crate::Rect>,
+    pub strikethrough: Option<crate::Rect>,
 }
 #[derive(Debug)]
 pub struct TextLayout {
@@ -78,7 +80,26 @@ pub struct TextLayout {
     pub runs: Vec<TextRun>,
 }
 #[derive(PartialEq, Eq, Hash)]
+struct SpanKey {
+    start: usize,
+    end: usize,
+    family: Option<String>,
+    size: Option<u32>,
+    weight: Option<u16>,
+    italic: Option<bool>,
+    underline: Option<bool>,
+    strikethrough: Option<bool>,
+    line_height: Option<u32>,
+    spacing: Option<u32>,
+    color: Option<Brush>,
+}
+#[derive(PartialEq, Eq, Hash)]
 struct LayoutKey {
+    italic: bool,
+    underline: bool,
+    strikethrough: bool,
+    spans: Vec<SpanKey>,
+    color: Brush,
     content: String,
     family: String,
     size: u32,
@@ -105,12 +126,16 @@ impl TextService {
             .register_fonts(Blob::new(Arc::new(bytes)), None);
         service
     }
-    fn shaped(&mut self, n: &Node) -> Option<&Layout<Brush>> {
+    pub(crate) fn shaped(&mut self, n: &Node) -> Option<&Layout<Brush>> {
         let NodeKind::Text {
             content,
             font_family,
             font_size,
             font_weight,
+            italic,
+            underline,
+            strikethrough,
+            spans,
             line_height,
             letter_spacing,
             align,
@@ -119,8 +144,41 @@ impl TextService {
         else {
             return None;
         };
-        let width = (!crate::layout::text_axes(n, *sizing)[0] || n.max_width.is_some_and(|max| n.width >= max)).then_some(n.width as f32);
+        let width = (!crate::layout::text_axes(n, *sizing)[0]
+            || n.max_width.is_some_and(|max| n.width >= max))
+        .then_some(n.width as f32);
+        // The complete paint stack (including gradients) remains on the display item.
+        let color = match n.fills.last() {
+            Some(Paint::Solid { color }) => color_bytes(color),
+            Some(Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. }) => {
+                color_bytes(&stops[0].color)
+            }
+            Some(Paint::Image { .. }) | None => [0; 4],
+        };
         let key = LayoutKey {
+            color,
+            italic: *italic,
+            underline: *underline,
+            strikethrough: *strikethrough,
+            spans: spans
+                .iter()
+                .map(|span| {
+                    let s = &span.style;
+                    SpanKey {
+                        start: span.start,
+                        end: span.end,
+                        family: s.font_family.clone(),
+                        size: s.font_size.map(f32::to_bits),
+                        weight: s.font_weight,
+                        italic: s.italic,
+                        underline: s.underline,
+                        strikethrough: s.strikethrough,
+                        line_height: s.line_height.map(f32::to_bits),
+                        spacing: s.letter_spacing.map(f32::to_bits),
+                        color: s.color.as_deref().map(color_bytes),
+                    }
+                })
+                .collect(),
             content: content.clone(),
             family: font_family.clone(),
             size: font_size.to_bits(),
@@ -147,6 +205,72 @@ impl TextService {
             b.push_default(StyleProperty::LetterSpacing(*letter_spacing));
             if let Some(h) = line_height {
                 b.push_default(StyleProperty::LineHeight(LineHeight::Absolute(*h)));
+            }
+            let slant = |italic| {
+                if italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                }
+            };
+            b.push_default(StyleProperty::FontStyle(slant(*italic)));
+            b.push_default(StyleProperty::Underline(*underline));
+            b.push_default(StyleProperty::Strikethrough(*strikethrough));
+            b.push_default(StyleProperty::Brush(color));
+            // Canonical ranges are ordered. Walk UTF-8 once for all scalar offsets.
+            let mut byte = 0;
+            let mut scalar = 0;
+            let mut byte_at = |index: usize| {
+                byte += scalar_byte(&content[byte..], index - scalar);
+                scalar = index;
+                byte
+            };
+            for span in spans {
+                let range = byte_at(span.start)..byte_at(span.end);
+                // A ligature cannot carry different colors on either side.
+                if range.start > 0 {
+                    b.push_shaping_split(range.start);
+                }
+                if range.end < content.len() {
+                    b.push_shaping_split(range.end);
+                }
+                let s = &span.style;
+                if let Some(family) = &s.font_family {
+                    b.push(
+                        StyleProperty::FontFamily(FontFamily::Source(family.as_str().into())),
+                        range.clone(),
+                    );
+                }
+                if let Some(size) = s.font_size {
+                    b.push(StyleProperty::FontSize(size), range.clone());
+                }
+                if let Some(weight) = s.font_weight {
+                    b.push(
+                        StyleProperty::FontWeight(FontWeight::new(weight as f32)),
+                        range.clone(),
+                    );
+                }
+                if let Some(value) = s.italic {
+                    b.push(StyleProperty::FontStyle(slant(value)), range.clone());
+                }
+                if let Some(value) = s.underline {
+                    b.push(StyleProperty::Underline(value), range.clone());
+                }
+                if let Some(value) = s.strikethrough {
+                    b.push(StyleProperty::Strikethrough(value), range.clone());
+                }
+                if let Some(value) = s.line_height {
+                    b.push(
+                        StyleProperty::LineHeight(LineHeight::Absolute(value)),
+                        range.clone(),
+                    );
+                }
+                if let Some(value) = s.letter_spacing {
+                    b.push(StyleProperty::LetterSpacing(value), range.clone());
+                }
+                if let Some(value) = &s.color {
+                    b.push(StyleProperty::Brush(color_bytes(value)), range);
+                }
             }
             let mut layout = b.build(content);
             // Parley 0.14 applies alignment in the line breaker's finish().
@@ -178,14 +302,6 @@ impl TextService {
             lines: vec![],
         };
         let mut runs = vec![];
-        // The complete paint stack (including gradients) remains on the display item.
-        let color = match n.fills.last() {
-            Some(Paint::Solid { color }) => color_bytes(color),
-            Some(Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. }) => {
-                color_bytes(&stops[0].color)
-            }
-            Some(Paint::Image { .. }) | None => [0; 4],
-        };
         for line in layout.lines() {
             let m = line.metrics();
             metrics.lines.push(LineMetrics {
@@ -199,7 +315,24 @@ impl TextService {
                     continue;
                 };
                 let run = gr.run();
+                let fm = run.font_metrics();
+                let style = gr.style();
+                // Parley font offsets are y-up, local canvas coordinates y-down.
+                let bar = |offset: f32, size: f32| crate::Rect {
+                    x: gr.offset() as f64,
+                    y: (gr.baseline() - offset) as f64,
+                    width: gr.advance() as f64,
+                    height: size.max(1.) as f64,
+                };
                 runs.push(TextRun {
+                    underline: style
+                        .underline
+                        .as_ref()
+                        .map(|_| bar(fm.underline_offset, fm.underline_size)),
+                    strikethrough: style
+                        .strikethrough
+                        .as_ref()
+                        .map(|_| bar(fm.strikethrough_offset, fm.strikethrough_size)),
                     font: fonts.insert(run.font()),
                     font_size: run.font_size(),
                     normalized_coords: run
@@ -209,7 +342,7 @@ impl TextService {
                         .collect(),
                     embolden: run.synthesis().embolden(),
                     skew: run.synthesis().skew(),
-                    color,
+                    color: style.brush,
                     opacity,
                     glyphs: gr
                         .positioned_glyphs()
@@ -255,14 +388,22 @@ impl TextService {
             editing::{Cursor, Selection},
         };
         let mut projected = (*item.node).clone();
-        let NodeKind::Text { content, .. } = &mut projected.props.kind else {
+        let NodeKind::Text { content, spans, .. } = &mut projected.props.kind else {
             return None;
         };
         let mut a = scalar_byte(content, edit.anchor);
         let mut b = scalar_byte(content, edit.caret);
         let start = a.min(b);
         if let Some(mark) = &edit.composition {
-            content.replace_range(a.min(b)..a.max(b), &mark.text);
+            crate::rich::splice(
+                content,
+                spans,
+                edit.anchor.min(edit.caret),
+                edit.anchor.max(edit.caret),
+                &mark.text,
+                edit.pending.as_ref(),
+            )
+            .ok()?;
             a = a.min(b) + scalar_byte(&mark.text, mark.cursor);
             b = a;
         }
@@ -281,7 +422,9 @@ impl TextService {
         };
         let mut underline = vec![];
         if let Some(mark) = &edit.composition {
-            for (bounds, _) in Selection::new(cursor(start), cursor(start + mark.text.len())).geometry(layout) {
+            for (bounds, _) in
+                Selection::new(cursor(start), cursor(start + mark.text.len())).geometry(layout)
+            {
                 let mut line = rect(bounds);
                 line.y += line.height - 1.;
                 line.height = 1.;
@@ -314,6 +457,10 @@ pub fn overlay_numbers(fonts: &FontRegistry) -> Arc<TextLayout> {
                 content: "0123456789.-".into(),
                 font_family: "Inter".into(),
                 font_size: 10.,
+                italic: false,
+                underline: false,
+                strikethrough: false,
+                spans: vec![],
                 font_weight: 400,
                 line_height: None,
                 letter_spacing: 0.,

@@ -51,7 +51,9 @@ Headless baseline (`a7e8750..5a9932d`, `nsh 0.10.1`, `rustc 1.100.1`, `lockdiff.
 ## M2c — Rich text, SVG and exports, schema v8
 
 Headless baseline pending.
-- [ ] Verify rich text, IME, emoji, SVG exchange and export presets on the desktop.
+- [ ] With inline editing active, click and drag on the same rotated text node, double-click a word, then triple-click a wrapped line. Check the native selection and caret after moving across 👨‍👩‍👧‍👦 and combining accents.
+- [ ] Compose CJK text across a styled range, commit and undo once. Verify pending formatting, cancellation, and controller handoff in the native text sink.
+- [ ] Verify typography controls, emoji, SVG exchange and export presets on the desktop.
 
 ## M2d — Variables and component sets, schema v9
 

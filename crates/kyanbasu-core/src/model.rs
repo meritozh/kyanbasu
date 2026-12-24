@@ -353,6 +353,15 @@ pub enum NodeKind {
     Text {
         #[serde(default)]
         content: String,
+        #[serde(default)]
+        spans: Vec<TextSpan>,
+        #[serde(default)]
+        italic: bool,
+        #[serde(default)]
+        underline: bool,
+        #[serde(default)]
+        strikethrough: bool,
+
         #[serde(default = "family")]
         font_family: String,
         #[serde(default = "size")]
@@ -443,6 +452,7 @@ pub struct NodeInit {
     pub blend_mode: BlendMode,
     pub effects: Vec<Effect>,
     pub layout_grids: Vec<LayoutGrid>,
+    pub export_presets: Vec<ExportPreset>,
 }
 impl Default for NodeInit {
     fn default() -> Self {
@@ -475,6 +485,7 @@ impl Default for NodeInit {
             blend_mode: Default::default(),
             effects: Default::default(),
             layout_grids: Default::default(),
+            export_presets: vec![],
         }
     }
 }
@@ -568,6 +579,13 @@ pub struct NodePatch {
     pub font_size: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strikethrough: Option<bool>,
+
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
     pub line_height: Option<Option<f32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -700,7 +718,7 @@ impl NodeInit {
             *clip_content = value;
         }
         if let NodeKind::Text {
-            content,
+            content, spans, italic, underline, strikethrough,
             font_family,
             font_size,
             font_weight,
@@ -711,8 +729,12 @@ impl NodeInit {
         } = &mut self.kind
         {
             if let Some(value) = p.content {
+                if *content != value { spans.clear(); }
                 *content = value;
             }
+            if let Some(value) = p.italic { *italic = value; }
+            if let Some(value) = p.underline { *underline = value; }
+            if let Some(value) = p.strikethrough { *strikethrough = value; }
             if let Some(value) = p.font_family {
                 *font_family = value;
             }
@@ -737,6 +759,9 @@ impl NodeInit {
         } else {
             require(
                 p.content.is_none()
+                    && p.italic.is_none()
+                    && p.underline.is_none()
+                    && p.strikethrough.is_none()
                     && p.font_family.is_none()
                     && p.font_size.is_none()
                     && p.font_weight.is_none()
@@ -802,6 +827,15 @@ impl NodeInit {
             s.paint.validate()?;
         }
         self.validate_visuals()?;
+        require(self.export_presets.len() <= 16, "export_presets")?;
+        for (i, preset) in self.export_presets.iter().enumerate() {
+            require(crate::document::valid_id(&preset.id)
+                && (0.5..=8.).contains(&preset.scale)
+                && self.export_presets[..i].iter().all(|p| p.id != preset.id), "export_presets")?;
+        }
+        if let NodeKind::Text { content, spans, .. } = &self.kind {
+            crate::rich::validate(content, spans)?;
+        }
         if let NodeKind::Text {
             font_family,
             font_size,
@@ -908,8 +942,62 @@ pub enum OverrideField {
     FontFamily,
     FontSize,
     FontWeight,
+    TextSpans,
+    Italic,
+    Underline,
+    Strikethrough,
     LineHeight,
     LetterSpacing,
     Align,
     Sizing,
+}
+
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextSpan {
+    pub start: usize,
+    pub end: usize,
+    pub style: TextSpanStyle,
+}
+
+#[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextSpanStyle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strikethrough: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportPreset {
+    pub id: String,
+    pub format: ExportFormat,
+    pub scale: f64,
+    pub suffix: String,
+    #[serde(default)]
+    pub outline_text: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    Png,
+    Svg,
 }

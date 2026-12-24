@@ -270,6 +270,7 @@ impl EditorState {
         event: InputEvent,
         doc: &Document,
         scene: &Scene,
+        text: &mut TextService,
     ) -> ResultOf<Vec<Command>> {
         use InputEvent::*;
         let mut out = vec![];
@@ -278,13 +279,28 @@ impl EditorState {
                 Key { key, down: true, .. } if key.eq_ignore_ascii_case("escape") =>
                     return Ok(vec![Command::EndTextEdit { commit: false }]),
                 Key { .. } => return Ok(out),
-                PointerDown { x, y, .. } => {
+                PointerDown { x, y, clicks, modifiers } => {
                     let p = self.camera.view_to_world(point(*x, *y)?);
-                    if scene.press_hit(self, p, true, false).is_some_and(|h| h.id == edit.node) {
-                        return Ok(out);
+                    if !scene.press_hit(self, p, true, false).is_some_and(|h| h.id == edit.node) {
+                        return Ok(vec![Command::EndTextEdit { commit: true }, select(vec![])]);
                     }
-                    return Ok(vec![Command::EndTextEdit { commit: true }, select(vec![])]);
+                    if edit.composition.is_none() {
+                        out.push(edit.select_at(doc, scene, text, p, *clicks, modifiers.shift)?);
+                        self.text_edit.as_mut().unwrap().selecting = *clicks <= 1;
+                    }
+                    return Ok(out);
                 }
+                PointerMove { x, y, .. } | PointerUp { x, y } if edit.selecting => {
+                    if edit.composition.is_none() {
+                        let p = self.camera.view_to_world(point(*x, *y)?);
+                        out.push(edit.select_at(doc, scene, text, p, 1, true)?);
+                    }
+                    if matches!(event, PointerUp { .. }) {
+                        self.text_edit.as_mut().unwrap().selecting = false;
+                    }
+                    return Ok(out);
+                }
+                PointerCancel => self.text_edit.as_mut().unwrap().selecting = false,
                 _ => {}
             }
         }
@@ -978,6 +994,28 @@ fn parent_inverse(scene: &Scene, doc: &Document, id: &str) -> ResultOf<Affine> {
     inverse_for_parent(scene, doc.get(id)?.parent.as_deref())
 }
 
+impl TextEdit {
+    fn select_at(&self, doc: &Document, scene: &Scene, text: &mut TextService,
+                 world: Point, clicks: u32, extend: bool) -> ResultOf<Command> {
+        use parley::editing::{Cursor, Selection};
+        let p = inverse_for_parent(scene, Some(&self.node))?.apply(world);
+        let (x, y) = (p.x as f32, p.y as f32);
+        let layout = text.shaped(doc.get(&self.node)?)
+            .ok_or_else(|| DispatchError::invalid("id", "expected text"))?;
+        let selection = match clicks {
+            0 | 1 => Selection::from(Cursor::from_point(layout, x, y)),
+            2 => Selection::word_from_point(layout, x, y),
+            _ => Selection::line_from_point(layout, x, y),
+        };
+        let content = doc.content(&self.node)?;
+        let scalar = |cursor: Cursor| content[..cursor.index()].chars().count();
+        Ok(Command::SetTextSelection {
+            anchor: if extend { self.anchor } else { scalar(selection.anchor()) },
+            caret: scalar(selection.focus()),
+        })
+    }
+}
+
 fn inverse_for_parent(scene: &Scene, parent: Option<&str>) -> ResultOf<Affine> {
     let Some(id) = parent else { return Ok(Affine::IDENTITY); };
     scene.transform(id)?.inverse().ok_or_else(|| DispatchError::invalid("transform", "singular transform"))
@@ -1108,6 +1146,10 @@ fn create(
             font_family: "Inter".into(),
             font_size: 16.,
             font_weight: 400,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            spans: vec![],
             line_height: None,
             letter_spacing: 0.,
             align: TextAlign::Left,

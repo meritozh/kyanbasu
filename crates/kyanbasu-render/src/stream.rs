@@ -134,12 +134,16 @@ fn rgba(hex: &str) -> u32 {
 
 impl Brush {
     fn solid(color: &str) -> Self {
+        Self::packed(rgba(color))
+    }
+
+    fn packed(color: u32) -> Self {
         Self {
             image: [0.; 4],
             axis: [0.; 4],
             first: 0,
             count: 0,
-            color: rgba(color),
+            color,
             mode: 0,
         }
     }
@@ -513,6 +517,23 @@ impl Stream {
                         item.clip_aabb,
                     );
                 });
+                for bar in [run.underline, run.strikethrough].into_iter().flatten() {
+                    let first = stream.brushes.len() as u32;
+                    stream.brushes.push(Brush::packed(u32::from_le_bytes(run.color)));
+                    stream.push(
+                        Instance {
+                            kind: SHAPE,
+                            rect: rect(bar),
+                            xform: item.transform.coefficients().map(|v| v as f32),
+                            clip: item.clip.unwrap_or(0),
+                            first,
+                            count: 1,
+                            opacity,
+                            ..Default::default()
+                        },
+                        item.clip_aabb,
+                    );
+                }
             }
             return (start, stream.batches.len());
         }

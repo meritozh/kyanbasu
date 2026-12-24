@@ -2,7 +2,7 @@ use base64::prelude::*;
 use kyanbasu_core::{
     AgentKind, AgentRef, Changes, Command, Controller, DispatchError, DispatchOk, DocMeta,
     EditorState, ErrorKind, History, Hit, InputEvent, NodeFilter, NodeInfo, Origin, Point, Session,
-    Handle, ImportImage, ImportedImage, RulerGuide, SnapResult, Space,
+    Handle, ImportImage, ImportedImage, RulerGuide, SnapResult, Space, NodeKind, Paint, TextSpan, TextSpanStyle,
 };
 use kyanbasu_render::{Offscreen, Region};
 use rmcp::{
@@ -78,6 +78,14 @@ struct Copied {
 #[derive(Deserialize, JsonSchema)]
 struct NodeRequest {
     id: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct TextRuns {
+    id: String,
+    rev: u64,
+    content: String,
+    runs: Vec<TextSpan>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -376,6 +384,58 @@ impl Agent {
             Some(node) => CallToolResult::structured(json!(node)),
             None => failure("not_found", format!("Node not found: {}", p.id)),
         }
+    }
+
+    /// Read resolved text styles over half-open Unicode scalar ranges, including
+    /// unformatted gaps. Color is inherited from the node's fills when absent.
+    #[tool(output_schema = schema_for_output::<TextRuns>())]
+    fn get_text_runs(&self, Parameters(p): Parameters<NodeRequest>) -> CallToolResult {
+        let snapshot = self.connection.session.snapshot();
+        let Some(node) = snapshot.document.nodes.get(&p.id) else {
+            return failure("not_found", format!("Node not found: {}", p.id));
+        };
+        let NodeKind::Text {
+            content, font_family, font_size, font_weight, letter_spacing, line_height,
+            italic, underline, strikethrough, spans, ..
+        } = &node.kind else {
+            return tool_error(json!(DispatchError {
+                index: 0,
+                kind: ErrorKind::Validation { path: "id".into() },
+                message: "Expected a text node".into(),
+            }));
+        };
+        let base = TextSpanStyle {
+            font_family: Some(font_family.clone()),
+            font_size: Some(*font_size),
+            font_weight: Some(*font_weight),
+            letter_spacing: Some(*letter_spacing),
+            line_height: *line_height,
+            italic: Some(*italic),
+            underline: Some(*underline),
+            strikethrough: Some(*strikethrough),
+            color: match node.fills.last() {
+                Some(Paint::Solid { color }) => Some(color.clone()),
+                _ => None,
+            },
+        };
+        let mut runs = Vec::new();
+        let mut start = 0;
+        for span in spans {
+            if start < span.start {
+                runs.push(TextSpan { start, end: span.start, style: base.clone() });
+            }
+            let mut style = base.clone();
+            style.overlay(&span.style);
+            runs.push(TextSpan { start: span.start, end: span.end, style });
+            start = span.end;
+        }
+        let end = content.chars().count();
+        if start < end {
+            runs.push(TextSpan { start, end, style: base });
+        }
+        CallToolResult::structured(json!(TextRuns {
+            id: p.id, rev: snapshot.rev, content: content.clone(), runs,
+        }))
     }
 
     /// Call begin_work first. Apply an atomic command batch. Use expected_rev to reject stale writes.

@@ -19,6 +19,9 @@ pub struct TextEdit {
     pub caret: usize,
     pub composition: Option<Composition>,
     pub created_empty: bool,
+    pub pending: Option<crate::TextSpanStyle>,
+    #[serde(skip)]
+    pub(crate) selecting: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -54,16 +57,39 @@ pub(crate) fn text_busy() -> DispatchError {
     )
 }
 
+// AppKit and Parley can report scalar positions inside one extended cluster.
+// Round in the direction of travel, and expand nonempty ranges outwards.
+fn snap(text: &str, index: usize, forward: bool) -> usize {
+    let mut start = 0;
+    for end in crate::rich::stops(text) {
+        if index <= end {
+            return if forward || index == end { end } else { start };
+        }
+        start = end;
+    }
+    start
+}
+
 impl TextEdit {
     pub(crate) fn update(&mut self, doc: &Document, cmd: &Command) -> ResultOf<()> {
         match cmd {
             Command::SetTextSelection { anchor, caret } => {
-                require(
-                    *anchor.max(caret) <= doc.content(&self.node)?.chars().count(),
-                    "selection",
-                )?;
-                self.anchor = *anchor;
-                self.caret = *caret;
+                let text = doc.content(&self.node)?;
+                require(*anchor.max(caret) <= text.chars().count(), "selection")?;
+                let (anchor, caret) = if anchor == caret {
+                    let pos = snap(text, *caret, *caret >= self.caret);
+                    (pos, pos)
+                } else {
+                    (
+                        snap(text, *anchor, anchor > caret),
+                        snap(text, *caret, caret > anchor),
+                    )
+                };
+                if (anchor, caret) != (self.anchor, self.caret) {
+                    self.pending = None;
+                }
+                self.anchor = anchor;
+                self.caret = caret;
             }
             Command::SetComposition { composition } => {
                 if let Some(mark) = composition {
@@ -75,6 +101,7 @@ impl TextEdit {
                 self.caret = start
                     .checked_add(text.chars().count())
                     .ok_or_else(|| DispatchError::invalid("range", "caret overflow"))?;
+                self.caret = snap(doc.content(&self.node)?, self.caret, true);
                 self.anchor = self.caret;
                 self.composition = None;
             }

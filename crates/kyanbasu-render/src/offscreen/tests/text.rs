@@ -9,6 +9,10 @@ pub(super) fn text(content: &str, x: f64, y: f64, font_size: f32) -> NodeInit {
             content: content.into(),
             font_family: "Inter".into(),
             font_size,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            spans: vec![],
             font_weight: 400,
             line_height: None,
             letter_spacing: 0.,
@@ -363,4 +367,76 @@ fn glyphs_obey_rotated_clip_with_oversized_corner_radius() {
         }
     }
     assert!(ink > 100);
+}
+
+#[test]
+fn rich_runs_cache_scalar_ranges_and_paint_bars_on_opposite_sides_of_baseline() {
+    let session = Session::new();
+    let mut rich = text("éMMM", 0., 60., 24.);
+    let NodeKind::Text { spans, .. } = &mut rich.kind else {
+        unreachable!()
+    };
+    spans.push(TextSpan {
+        start: 1,
+        end: 3,
+        style: TextSpanStyle {
+            font_size: Some(36.),
+            underline: Some(true),
+            strikethrough: Some(true),
+            color: Some("#00ff00ff".into()),
+            ..Default::default()
+        },
+    });
+    session
+        .dispatch(
+            Origin::Ui,
+            vec![
+                create("plain", None, text("éMMM", 0., 0., 24.)),
+                create("rich", None, rich),
+            ],
+            None,
+        )
+        .unwrap();
+    let snapshot = session.snapshot();
+    let plain = snapshot.display_list[0].text.as_ref().unwrap();
+    let rich = snapshot.display_list[1].text.as_ref().unwrap();
+    assert!(plain.metrics.width < rich.metrics.width);
+    assert!(
+        plain
+            .runs
+            .iter()
+            .all(|r| r.underline.is_none() && r.strikethrough.is_none())
+    );
+    let run = rich
+        .runs
+        .iter()
+        .find(|r| r.color == [0, 255, 0, 255])
+        .unwrap();
+    assert_eq!(run.font_size, 36.);
+    assert_eq!(run.glyphs.len(), 2);
+    let baseline = rich.metrics.lines[0].baseline as f64;
+    let underline = run.underline.unwrap();
+    let strike = run.strikethrough.unwrap();
+    assert!(strike.y < baseline && baseline < underline.y);
+    let Some(mut export) = exporter(&session) else {
+        return;
+    };
+    let raw = read(
+        export.gpu().unwrap(),
+        &session,
+        2.,
+        TextureFormat::Rgba8Unorm,
+        180,
+        120,
+    );
+    for bar in [underline, strike] {
+        let y = ((60. + bar.y + bar.height * 0.5) * 2.) as usize;
+        for x in (bar.x * 2.) as usize + 2..((bar.x + bar.width) * 2.) as usize - 2 {
+            let index = (y * 360 + x) * 4;
+            assert!(
+                raw[index + 1] > 128 && raw[index] == 0,
+                "missing green bar at {x},{y}"
+            );
+        }
+    }
 }

@@ -35,7 +35,16 @@ fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Field
             $(field!($k,$a,$b);)*
         }
     }}
-    variant!(Text,Content:content:c,FontFamily:font_family:f,FontSize:font_size:s,FontWeight:font_weight:w,LineHeight:line_height:h,LetterSpacing:letter_spacing:l,Align:align:a,Sizing:sizing:z);
+    variant!(Text,TextSpans:spans:sp,Italic:italic:it,Underline:underline:u,Strikethrough:strikethrough:st,Content:content:c,FontFamily:font_family:f,FontSize:font_size:s,FontWeight:font_weight:w,LineHeight:line_height:h,LetterSpacing:letter_spacing:l,Align:align:a,Sizing:sizing:z);
+    // A content-only override can inherit runs from different text, and
+    // vice versa. Keep ranges on graphemes in the projected string.
+    if let Some(mask) = mask
+        && mask.contains(&OverrideField::Content) != mask.contains(&OverrideField::TextSpans)
+        && let NodeKind::Text { content, spans, .. } = &mut base.kind
+        && !spans.is_empty()
+    {
+        rich::project(content, spans);
+    }
     variant!(Path,Path:path:p,FillRule:fill_rule:r);
     // A detached nested instance becomes a frame with the same layout fields.
     if let (
@@ -164,6 +173,7 @@ impl Document {
             | SetEffects { id, .. }
             | EditPaint { id, .. }
             | EditPath { id, .. }
+            | FormatText { id, .. }
             | EditText { id, .. } => {
                 if self.owner(id).is_some() {
                     return Ok(vec![self.nodes[id].clone()]);

@@ -426,14 +426,15 @@ impl Document {
         rev: u64,
         created: &mut Vec<NodeId>,
     ) -> ResultOf<()> {
-        self.apply_with_baseline(cmd, rev, created, None)
+        self.apply_with_baseline(cmd, rev, created, None, None)
     }
     pub(crate) fn apply_with_baseline(
         &mut self, cmd: Command, rev: u64, created: &mut Vec<NodeId>, start: Option<&Document>,
+        pending: Option<&TextSpanStyle>,
     ) -> ResultOf<()> {
         let tracked = self.before_command(&cmd)?;
         if !matches!(cmd, Command::UpdateNode { .. } | Command::SetLayoutGrids { .. } | Command::SetPageGuides { .. } | Command::SetEffects { .. } | Command::EditPaint { .. }
-            | Command::EditText { .. } | Command::EditPath { .. } | Command::RotateNodes { .. }
+            | Command::FormatText { .. } | Command::EditText { .. } | Command::EditPath { .. } | Command::RotateNodes { .. }
             | Command::FlipNodes { .. } | Command::SetConstraints { .. } | Command::AlignNodes { .. } | Command::DistributeNodes { .. } | Command::SetDocumentName { .. }) {
             self.invalidate_index();
         }
@@ -578,13 +579,19 @@ impl Document {
                 self.ancestry(Some(&id))?;
                 self.edit(&id, rev).props.edit_paint(edit)?;
             }
-            Command::EditText { id, start, end, text } => {
+            Command::FormatText { id, start, end, style } => {
                 self.ancestry(Some(&id))?;
-                let NodeKind::Text { content, .. } = &mut self.edit(&id, rev).props.kind else {
+                let NodeKind::Text { content, spans, .. } = &mut self.edit(&id, rev).props.kind else {
                     return Err(DispatchError::invalid("id", "expected text"));
                 };
-                require(start <= end && end <= content.chars().count(), "range")?;
-                content.replace_range(scalar_byte(content, start)..scalar_byte(content, end), &text);
+                rich::format(content, spans, start, end, &style)?;
+            }
+            Command::EditText { id, start, end, text } => {
+                self.ancestry(Some(&id))?;
+                let NodeKind::Text { content, spans, .. } = &mut self.edit(&id, rev).props.kind else {
+                    return Err(DispatchError::invalid("id", "expected text"));
+                };
+                rich::splice(content, spans, start, end, &text, pending)?;
             }
             Command::EditPath { id, ops } => {
                 self.ancestry(Some(&id))?;

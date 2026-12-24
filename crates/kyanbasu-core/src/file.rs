@@ -11,7 +11,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub const CURRENT_VERSION: u32 = 7;
+pub const CURRENT_VERSION: u32 = 8;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -195,6 +195,30 @@ fn v6_to_v7(value: &mut Value) -> ResultOf<()> {
     value["version"] = 7.into();
     Ok(())
 }
+fn v7_to_v8(value: &mut Value) -> ResultOf<()> {
+    fn visit(node: &mut Value) -> ResultOf<()> {
+        require(node.is_object(), "node")?;
+        node["export_presets"] = Value::Array(vec![]);
+        if node["kind"] == "text" {
+            node["spans"] = Value::Array(vec![]);
+            for key in ["italic", "underline", "strikethrough"] {
+                node[key] = false.into();
+            }
+        }
+        if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
+            for child in children { visit(child)?; }
+        }
+        Ok(())
+    }
+    for page in value.pointer_mut("/document/pages").and_then(Value::as_array_mut)
+        .ok_or_else(|| DispatchError::invalid("pages", "expected pages"))? {
+        for node in page.get_mut("children").and_then(Value::as_array_mut).into_iter().flatten() {
+            visit(node)?;
+        }
+    }
+    value["version"] = 8.into();
+    Ok(())
+}
 fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
     let mut version = from;
     while version < CURRENT_VERSION {
@@ -205,6 +229,7 @@ fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
             4 => v4_to_v5(value)?,
             5 => v5_to_v6(value)?,
             6 => v6_to_v7(value)?,
+            7 => v7_to_v8(value)?,
             _ => return Err(DispatchError::invalid("version", "unsupported migration")),
         }
         version += 1;

@@ -30,6 +30,13 @@ fn assert_migrated_children(current: &Value, old: &Value) {
             node["children"] = old[i]["children"].clone();
         }
         let obj = node.as_object_mut().unwrap();
+        assert_eq!(obj.remove("export_presets"), Some(json!([])));
+        if obj["kind"] == "text" {
+            assert_eq!(obj.remove("spans"), Some(json!([])));
+            for flag in ["italic", "underline", "strikethrough"] {
+                assert_eq!(obj.remove(flag), Some(json!(false)));
+            }
+        }
         for key in ["blend_mode", "constraints", "layout_grids"] {
             obj.remove(key);
         }
@@ -60,7 +67,7 @@ fn v3_ring_survives_migration_and_roundtrip() {
     assert_eq!(old["version"], 3);
     run(&s, json!({"type":"open","path":path})).unwrap();
     let before = s.snapshot();
-    assert_eq!(before.document.version, 7);
+    assert_eq!(before.document.version, 8);
     let ring = &before.document.nodes["ring"];
     assert!(matches!(
         ring.kind,

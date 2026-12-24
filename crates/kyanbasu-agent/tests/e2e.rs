@@ -121,7 +121,7 @@ fn card() -> Value {
 async fn exercise(path: &Path, session: &Session) {
     let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
     let tools = service.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 20);
     let import = tools.iter().find(|t| t.name == "import_image").unwrap();
     for key in ["data", "path", "name", "parent", "page", "x", "y"] {
         assert!(import.input_schema["properties"][key].is_object());
@@ -152,7 +152,7 @@ async fn exercise(path: &Path, session: &Session) {
         "create_component", "create_instance", "detach_instance", "reset_overrides",
         "create_node", "rotate_nodes", "flip_nodes", "set_constraints", "ignore_constraints", "group_nodes", "ungroup_nodes", "align_nodes",
         "distribute_nodes", "edit_path", "boolean_nodes", "flatten_nodes",
-        "edit_text", "begin_text_edit", "set_composition", "end_text_edit",
+        "edit_text", "format_text", "begin_text_edit", "set_composition", "end_text_edit",
     ] {
         assert!(schema.contains(&format!("\"{command}\"")), "{command}");
     }
@@ -427,6 +427,12 @@ async fn exercise(path: &Path, session: &Session) {
     ]})).await;
     assert_eq!(ok(&client,"get_node",json!({"id":"ime"})).await["content"], "🙂日本");
 
+    ok(&client, "dispatch", json!({"commands":[
+        {"type":"format_text","id":"ime","start":1,"end":2,"style":{"italic":true,"color":"#abcdef80"}}
+    ]})).await;
+    assert_eq!(error(&client, "get_text_runs", json!({"id":"missing"})).await["kind"], "not_found");
+    assert_eq!(error(&client, "get_text_runs", json!({"id":"dot"})).await["kind"]["validation"]["path"], "id");
+
     // Both cards started at y=0. The aligned group centres them at y=150.
     let rotated = ok(&client, "get_node", json!({"id":"card-a"})).await;
     let unit = std::f64::consts::FRAC_1_SQRT_2;
@@ -473,6 +479,10 @@ async fn exercise(path: &Path, session: &Session) {
         ));
     }
     ok(&client, "undo", json!({})).await;
+
+    let unformatted = ok(&client, "get_text_runs", json!({"id":"ime"})).await;
+    assert_eq!(unformatted["runs"].as_array().unwrap().len(), 1);
+    ok(&client, "redo", json!({})).await;
 
     let photo = ok(
         &client,
@@ -622,6 +632,18 @@ async fn exercise(path: &Path, session: &Session) {
     // A second client can preview an inactive page without taking control.
     let before = ok(&other, "get_editor_state", json!({})).await;
     assert_eq!(before["view_options"]["show_rulers"], true);
+    let text = ok(&other, "get_text_runs", json!({"id":"ime"})).await;
+    assert_eq!(text["rev"], before["rev"]);
+    assert_eq!(text["content"], "🙂日本");
+    let runs = text["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    for (i, run) in runs.iter().enumerate() {
+        assert_eq!(run["start"], i);
+        assert_eq!(run["end"], i + 1);
+        assert_eq!(run["style"]["italic"], i == 1);
+        assert_eq!(run["style"]["font_size"], runs[0]["style"]["font_size"]);
+    }
+    assert_eq!(runs[1]["style"]["color"], "#abcdef80");
     let proposal = ok(&other, "query_snap", json!({
         "page":"other","ids":["remote"],"delta":{"x":76,"y":0},"zoom":1
     })).await;
@@ -637,6 +659,7 @@ async fn exercise(path: &Path, session: &Session) {
         "page":"missing","ids":["remote"],"delta":{"x":0,"y":0}
     })).await;
     for command in [
+        json!({"type":"format_text","id":"ime","start":0,"end":1,"style":{"underline":true}}),
         json!({"type":"set_layout_grids","id":"card","grids":[]}),
         json!({"type":"set_page_guides","id":"other","guides":[]}),
     ] {
@@ -879,7 +902,7 @@ async fn image_roundtrip(client: &Client<'_>, file: PathBuf) {
         .dispatch(Origin::Ui, vec![Command::Open { path: file }], None)
         .unwrap();
     let snapshot = fresh.snapshot();
-    assert_eq!(snapshot.document.version, 7);
+    assert_eq!(snapshot.document.version, 8);
     assert_eq!(snapshot.list_pages()["pages"][1]["guides"][0]["position"], 100.);
     assert_eq!(snapshot.document.nodes["card"].layout_grids.len(), 1);
     let mut exporter = Offscreen::new(fresh.fonts());
