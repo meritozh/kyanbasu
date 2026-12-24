@@ -16,6 +16,7 @@ Headless baseline and final checklist pending completion by `m2a-drop-context-zo
 
 ### Images, pages and editing
 - [ ] Import and replace large images during Stop, Save and page changes. Check canvas responsiveness, no stale selection or fill after control returns, and no orphan images after reopening the saved file.
+- [ ] Collapse and expand Pages, add a page, double-click its name, check focus, Escape, Return and blur. Reorder and duplicate, edit Background, verify page badges and the blocked deletion message. Check the cross-page Go to Main tooltip during agent control and same-page navigation.
 - [ ] Switch pages at unchanged revision. Check background, layers, per-page camera, selection and expansion, idle text commit, IME and gesture refusal. Confirm viewer switching is blocked during agent control.
 - [ ] Edit a main on another page, verify live copies, duplicate internal and external links, try deleting a referenced main page, then detach and delete. Check nearest survivor and global undo/redo navigation.
 - [ ] Check clipboard round trips within and across documents, plain text, pasted images and Finder drops.

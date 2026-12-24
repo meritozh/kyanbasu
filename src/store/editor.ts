@@ -1,3 +1,4 @@
+import { signal } from "nsh";
 import { randomUUID } from "crypto";
 import { Kyanbasu } from "kyanbasu-native";
 import { report } from "../ui/Controls";
@@ -73,7 +74,9 @@ export type Node = {
   align?: string;
 };
 
-export const [layers, components, selection, inspector, history, toolCamera, docMeta, control, inlineInput] = await Promise.all([
+export const [pages, activePage, layers, components, selection, inspector, history, toolCamera, docMeta, control, inlineInput] = await Promise.all([
+  Kyanbasu.pages(),
+  Kyanbasu.activePage(),
   Kyanbasu.layers(),
   Kyanbasu.components(),
   Kyanbasu.selection(),
@@ -93,10 +96,13 @@ export function hasLayoutParent(n: Node) {
 }
 
 type Command = { type: string; [key: string]: unknown };
+export const pageError = signal("");
 export function dispatch(...commands: Command[]) {
   const result = Kyanbasu.dispatch(commands) as { message?: string; kind?: string | { agent_working?: unknown } };
   if (typeof result.kind === "object" && result.kind.agent_working) return;
-  if (result.message) report(result.message);
+  const deletingPage = commands[0]?.type === "delete_page";
+  pageError.set(deletingPage ? result.message ?? "" : "");
+  if (result.message && !deletingPage) report(result.message);
 }
 
 export function patchSelection(patch: (node: Node) => Partial<Node>) {
@@ -236,9 +242,17 @@ export function targetMain() {
   return id ? components().find((main) => main.id === id) : undefined;
 }
 
+export function canGoToMain() {
+  const main = targetMain();
+  return !!main && (canEdit() || main.page === activePage());
+}
+
 export function goToMain() {
   const main = targetMain();
-  if (main) dispatch({ type: "set_selection", ids: [main.id] }, { type: "zoom_to_fit", ids: [main.id] });
+  if (!main || !canGoToMain()) return;
+  const commands: Command[] = [];
+  if (main.page !== activePage()) commands.push({ type: "set_active_page", id: main.page });
+  dispatch(...commands, { type: "set_selection", ids: [main.id] }, { type: "zoom_to_fit", ids: [main.id] });
 }
 
 export function eligibleComponent() {

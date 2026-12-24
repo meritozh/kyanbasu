@@ -5,6 +5,7 @@ import { Icon, type IconName } from "./Icon";
 export function Action(props: {
   label: string;
   icon?: IconName;
+  tooltip?: string;
   selected?: boolean;
   disabled?: boolean;
   variant?: "compact" | "choice" | "layer";
@@ -17,9 +18,9 @@ export function Action(props: {
       accessibilityLabel={props.label}
       onPress={props.onPress}
       tooltip={
-        props.icon && !layer() ? (
+        props.tooltip || (props.icon && !layer()) ? (
           <Tooltip placement="bottom" class="rounded-md bg-foreground px-2 py-1">
-            <Text class="text-xs text-background">{props.label}</Text>
+            <Text class="text-xs text-background">{props.tooltip ?? props.label}</Text>
           </Tooltip>
         ) : undefined
       }

@@ -4,7 +4,7 @@ import { Menu, type MenuItem, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
 import {
   createComponent, createInstance, detachInstance, eligibleComponent, goToMain, instanceTargets,
-  resetOverrides, selectedInstances, selectedMain, targetMain,
+  resetOverrides, selectedInstances, selectedMain, canGoToMain,
   chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineInput, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
@@ -92,7 +92,7 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
           { type: "separator" },
           { label: "Create Component", shortcut: "alt+cmd+k", disabled: !canEdit() || !eligibleComponent(), onSelect: createComponent },
           { label: "Create Instance", disabled: !canEdit() || !selectedMain(), onSelect: () => createInstance() },
-          { label: "Go to Main Component", disabled: !targetMain(), onSelect: goToMain },
+          { label: "Go to Main Component", disabled: !canGoToMain(), onSelect: goToMain },
           { label: "Detach Instance", disabled: !canEdit() || !selectedInstances().length, onSelect: () => detachInstance() },
           { label: "Reset Overrides", disabled: !canEdit() || !instanceTargets().length, onSelect: resetOverrides },
         ],

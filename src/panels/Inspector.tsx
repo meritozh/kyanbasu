@@ -10,7 +10,7 @@ import {
   hasLayoutParent, type AutoLayout,
   canGroup,
   canUngroup,
-  docMeta,
+  docMeta, pages, activePage, dispatch, canGoToMain,
   edit,
   editPaint,
   endScrub,
@@ -494,7 +494,9 @@ function Components() {
       <Section title="Instance" action={<Icon name="instance" small />}>
         <Text class="text-xs text-foreground">{main().name}</Text>
         <View class="flex-row gap-1">
-          <Action label="Go to Main" onPress={goToMain} />
+          <Action label="Go to Main" disabled={!canGoToMain()}
+            tooltip={!canGoToMain() ? "Page switching is unavailable while an agent has control." : undefined}
+            onPress={goToMain} />
           <Action label="Detach" disabled={!canEdit()} onPress={() => detachInstance(instanceOwner(nodes()[0]))} />
         </View>
         <Action label="Reset Overrides" disabled={!canEdit()} onPress={resetOverrides} />
@@ -560,6 +562,7 @@ function Arrange() {
 }
 
 export function Inspector() {
+  const page = () => pages().find((p) => p.id === activePage());
   // Remount drafts only on a change of target, including file replacement.
   const key = computed(
     () => nodes().length && JSON.stringify([docMeta().generation, nodes().map((n) => n.id)]),
@@ -569,9 +572,13 @@ export function Inspector() {
       {key() ? (
         <Properties />
       ) : (
-        <Section title="Design">
-          <Text class="text-xs text-muted-foreground">Select a layer to inspect its properties.</Text>
-        </Section>
+        <If when={page()}>{(current) => <Section title="Page">
+          <Text class="text-xs text-foreground">{current().name}</Text>
+          <View class="flex-row">
+            <Color label="Background" value={current().background ?? "#f5f5f5ff"}
+              commit={(color) => dispatch({ type: "set_page_background", id: current().id, color })} />
+          </View>
+        </Section>}</If>
       )}
     </View>
   );

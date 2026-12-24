@@ -883,3 +883,72 @@ test("AppKit can report the post-insertion caret before the value", () => {
   events.input("hxllo", "hllo", 1, 1);
   expect(sent).toEqual([{ value: "hxllo" }, { start: 2, end: 2 }]);
 });
+
+test("Pages CRUD, background, same-revision layers and viewer controls", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "rectangle", name: "First layer" } },
+    { type: "set_selection", ids: ["box"] });
+  await app.waitFor("label:First layer");
+  expect(app.enabled("label:Delete Page 1")).toBe(false);
+  await app.press("label:Collapse Pages");
+  await app.waitUntil(() => !app.shows("label:Page 1"));
+  await app.press("label:Expand Pages");
+  await app.press("label:Add page");
+  await app.waitFor("label:Background");
+  expect(app.accessibility("label:Page 2")?.selected).toBe(true);
+  expect(app.shows("label:First layer")).toBe(false);
+  await change(app, "Background", "#123456");
+  await app.waitUntil(() => app.value("label:Background") === "#123456ff");
+  await app.press("label:Rename Page 2");
+  await change(app, "Page name", "Details");
+  await app.waitFor("label:Move up Details");
+  await app.press("label:Move up Details");
+  await app.waitUntil(() => !app.enabled("label:Move up Details"));
+  await app.press("label:Move down Details");
+  await app.waitUntil(() => !app.enabled("label:Move down Details"));
+  await app.press("label:Duplicate Details");
+  await app.waitFor("label:Delete Details copy");
+  await app.press("label:Delete Details copy");
+  await app.waitUntil(() => !app.shows("label:Details copy"));
+  await app.press("label:Page 1");
+  await app.waitFor("label:First layer");
+  await app.waitUntil(() => app.value("label:Name") === "First layer");
+  await app.press("label:Details");
+  await app.waitFor("label:Background");
+  expect(app.value("label:Background")).toBe("#123456ff");
+  expect(app.shows("label:First layer")).toBe(false);
+  expect(Kyanbasu.testAcquire("Pages")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Page 1", "Add page", "Rename Details", "Duplicate Details", "Delete Details",
+    "Move up Details", "Move down Page 1", "Background"]) expect(app.enabled("label:" + label)).toBe(false);
+  Kyanbasu.stop();
+});
+
+test("Pages show the blocking instance and gate cross-page Go to Main", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "main", node: { kind: "frame", name: "Card" } },
+    { type: "create_component", ids: ["main"] },
+    { type: "create_page", id: "details" },
+    { type: "set_active_page", id: "details" },
+    { type: "create_instance", component: "main", id: "copy", x: 10, y: 20 },
+    { type: "set_selection", ids: ["copy"] },
+  );
+  await app.waitFor("label:Go to Main");
+  await app.press("label:Collapse Pages");
+  await app.waitFor("Page 1");
+  await app.press("label:Expand Pages");
+  await app.press("label:Delete Page 1");
+  await app.waitFor("detach or delete instance copy on page details before deleting main");
+  expect(app.shows("label:Page 1")).toBe(true);
+  expect(Kyanbasu.testAcquire("Cross-page")).toBe(true);
+  await app.waitFor("is working");
+  expect(app.enabled("label:Go to Main")).toBe(false);
+  Kyanbasu.stop();
+  await app.waitUntil(() => app.enabled("label:Go to Main"));
+  await app.press("label:Go to Main");
+  await app.waitFor("Main Component");
+  expect(app.accessibility("label:Page 1")?.selected).toBe(true);
+});

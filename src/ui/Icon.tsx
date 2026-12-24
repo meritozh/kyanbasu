@@ -24,6 +24,7 @@ const paths = {
   unlock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0",
   add: "M5 12h14M12 5v14",
   remove: "M5 12h14",
+  duplicate: "M8 8h12v12H8zM4 16V4h12",
   rename: "M4 16L17 3l4 4L8 20H4zM14 6l4 4",
 };
 

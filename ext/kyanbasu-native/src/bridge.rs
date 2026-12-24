@@ -45,7 +45,15 @@ fn control(owner: &Controller) -> Control {
 }
 
 #[derive(Clone, Debug, PartialEq, JsObject)]
+pub struct PageInfo {
+    pub id: String,
+    pub name: String,
+    pub background: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct MainComponent {
+    pub page: String,
     pub id: String,
     pub name: String,
 }
@@ -166,18 +174,33 @@ fn refresh(old: Option<&RenderSnapshot>, s: &RenderSnapshot) {
     if old.is_none_or(|o| o.state.control != s.state.control) {
         publish(control(&s.state.control));
     }
+    let switched = old.is_none_or(|o| o.state.active_page != s.state.active_page);
+    if switched {
+        publish(s.state.active_page.clone());
+    }
+    if old.is_none_or(|o| !Arc::ptr_eq(&o.document, &s.document) && o.document.pages != s.document.pages) {
+        publish(s.document.pages.iter().map(|p| PageInfo {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            background: p.background.clone(),
+        }).collect::<Vec<_>>());
+    }
     if old.is_none_or(|o| tree_changed(o, s)) {
         publish(layers(s));
         // Include definitions under collapsed ancestors too.
         let mut mains: Vec<_> = s.document.nodes.values()
             .filter(|n| is_main(&n.kind))
-            .map(|n| MainComponent { id: n.id.clone(), name: n.name.clone() })
+            .map(|n| MainComponent {
+                id: n.id.clone(),
+                name: n.name.clone(),
+                page: s.document.node_page(&n.id).expect("attached main").into(),
+            })
             .collect();
         mains.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
         publish(mains);
     }
     publish(s.state.selection.clone());
-    if old.is_none_or(|o| o.rev != s.rev || o.state.selection != s.state.selection) {
+    if switched || old.is_none_or(|o| o.rev != s.rev || o.state.selection != s.state.selection) {
         publish(
             s.inspector()
                 .into_iter()
@@ -361,6 +384,14 @@ impl Kyanbasu {
                 .is_ok()
     }
 
+    /// Ordered page metadata without the layer trees.
+    pub fn pages(_cx: &mut ModuleCx) -> Signal<Vec<PageInfo>> {
+        global()
+    }
+    /// Page currently shown on the canvas.
+    pub fn active_page(_cx: &mut ModuleCx) -> Signal<String> {
+        global()
+    }
     /// Visible tree in front-to-back order.
     pub fn layers(_cx: &mut ModuleCx) -> Signal<Vec<Layer>> {
         global()
