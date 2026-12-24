@@ -244,7 +244,10 @@ function LayoutGrids() {
 }
 
 function Constraints() {
-  const framed = computed(() => nodes().every((n) => n.parent && (Kyanbasu.node(n.parent) as Node | null)?.kind === "frame"));
+  const framed = computed(() => nodes().every((n) => {
+    const parent = n.parent ? (Kyanbasu.node(n.parent) as Node | null)?.kind : undefined;
+    return parent === "frame" || parent === "instance";
+  }));
   const flow = computed(() => nodes().some((n) => n.layout_positioning !== "absolute" && hasLayoutParent(n)));
   const disabled = () => !canEdit() || flow();
   type Axis = "horizontal" | "vertical";

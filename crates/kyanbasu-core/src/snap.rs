@@ -204,8 +204,10 @@ impl SnapDrag {
             options,
             zoom,
         };
-        for g in &page.guides {
-            index.lines[usize::from(g.axis == Axis::Horizontal)].push(g.position);
+        if options.show_rulers && options.snapping {
+            for g in &page.guides {
+                index.lines[usize::from(g.axis == Axis::Horizontal)].push(g.position);
+            }
         }
         let moving: std::collections::HashSet<_> = ids.iter().collect();
         let mut parents: std::collections::BTreeSet<_> = ids
@@ -535,6 +537,10 @@ mod tests {
             axis: Axis::Vertical,
             position: 40.,
         });
+        let options = ViewOptions {
+            show_rulers: true,
+            ..Default::default()
+        };
         let mut drag = SnapDrag::new(
             &doc,
             &page,
@@ -543,7 +549,7 @@ mod tests {
             None,
             Rect::default(),
             None,
-            ViewOptions::default(),
+            options,
             2.,
         );
         assert_eq!(drag.update(37., 0., false).x, 37.);
@@ -554,6 +560,33 @@ mod tests {
         assert_eq!(drag.update(39., 0., true).x, 39.);
         assert!(drag.result.guides.is_empty());
         assert_eq!(drag.update(43., 0., false).x, 43.);
+
+        for hidden in [
+            ViewOptions {
+                show_rulers: false,
+                snapping: true,
+                ..Default::default()
+            },
+            ViewOptions {
+                show_rulers: true,
+                snapping: false,
+                ..Default::default()
+            },
+        ] {
+            let mut off = SnapDrag::new(
+                &doc,
+                &page,
+                &Scene::default(),
+                &[],
+                None,
+                Rect::default(),
+                None,
+                hidden,
+                2.,
+            );
+            assert_eq!(off.update(39., 0., false).x, 39.);
+            assert!(off.result.guides.is_empty());
+        }
     }
 
     #[test]

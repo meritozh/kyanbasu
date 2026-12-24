@@ -343,3 +343,54 @@ fn instance_drag_toggles_cmd_at_stationary_pointer() {
     assert!(!overrides.contains_key("c"));
     assert_stable(&s);
 }
+
+#[test]
+fn resizing_instance_created_inside_open_gesture_does_not_panic() {
+    for ignore_constraints in [false, true] {
+        let s = Session::new();
+        send(
+            &s,
+            json!({"type":"create_node","id":"f","node":{"kind":"frame","x":0,"y":0,"width":100,"height":100}}),
+        );
+        send(
+            &s,
+            json!({"type":"create_node","id":"c","parent":"f","node":{"kind":"rectangle","x":10,"y":20,"width":10,"height":20}}),
+        );
+        send(
+            &s,
+            json!({"type":"set_constraints","ids":["c"],"horizontal":"end","vertical":"both"}),
+        );
+        send(&s, json!({"type":"create_component","ids":["f"]}));
+        send(
+            &s,
+            json!({"type":"create_instance","component":"f","id":"copy","x":200,"y":0}),
+        );
+        send(
+            &s,
+            json!({"type":"begin_gesture","label":"Duplicate and resize"}),
+        );
+        let dup = s
+            .dispatch(
+                Origin::Ui,
+                vec![serde_json::from_value(json!({"type":"duplicate_nodes","ids":["copy"]})).unwrap()],
+                None,
+            )
+            .unwrap();
+        let inserted = dup.created_ids[0].clone();
+        send(
+            &s,
+            json!({"type":"update_node","id":inserted,"patch":{"width":150,"height":140},"ignore_constraints":ignore_constraints}),
+        );
+        send(&s, json!({"type":"commit_gesture"}));
+        let leaf = s.node(&inserted).unwrap().node.kind.children()[0].clone();
+        assert_eq!(
+            bounds(&s, &leaf),
+            if ignore_constraints {
+                [10., 10., 20., 20.]
+            } else {
+                [60., 10., 20., 60.]
+            }
+        );
+        assert_stable(&s);
+    }
+}

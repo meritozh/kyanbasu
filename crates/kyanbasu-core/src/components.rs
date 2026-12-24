@@ -502,7 +502,10 @@ impl Document {
     ) {
         let key = old.source.as_ref().unwrap();
         let owner = self.owner(&old.id).unwrap();
-        let NodeKind::Instance { overrides, .. } = &start.unwrap_or(self).nodes[&owner].kind else {
+        let baseline = start
+            .and_then(|d| d.nodes.get(&owner))
+            .unwrap_or(&self.nodes[&owner]);
+        let NodeKind::Instance { overrides, .. } = &baseline.kind else {
             return;
         };
         let mut mask = overrides.get(key).cloned().unwrap_or_default();

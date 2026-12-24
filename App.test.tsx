@@ -1234,3 +1234,24 @@ test("Frame grid edits remain separate from viewer View toggles", async () => {
   Kyanbasu.stop();
   await app.waitFor("editable 0");
 });
+
+test("Constraints Inspector edits direct children of an Instance and disables for viewers", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 1800 });
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "main", node: { kind: "frame", width: 120, height: 120 } },
+    { type: "create_node", id: "child", parent: "main", node: { kind: "rectangle", x: 10, y: 10, width: 20, height: 20 } },
+    { type: "create_component", ids: ["main"] },
+    { type: "create_instance", component: "main", id: "copy", x: 200, y: 0 },
+  );
+  const leaf = (Kyanbasu.node("copy") as unknown as { children: string[] }).children[0];
+  dispatch({ type: "set_selection", ids: [leaf] });
+  await app.waitFor("label:Horizontal · Start ▾");
+  await app.press("label:Horizontal · Start ▾");
+  await app.press("label:Horizontal End");
+  expect(node(leaf).constraints).toEqual({ horizontal: "end", vertical: "start" });
+  expect(Kyanbasu.testAcquire("Constraints test")).toBe(true);
+  await app.waitFor("is working");
+  expect(app.enabled("label:Horizontal · End ▾")).toBe(false);
+  await app.press("label:Stop >> nth=0");
+});
