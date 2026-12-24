@@ -196,7 +196,7 @@ Document::normalize_checked(dirty, measure):
   - `@group(1)` extends to 3 bindings: `@binding(0)` `atlas` (`R8Unorm` / `Paint::Image`), `@binding(1)` `atlasSampler`, `@binding(2)` `colorAtlas` (`Rgba8Unorm`, lazy `1024²` pages with permanent `1×1` transparent fallback — `0` extra GPU memory without emoji).
   - `Batch` tracks `(mono_page: Option<usize>, color_page: Option<usize>)`, merging consecutive shapes, mono glyphs, `COLOR_GLYPH`, and underline/strikethrough bars into **1 draw call** (`[V]` Probe 3).
   - `swash 0.2.11` `Content::Color` bitmaps premultiply straight RGBA8 on upload (`(c * a + 127) / 255`), use `bin = 0`, and emit `texel.a * clipCoverage` in mask mode so emojis cast accurate drop/inner shadows.
-- **M2d:** Zero renderer shader/pipeline changes! Variables & Variants write through in `normalize`; optional dashed purple overlay border for `ComponentSet` frames uses existing `OUTLINE` / `STEM` overlay instances.
+- **M2d:** Zero renderer shader/pipeline changes! Variables & Variants write through in `normalize`; the optional dashed purple set border was omitted.
 
 ### 4.5 Exclusive Control Gate Rules & MCP / CLI Surface
 - **Default-deny gate (`session.rs:692-709`, `command.rs:289-305` `[V]`):** Every new mutating `Command` is automatically controller-only and rejected with `agent_working` / `not_in_control` / `stopped_by_user`.
@@ -406,6 +406,7 @@ pub struct Page {
    - **Component Properties:** `Boolean { name, default }`, `Text { name, default }`, `InstanceSwap { name, default: NodeId, preferred: Vec<NodeId> }`. Main descendants bind via `prop_bindings: BTreeMap<PropTarget /* Visible | TextContent | InstanceComponent */, PropId>`. Single-writer rule: direct `update_node` on an exposed property target on an instance returns a `Validation` hint directing to `set_instance_property`.
    - **Variant Switching & Override Preservation:** `NodeKind::Instance` keeps `component: NodeId` (pointing to the active variant Main `Frame`) and adds `prop_values: BTreeMap<PropId, ComponentPropValue>`. `set_instance_variant { id, values, on_unmapped?: "drop" | "reject" }` switches `Instance.component` to the matching variant and transfers overrides via 3-tier matching: (1) `PropId` bindings (100% deterministic), (2) explicit `slot_id: Option<String>` match, (3) unambiguous `(name, kind)` fallback, returning unmapped key diagnostics.
    - Commands: `create_component_set`, `update_component_set`, `delete_component_set` (guarded by U7), `define_component_property`, `remove_component_property`, `set_instance_variant`, `set_instance_property`, `reset_instance_properties`.
+   - **Swap slots:** The containing instance owns slot-root edits. The selected main supplies the child tree. Copying the slot or detaching its containing instance promotes root edits to the surviving instance. Paste freezes unavailable references and reparenting drops property bindings that lose their definition.
    - **M2d Acceptance:** Light/Dark container mode switch across pages & nested swapped instances with `Arc::ptr_eq` idempotence; alias diamond & cycle rejection; `InstanceSwap` cycle & depth `> 48` rejection; variant swap override survival & undo; 10k R12 perf re-verified `<= 0.5 ms`; full M2 unlocked macOS live GUI verification sign-off.
 
 ---

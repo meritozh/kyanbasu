@@ -54,13 +54,27 @@ fn promote_nested_instance(
         if matches!(p.kind, NodeKind::Instance { .. }) {
             ancestors.push(p);
         }
-        if p.source.is_none() {
+        if p.source.is_none() || p.swap_slot() && doc.owner(id).as_deref() == Some(pid) {
             break;
         }
         cur = p.parent.as_deref();
     }
     ancestors.reverse();
     if ancestors.is_empty() {
+        return Ok(());
+    }
+    // Direct swap children already reference the selected main.
+    if node.swap_slot() && let Some(src) = node.source.as_ref()
+        && doc.get(src)?.source.is_none()
+    {
+        let NodeKind::Instance { overrides: outer, .. } = &ancestors[0].kind else {
+            unreachable!()
+        };
+        let mask = components::slot_fields(doc.get(src)?, outer.get(src));
+        if let NodeKind::Instance { overrides, .. } = &mut node.props.kind {
+            overrides.entry(component).or_default().extend(mask);
+        }
+        node.props.prop_bindings.clear();
         return Ok(());
     }
     let mut extra: BTreeMap<NodeId, BTreeSet<OverrideField>> = BTreeMap::new();
@@ -346,6 +360,32 @@ impl Prepared {
                 n.props.bindings.clear();
                 n.props.mode_overrides.clear();
             }
+            // Resolve references before remapping so unrelated destination IDs
+            // cannot capture a foreign swap target.
+            let available = |key: &NodeId| main(&tree, key) || same && main(doc, key);
+            let defs = match &mut n.props.kind {
+                NodeKind::Frame { component: Some(m), .. } => {
+                    if n.parent.is_none() {
+                        m.variant_values.clear();
+                    }
+                    Some(&mut m.properties)
+                }
+                NodeKind::Frame { component_set: Some(s), .. } => Some(&mut s.properties),
+                NodeKind::Instance { prop_values, .. } => {
+                    prop_values.retain(|_, v| !matches!(v, ComponentPropValue::InstanceSwap(key) if !available(key)));
+                    None
+                }
+                _ => None,
+            };
+            if let Some(defs) = defs {
+                defs.retain(|_, def| {
+                    if let ComponentPropDef::InstanceSwap { default, preferred, .. } = def {
+                        preferred.retain(available);
+                        return available(default);
+                    }
+                    true
+                });
+            }
             n.props.remap_variants(&map);
             n.id = map[old].clone();
             n.rev = rev;
@@ -411,9 +451,27 @@ impl Prepared {
                     detached += 1;
                 }
             }
+            if frozen.contains(old) {
+                n.props.prop_bindings.clear();
+            }
             n.validate()?;
             doc.derived.dirty.nodes.insert(n.id.clone());
             doc.nodes.insert(n.id.clone(), Arc::new(n));
+        }
+        for id in map.values() {
+            doc.detach_missing_properties(id, rev);
+            // A paired variant may have lost its set or a swap definition.
+            if let NodeKind::Instance { component, prop_values, .. } = &doc.nodes[id].kind
+                && !prop_values.is_empty()
+            {
+                let mut retained = prop_values.clone();
+                retained.retain(|key, _| doc.definition(component, key).is_some());
+                if retained.len() != prop_values.len()
+                    && let NodeKind::Instance { prop_values, .. } = &mut doc.edit(id, rev).props.kind
+                {
+                    *prop_values = retained;
+                }
+            }
         }
         let ids: Vec<_> = roots.iter().map(|id| map[id].clone()).collect();
         // A paired main can follow its instance in painter order. Compare

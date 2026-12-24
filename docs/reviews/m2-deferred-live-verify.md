@@ -77,8 +77,9 @@ Headless baseline (`94e0a94..1dfca23`, `nsh 0.10.1`, `rustc 1.100.1`, `lockdiff.
 
 ### Component sets and properties (§8.2)
 
-- [ ] Select two unlocked mains named State=On and State=Off. Try Combine as Variants via Insert and Inspector. Check locked selection, distinct expandable Layers icons, optional purple dashed set border at multiple zooms, and default-variant insertion from Components.
+- [ ] Select two unlocked mains named State=On and State=Off. Try Combine as Variants via Insert and Inspector. Check locked selection, distinct expandable Layers icons, and default-variant insertion from Components.
 - [ ] Edit axis names and values, add another axis and assign distinct tuples on the child mains. Change the default and insert again. Verify invalid duplicates are rejected atomically.
+- [ ] Copy a swapped slot with children, detach its outer instance, and verify slot rotation, opacity and mode remain intact. Paste an instance into a different document and check its exposed text and visibility survive as ordinary values.
 - [ ] Expose Boolean, Text and InstanceSwap on a set and a standalone main. Bind descendant visibility, text and nested component, edit slot IDs, and exercise all instance controls and Reset Properties. Try editing an exposed field directly and check single-writer feedback. Reject a cyclic swap.
 - [ ] Switch instance axes with overrides matched by PropId, slot ID and unique name/kind. Check an ambiguous or missing match drops only the unmapped override and displays its key in the warning status. Undo and redo the switch.
 - [ ] Try deleting the set with a live instance on another page (U7). Expect rejection without edits. Detach the reference, delete, undo and inspect variant and property definitions.

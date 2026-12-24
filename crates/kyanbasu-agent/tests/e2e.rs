@@ -129,6 +129,8 @@ async fn component_set(client: &Client<'_>, other: &Client<'_>) {
         {"type":"create_instance","id":"control","component":"off","x":0,"y":0},
         {"type":"set_instance_variant","id":"control","values":{"State":"On"}}
     ]})).await;
+    let invalid = error(other, "get_component_set", json!({"id":"off"})).await;
+    assert_eq!(invalid["kind"]["validation"]["path"], "component_set");
     let set = ok(other, "get_component_set", json!({"id":"toggle"})).await;
     assert_eq!(set["default_variant"], "off");
     assert_eq!(set["properties"]["show"]["default"], true);

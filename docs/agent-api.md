@@ -951,6 +951,9 @@ For validation failures, inspect `error.kind.validation.path`.
 
 | Path | Meaning |
 |---|---|
+| `variable`, `binding`, `mode_overrides` | Invalid collection, mode, value or alias chain, incompatible binding target, or unsupported mode owner. |
+| `component_set`, `variant_axes`, `variant_values` | Expected a set, valid axes and a unique, complete variant tuple. |
+| `prop_id`, `prop`, `prop_bindings`, `value`, `values`, `overrides` | Invalid property definition, conflicting writers, incompatible property value, unavailable variant or rejected override transfer. |
 | `export_presets` | More than 16 presets, duplicate ID, ID outside `[A-Za-z0-9_-]{1,64}`, scale outside 0.5–8, or suffix containing a slash, backslash, `..` or control character. |
 | `directory`, `jobs`, `jobs.id`, `jobs.preset_ids` | Missing, relative or parent-traversing folder, empty job list, node absent on the requested page, or empty/unknown preset selection. |
 | `jobs.filename`, `jobs.png` | Duplicate or unsafe output, filename over 255 bytes, or PNG rendering failure. File I/O errors return `io`. |

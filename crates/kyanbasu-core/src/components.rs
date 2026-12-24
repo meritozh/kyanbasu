@@ -87,6 +87,23 @@ fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Field
     changed
 }
 
+// A swap replaces the inner definition, not the slot's placement or edits.
+pub(crate) fn slot_fields(slot: &Node, outer: Option<&Fields>) -> Fields {
+    use OverrideField::*;
+    let mut mask = Fields::from([Visible, Rotation, FlipX, FlipY, Constraints,
+        LayoutSizing, LayoutPositioning, MinWidth, MinHeight, MaxWidth, MaxHeight]);
+    if let NodeKind::Instance { component, overrides, .. } = &slot.kind
+        && let Some(authored) = overrides.get(component)
+    {
+        mask.extend(authored);
+    }
+    mask.extend(slot.bindings.keys().map(BindTarget::field));
+    if let Some(local) = outer {
+        mask.extend(local);
+    }
+    mask
+}
+
 impl Document {
     // The outermost materialization owns edits. A repeated inner instance has
     // distinct real ids in the enclosing main, even for the same inner source.
@@ -366,7 +383,16 @@ impl Document {
                 self.edit(&child, rev).props.prop_bindings.clear();
                 let src = self.edit(&child, rev).props.source.take();
                 if let NodeKind::Instance { component, .. } = &self.nodes[&child].kind {
-                    if slot { continue; }
+                    if slot {
+                        let src = src.as_ref().ok_or_else(|| DispatchError::invalid("instance", "missing slot source"))?;
+                        let mask = slot_fields(self.get(src)?, overrides.get(src));
+                        if let NodeKind::Instance { component, overrides, .. } =
+                            &mut self.edit(&child, rev).props.kind
+                        {
+                            overrides.entry(component.clone()).or_default().extend(mask);
+                        }
+                        continue;
+                    }
                     let mut extra = Overrides::new();
                     if let Some(mask) = src.as_ref().and_then(|s| overrides.get(s)) {
                         extra.insert(component.clone(), mask.clone());
@@ -895,10 +921,13 @@ impl Document {
                     }
                 }
                 if key == *component && nested_swap {
-                    // Keep slot placement, visibility and inherited modes, but
-                    // project geometry and children from the selected main.
-                    props.visible = root.visible;
-                    props.mode_overrides.extend(root.mode_overrides.clone());
+                    let src = root.source.as_ref().unwrap();
+                    let owner = self.owner(&id).ok_or_else(|| DispatchError::invalid("instance", "missing slot owner"))?;
+                    let NodeKind::Instance { overrides, .. } = &self.nodes[&owner].kind else {
+                        unreachable!()
+                    };
+                    let mask = slot_fields(self.get(src)?, overrides.get(src));
+                    fields(&root, &mut props, Some(&mask));
                 }
                 if key != *component {
                     let container = &self.nodes[parent.as_ref().unwrap()];

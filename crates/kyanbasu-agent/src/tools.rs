@@ -368,7 +368,10 @@ impl Agent {
         };
         match &node.kind {
             NodeKind::Frame { component_set: Some(set), .. } => CallToolResult::structured(json!(set)),
-            _ => failure("validation", "expected a component set"),
+            _ => tool_error(json!({
+                "kind": ErrorKind::Validation { path: "component_set".into() },
+                "message": "expected a component set"
+            })),
         }
     }
 

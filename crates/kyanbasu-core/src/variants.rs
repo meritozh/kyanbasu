@@ -172,12 +172,32 @@ impl Document {
     fn set_for(&self, main: &Node) -> Option<&ComponentSetDef> {
         self.nodes.get(main.parent.as_ref()?)?.set_def()
     }
-    fn definition(&self, main: &str, id: &str) -> Option<&ComponentPropDef> {
+    pub(crate) fn definition(&self, main: &str, id: &str) -> Option<&ComponentPropDef> {
         let n = self.nodes.get(main)?;
         n.main_def()?
             .properties
             .get(id)
             .or_else(|| self.set_for(n)?.properties.get(id))
+    }
+    // Structural edits can take a variant or a bound descendant out of scope.
+    pub(crate) fn detach_missing_properties(&mut self, id: &str, rev: u64) {
+        let n = &self.nodes[id];
+        if n.source.is_some() {
+            return;
+        }
+        if !n.prop_bindings.is_empty() {
+            let main = self.enclosing_main(n);
+            let mut bindings = n.prop_bindings.clone();
+            bindings.retain(|target, key| matches!(
+                (target, main.and_then(|m| self.definition(&m.id, key)), &n.kind),
+                (PropTarget::Visible, Some(ComponentPropDef::Boolean { .. }), _)
+                | (PropTarget::TextContent, Some(ComponentPropDef::Text { .. }), NodeKind::Text { .. })
+                | (PropTarget::InstanceComponent, Some(ComponentPropDef::InstanceSwap { .. }), NodeKind::Instance { .. })
+            ));
+            if bindings != n.prop_bindings {
+                self.edit(id, rev).props.prop_bindings = bindings;
+            }
+        }
     }
     fn check_main(&self, id: &str) -> ResultOf<()> {
         require(

@@ -199,6 +199,34 @@ fn nested_swap_modes_cycle_and_reset() {
     assert_eq!(s.snapshot().document.nodes[&key].name, "local");
     stable(&s);
     roundtrip(&s);
+    run(
+        &s,
+        json!([
+            {"type":"update_node","id":"slot","patch":{"rotation":15}},
+            {"type":"bind_variable","ids":["slot"],"target":"opacity","variable":"alpha"},
+            {"type":"set_mode_override","target":{"node":slot},"collection":"theme","mode":"dark"}
+        ]),
+    );
+    assert_eq!(s.snapshot().document.nodes[&slot].opacity, 0.25);
+    assert_eq!(s.snapshot().document.nodes[&slot].rotation, 15.);
+    stable(&s);
+    run(
+        &s,
+        json!([{"type":"update_node","id":slot,"patch":{"opacity":0.4}}]),
+    );
+    let fragment = s.copy_nodes(std::slice::from_ref(&slot)).unwrap();
+    let pasted = run(&s, json!([{"type":"paste_nodes","fragment":fragment}]));
+    let other = Session::new();
+    let outer = s.copy_nodes(&["outer".into()]).unwrap();
+    run(&other, json!([{"type":"paste_nodes","fragment":outer}]));
+    run(&s, json!([{"type":"detach_instance","ids":["i"]}]));
+    for id in [&slot, &pasted.created_ids[0]] {
+        let snap = s.snapshot();
+        assert_eq!(snap.document.nodes[id].opacity, 0.4);
+        assert_eq!(snap.document.nodes[&child(&s, id, 0)].opacity, 0.25);
+    }
+    stable(&s);
+    run(&s, json!([{"type":"undo"}]));
     run(&s, json!([{"type":"reset_instance_properties","id":"i"}]));
     assert!(
         s.snapshot().document.nodes[&slot]
@@ -272,4 +300,71 @@ fn repeated_swap_slots_survive_variant_transfer_and_detach() {
     run(&s, json!([{"type":"detach_instance","ids":["copy"]}]));
     assert_eq!(s.snapshot().document.nodes[&right].name, "local");
     stable(&s);
+}
+
+#[test]
+fn bindings_follow_their_definition_scope() {
+    let s = Session::new();
+    run(
+        &s,
+        json!([
+            {"type":"create_node","id":"a","node":{"kind":"frame","name":"State=A"}},
+            {"type":"create_node","id":"b","node":{"kind":"frame","name":"State=B"}},
+            {"type":"create_component","ids":["a"]},
+            {"type":"create_component","ids":["b"]},
+            {"type":"create_component_set","ids":["a","b"],"id":"set"},
+            {"type":"define_component_property","component":"set","id":"show","prop":{"type":"boolean","name":"Show","default":false}},
+            {"type":"create_node","parent":"a","id":"p","node":{"kind":"rectangle","prop_bindings":{"visible":"show"}}},
+            {"type":"create_instance","component":"a","id":"inst","x":10,"y":20}
+        ]),
+    );
+    let other = Session::new();
+    for id in ["inst", "a", "p"] {
+        let fragment = s.copy_nodes(&[id.into()]).unwrap();
+        let result = run(&other, json!([{"type":"paste_nodes","fragment":fragment}]));
+        let snap = other.snapshot();
+        let node = &snap.document.nodes[result.created_ids.last().unwrap()];
+        assert!(node.prop_bindings.is_empty());
+        if id == "inst" {
+            assert!(!node.visible);
+            assert_eq!(result.detached_count, 1);
+        }
+    }
+    run(
+        &s,
+        json!([{"type":"set_instance_property","id":"inst","prop_id":"show","value":{"boolean":true}}]),
+    );
+    let pair = s.copy_nodes(&["a".into(), "inst".into()]).unwrap();
+    let result = run(&other, json!([{"type":"paste_nodes","fragment":pair}]));
+    assert_eq!(result.detached_count, 0);
+    run(&s, json!([{"type":"move_nodes","ids":["p"],"parent":null}]));
+    assert!(s.snapshot().document.nodes["p"].prop_bindings.is_empty());
+}
+
+#[test]
+fn paths_keep_only_compatible_bindings() {
+    let s = Session::new();
+    run(
+        &s,
+        json!([
+            {"type":"create_variable_collection","collection":{"id":"theme","name":"Theme","default_mode":"light","modes":[{"id":"light","name":"Light"}]}},
+            {"type":"upsert_variable","variable":{"id":"v","name":"Number","kind":"number","collection":"theme","values":{"light":{"number":0.5}}}},
+            {"type":"create_node","id":"rect","node":{"kind":"rectangle","width":100,"height":100}},
+            {"type":"create_node","id":"frame","node":{"kind":"frame","x":20,"width":100,"height":100}},
+            {"type":"set_mode_override","target":{"node":"frame"},"collection":"theme","mode":"light"},
+            {"type":"bind_variable","ids":["rect","frame"],"target":"corner_radius:0","variable":"v"},
+            {"type":"bind_variable","ids":["rect","frame"],"target":"opacity","variable":"v"}
+        ]),
+    );
+    run(&s, json!([{"type":"flatten_nodes","ids":["rect"]}]));
+    assert_eq!(s.snapshot().document.nodes["rect"].bindings.len(), 1);
+    run(
+        &s,
+        json!([{"type":"boolean_nodes","ids":["rect","frame"],"op":"union","id":"path"}]),
+    );
+    let snap = s.snapshot();
+    let path = &snap.document.nodes["path"];
+    assert!(path.mode_overrides.is_empty());
+    assert_eq!(path.bindings.len(), 1);
+    assert_eq!(path.opacity, 0.5);
 }

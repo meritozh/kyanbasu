@@ -654,6 +654,7 @@ impl Document {
                     require(matches!(n.kind, NodeKind::Rectangle | NodeKind::Ellipse), "ids")?;
                     n.kind = NodeKind::Path { path: path::outline(n)?.to_svg(), fill_rule: FillRule::NonZero };
                     n.corner_radius = [0.; 4];
+                    n.bindings.retain(|target, _| !matches!(target, BindTarget::CornerRadius(_)));
                 }
             }
             Command::BooleanNodes { ids, op, id, name } => {
@@ -677,6 +678,11 @@ impl Document {
                         *axis = SizingMode::Fixed;
                     }
                 }
+                node.mode_overrides.clear();
+                node.prop_bindings.clear();
+                node.bindings.retain(|target, _| !matches!(target.field(),
+                    OverrideField::CornerRadius | OverrideField::Layout | OverrideField::Content
+                    | OverrideField::FontSize | OverrideField::LineHeight | OverrideField::LetterSpacing));
                 node.name = name.unwrap_or(node.name);
                 node.corner_radius = [0.; 4];
                 node.x = 0.;
@@ -793,6 +799,9 @@ impl Document {
                         n.validate()?;
                     }
                     n.parent = parent.clone();
+                    for key in self.subtree(id) {
+                        self.detach_missing_properties(&key, rev);
+                    }
                 }
                 let list = self.siblings(page, parent.as_deref(), rev);
                 let i = index.unwrap_or(list.len());
