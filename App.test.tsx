@@ -1350,3 +1350,210 @@ test("SVG clipboard and Inspector export presets", async () => {
   await app.press("label:Remove preset");
   expect(presets().length).toBe(0);
 });
+
+async function chooseValue(app: App, label: string, choice: string) {
+  await app.waitFor("label:" + label);
+  await app.press("label:" + label);
+  await app.press("label:" + choice);
+}
+
+async function viewer(app: App, labels: string[]) {
+  expect(Kyanbasu.testAcquire("Design viewer " + labels[0])).toBe(true);
+  await app.waitFor("is working");
+  for (const label of labels) {
+    await app.waitFor("label:" + label);
+    expect(app.enabled("label:" + label)).toBe(false);
+  }
+  if (app.shows("label:Go to Main")) expect(app.enabled("label:Go to Main")).toBe(true);
+  Kyanbasu.stop();
+  await app.waitUntil(() => !app.shows("is working"));
+}
+
+test("M2d Variables CRUD, page and frame inheritance, unbind and undo detach", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 1200 });
+  await app.waitFor("Untitled");
+  app.onDialog(d => { throw new Error(JSON.stringify(d)); });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "frame", name: "Card" } });
+  await app.press("label:Variables");
+  await app.press("label:Add Collection");
+  await app.waitFor("label:Collection name");
+  await change(app, "Collection name", "Theme");
+  await app.waitFor("label:Delete collection Theme");
+  await app.press("label:Add Mode");
+  await app.waitFor("label:Mode Dark");
+  await change(app, "Mode Dark", "Night");
+  await app.waitFor("label:Mode Night");
+  await change(app, "Mode Night", "Dark");
+  await app.waitFor("label:Mode Dark");
+  await app.press("label:Number");
+  await app.waitFor("label:number name");
+  await change(app, "number name", "Alpha");
+  await app.waitFor("label:Delete variable Alpha");
+  await change(app, "Alpha · Dark", "0.3");
+  await viewer(app, ["Add Collection", "Collection name", "Delete collection Theme", "Mode Light", "Add Mode",
+    "Remove mode Dark", "Default · Light", "Color", "Number", "String", "Boolean", "number name", "Alpha · Dark",
+    "Alpha · Light alias · Literal", "Delete variable Alpha"]);
+  await app.press("label:Variables");
+  await chooseValue(app, "Theme · Auto (inherited)", "Dark");
+  await app.waitFor("label:Theme · Dark");
+  await viewer(app, ["Theme · Dark"]);
+  await app.press("label:Card");
+  await chooseValue(app, "Opacity · Unbound", "Alpha");
+  await app.waitFor("label:Opacity · Alpha");
+  expect(node().opacity.toFixed(2)).toBe("0.30");
+  await chooseValue(app, "Theme · Auto (inherited)", "Light");
+  await app.waitFor("label:Theme · Light");
+  expect(node().opacity).toBe(1);
+  await chooseValue(app, "Theme · Light", "Auto (inherited)");
+  await app.waitFor("label:Theme · Auto (inherited)");
+  await viewer(app, ["Theme · Auto (inherited)", "Opacity · Alpha", "Radius TL · Unbound"]);
+  await chooseValue(app, "Opacity · Alpha", "Unbound");
+  await app.waitFor("label:Opacity · Unbound");
+  expect(node().bindings?.opacity).toBe(undefined);
+  await chooseValue(app, "Opacity · Unbound", "Alpha");
+  await app.waitFor("label:Opacity · Alpha");
+  const bound = node().bindings?.opacity;
+  await app.press("label:Variables");
+  await app.press("label:Delete variable Alpha");
+  await app.waitUntil(() => !app.shows("label:number name"));
+  expect(node().bindings?.opacity).toBe(undefined);
+  expect(node().opacity.toFixed(2)).toBe("0.30");
+  await app.press("label:Undo");
+  await app.waitFor("label:number name");
+  expect(node().bindings?.opacity).toBe(bound);
+  await app.press("label:Variables");
+  dispatch({ type: "set_selection", ids: [] });
+  await chooseValue(app, "Theme · Dark", "Auto (inherited)");
+  await app.waitFor("label:Theme · Auto (inherited)");
+  await app.press("label:Variables");
+  await app.press("label:Remove mode Dark");
+  await app.waitUntil(() => !app.shows("label:Mode Dark"));
+  await app.press("label:Delete collection Theme");
+  await app.waitUntil(() => !app.shows("label:Collection name"));
+  expect(app.dialogs()).toEqual([]);
+});
+
+test("M2d Combine as Variants, slots, exposed properties, variant transfer and viewer", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1400, height: 1400 });
+  await app.waitFor("Untitled");
+  dispatch({ type: "new_document" });
+  dispatch(...["a", "b", "one", "two"].flatMap(id => [
+    { type: "create_node", id, node: { kind: "frame", name: id.length === 1 ? "State=" + id : id } },
+    { type: "create_component", ids: [id] },
+  ]), { type: "set_selection", ids: ["a", "b"] });
+  await app.waitFor("label:Combine as Variants");
+  await viewer(app, ["Combine as Variants"]);
+  await app.press("label:Combine as Variants");
+  await app.waitFor("label:Default variant · State=a");
+  await viewer(app, ["Default variant · State=a", "Axis", "State value >> nth=0", "Add State value",
+    "Add Axis", "Delete Component Set", "Create Instance", "Boolean", "InstanceSwap"]);
+  await app.press("label:Add Axis");
+  await app.waitFor("label:Remove axis Axis 2");
+  await app.press("label:Remove axis Axis 2");
+  await app.waitUntil(() => !app.shows("label:Remove axis Axis 2"));
+  for (const [type, name] of [["Boolean", "Show"], ["Text >> nth=1", "Title"], ["InstanceSwap", "Swap"]]) {
+    await app.press("label:" + type);
+    await app.waitFor("label:Define Property");
+    await app.press("label:Define Property");
+    await app.waitFor("label:Remove property " + name);
+  }
+  await viewer(app, ["Remove property Show", "Remove property Title", "Remove property Swap"]);
+  dispatch({ type: "create_node", id: "caption", parent: "a", node: { kind: "text", content: "Hi" } },
+    { type: "set_selection", ids: ["caption"] });
+  await app.waitFor("label:Slot ID");
+  await change(app, "Slot ID", "label");
+  await chooseValue(app, "Content · Unexposed", "Title");
+  await chooseValue(app, "Visible · Unexposed", "Show");
+  await app.waitFor("label:Visible · Show");
+  await viewer(app, ["Slot ID", "Content · Title", "Visible · Show"]);
+  expect(node("caption").slot_id).toBe("label");
+  const bindings = node("caption").prop_bindings!;
+  dispatch({ type: "create_node", id: "lost", parent: "a", node: { kind: "rectangle", name: "Unique" } },
+    { type: "create_node", id: "other", parent: "b", node: { kind: "text", prop_bindings: bindings } },
+    { type: "create_instance", component: "a", id: "copy", x: 100, y: 10 },
+    { type: "set_selection", ids: ["copy"] });
+  await app.waitFor("label:State · a");
+  const child = () => node(node("copy").children![0]);
+  dispatch({ type: "update_node", id: child().id, patch: { opacity: 0.5 } },
+    { type: "update_node", id: node("copy").children![1], patch: { opacity: 0.6 } });
+  await change(app, "Title", "Updated");
+  await app.waitUntil(() => child().content === "Updated");
+  await app.press("label:Show");
+  await app.waitUntil(() => !child().visible);
+  await chooseValue(app, "Swap · one", "two >> nth=1");
+  await app.waitFor("label:Swap · two");
+  await viewer(app, ["State · a", "Show", "Title", "Swap · two", "Reset Properties", "Detach"]);
+  await chooseValue(app, "State · a", "b");
+  await app.waitFor("label:State · b");
+  await app.waitFor("unmapped override lost in copy switching to b");
+  expect(node("copy").component).toBe("b");
+  expect(child().content).toBe("Updated");
+  expect(child().visible).toBe(false);
+  expect(child().opacity).toBe(0.5);
+  await app.press("label:Reset Properties");
+  await app.waitUntil(() => child().visible);
+  expect(node("copy").prop_values).toBe(undefined);
+  expect(app.dialogs()).toEqual([]);
+});
+
+test("M2d typed aliases and Inspector binding controls", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 1600 });
+  await app.waitFor("Untitled");
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "text", name: "Caption", content: "Before",
+    fills: [{ type: "solid", color: "#ffffffff" }] } }, { type: "set_selection", ids: ["box"] });
+  await app.press("label:Variables");
+  await app.press("label:Add Collection");
+  await app.waitFor("label:Add Mode");
+  await app.press("label:Color");
+  await app.waitFor("label:color 1 · Light");
+  await change(app, "color 1 · Light", "#abcd12ff");
+  await app.press("label:Color");
+  await chooseValue(app, "color 2 · Light alias · Literal", "color 1");
+  await app.waitFor("label:color 2 · Light alias · color 1");
+  await app.press("label:String");
+  await app.waitFor("label:string 3 · Light");
+  await change(app, "string 3 · Light", "After");
+  await app.press("label:Boolean");
+  await app.waitFor("label:boolean 4 · Light · true");
+  await app.press("label:boolean 4 · Light · true");
+  await viewer(app, ["boolean 4 · Light · false", "string 3 · Light", "color 2 · Light alias · color 1"]);
+  await app.press("label:Variables");
+  await chooseValue(app, "Fill 1 · Unbound", "color 2");
+  await chooseValue(app, "Text content · Unbound", "string 3");
+  await chooseValue(app, "Visible · Unbound", "boolean 4");
+  await app.waitFor("label:Visible · boolean 4");
+  expect(node().visible).toBe(false);
+  expect(node().content).toBe("After");
+  expect(node().fills[0]).toEqual({ type: "solid", color: "#abcd12ff" });
+  await viewer(app, ["Fill 1 · color 2", "Text content · string 3", "Visible · boolean 4"]);
+  expect(app.dialogs()).toEqual([]);
+});
+
+test("M2d Insert menu requires multiple unlocked mains and human control", async () => {
+  const app = await open("./tests/MenuProbe.tsx", { platform: "macos" });
+  dispatch({ type: "new_document" });
+  dispatch(...["a", "b"].flatMap(id => [
+    { type: "create_node", id, node: { kind: "frame" } }, { type: "create_component", ids: [id] },
+  ]), { type: "set_selection", ids: ["a", "b"] });
+  await app.waitFor("editable 2");
+  for (const busy of [false, true]) {
+    if (busy) {
+      expect(Kyanbasu.testAcquire("Variant menu")).toBe(true);
+      await app.waitFor("viewer 2");
+    }
+    await app.rightClick("id:probe");
+    expect(app.menu()!.find(item => item.label === "Insert > Combine as Variants")?.disabled).toBe(busy);
+    await app.closeMenu();
+  }
+  Kyanbasu.stop();
+  await app.waitFor("editable 2");
+  dispatch({ type: "update_node", id: "a", patch: { locked: true } }, { type: "set_selection", ids: ["a"] });
+  await app.waitFor("editable 1");
+  dispatch({ type: "set_selection", ids: ["a", "b"] });
+  await app.waitFor("editable 2");
+  await app.rightClick("id:probe");
+  expect(app.menu()!.find(item => item.label === "Insert > Combine as Variants")?.disabled).toBe(true);
+  await app.closeMenu();
+});

@@ -52,9 +52,23 @@ export type LayoutGrid = { id: string; visible: boolean; color: string } & (
   | { kind: "columns" | "rows"; count: number; gutter: number; margin: number;
       align: "start" | "center" | "end" | "stretch"; size: number | null }
 );
+export type Axis = { name: string; values: string[] };
+export type Prop = { type: "text" | "boolean" | "instance_swap"; name: string; default: string | boolean };
+export type Definition = { description: string; properties?: Record<string, Prop>; variant_values?: Record<string, string> };
+export type ComponentSet = Definition & { variant_axes: Axis[]; default_variant: string };
+export type Collection = { id: string; name: string; default_mode: string; modes: { id: string; name: string }[] };
+export type Variable = { id: string; name: string; collection: string; kind: "color" | "number" | "string" | "boolean";
+  values: Record<string, Record<string, string | number | boolean>> };
 export type Node = {
+  bindings?: Record<string, string>;
+  mode_overrides?: Record<string, string>;
+  prop_bindings?: Record<string, string>;
+  slot_id?: string;
+  component_set?: ComponentSet;
+  prop_values?: Record<string, Record<string, string | boolean>>;
+  children?: string[];
   layout_grids?: LayoutGrid[];
-  component?: string | { description: string };
+  component?: string | Definition;
   source?: string;
   layout?: AutoLayout | null;
   layout_sizing?: { horizontal: string; vertical: string };
@@ -97,7 +111,7 @@ export type Node = {
   align?: string;
 };
 
-export const [pages, activePage, layers, components, selection, inspector, history, toolCamera, docMeta, control, inlineInput] = await Promise.all([
+export const [pages, activePage, layers, components, selection, inspector, history, toolCamera, docMeta, control, inlineInput, variableSnapshot] = await Promise.all([
   Kyanbasu.pages(),
   Kyanbasu.activePage(),
   Kyanbasu.layers(),
@@ -109,8 +123,13 @@ export const [pages, activePage, layers, components, selection, inspector, histo
   Kyanbasu.docMeta(),
   Kyanbasu.control(),
   Kyanbasu.inlineInput(),
+  Kyanbasu.variables(),
 ]);
 
+export const variables = () => (variableSnapshot().store ?? { collections: [], variables: {} }) as {
+  collections: Collection[]; variables: Record<string, Variable>;
+};
+export const variantWarning = signal("");
 export const canEdit = () => control().owner === "user";
 export const nodes = () => inspector() as Node[];
 
@@ -121,8 +140,9 @@ export function hasLayoutParent(n: Node) {
 type Command = { type: string; [key: string]: unknown };
 export const pageError = signal("");
 export function dispatch(...commands: Command[]) {
-  const result = Kyanbasu.dispatch(commands) as { message?: string; kind?: string | { agent_working?: unknown } };
+  const result = Kyanbasu.dispatch(commands) as { warnings?: string[]; message?: string; kind?: string | { agent_working?: unknown } };
   if (typeof result.kind === "object" && result.kind.agent_working) return;
+  variantWarning.set(result.warnings?.join("\n") ?? "");
   const deletingPage = commands[0]?.type === "delete_page";
   pageError.set(deletingPage ? result.message ?? "" : "");
   if (result.message && !deletingPage) report(result.message);
@@ -301,10 +321,23 @@ export function goToMain() {
   dispatch(...commands, { type: "set_selection", ids: [main.id] }, { type: "zoom_to_fit", ids: [main.id] });
 }
 
+export function canCombine() {
+  const selected = nodes();
+  const ids = new Set(selected.map(n => n.id));
+  return selected.length >= 2 && selected.every(n => n.kind === "frame" && n.component && !n.source &&
+    unlocked(n, ids) && !components().some(c => c.id === n.parent && c.defaultVariant));
+}
+
+export function combine() {
+  if (!canEdit() || !canCombine()) return;
+  const id = randomUUID();
+  dispatch({ type: "create_component_set", ids: nodes().map(n => n.id), id }, { type: "set_selection", ids: [id] });
+}
+
 export function eligibleComponent() {
   const selected = nodes();
   const ids = new Set(selected.map((n) => n.id));
-  return !!selected.length && !selectedMain() &&
+  return !!selected.length && !selectedMain() && !canCombine() && !selected.some(n => n.component_set) &&
     selected.every((n) => !n.source && unlocked(n, ids));
 }
 

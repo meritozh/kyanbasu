@@ -7,6 +7,7 @@ const paths = {
   path: "M3 18C10 18 12 6 21 6M3 16v4h4v-4ZM17 4v4h4V4Z",
   ellipse: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z",
   group: "M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5M7 7h10v10H7z",
+  componentSet: "M3 3h18v18H3zM12 6l6 6-6 6-6-6z",
   component: "M12 2l4 4-4 4-4-4zM6 8l4 4-4 4-4-4zM18 8l4 4-4 4-4-4zM12 14l4 4-4 4-4-4z",
   instance: "M12 2l10 10-10 10-10-10z",
   frame: "M7 2v20M17 2v20M2 7h20M2 17h20",

@@ -5,7 +5,7 @@ import { computed, linkedSignal, signal, List, Text, View } from "nsh";
 import type { Layer, PageInfo } from "kyanbasu-native";
 import { pages, activePage, pageError, docMeta, canEdit, components, createInstance, dispatch, layers, selection } from "../store/editor";
 import { Action, rename } from "../ui/Controls";
-import type { IconName } from "../ui/Icon";
+import { Icon, type IconName } from "../ui/Icon";
 
 function Row(props: { row: Layer }) {
   const row = () => props.row;
@@ -18,7 +18,7 @@ function Row(props: { row: Layer }) {
       classList={{ "bg-accent": selected() }}
       style={{ paddingLeft: Math.min(60, row().depth * 14) }}
     >
-      <If when={["frame", "group", "component", "instance"].includes(row().kind)} else={<View class="w-6" />}>
+      <If when={["frame", "group", "component", "componentSet", "instance"].includes(row().kind)} else={<View class="w-6" />}>
         <Action
           variant="compact"
           icon={row().expanded ? "collapse" : "expand"}
@@ -190,11 +190,12 @@ export function Layers() {
           <List each={components()} keyExtractor={(m) => m.id} estimatedItemSize={36}
             style={{ height: Math.min(5, components().length) * 36 }}>
             {(m) => <View class="flex-row items-center h-9 px-3">
+              <Icon small name={m().defaultVariant ? "componentSet" : "component"} />
               <Text class="flex-1 text-xs text-foreground" style={{ numberOfLines: 1 }}>{m().name}</Text>
               <Text class="text-xs bg-muted rounded-md px-1 text-muted-foreground" style={{ maxWidth: 80, numberOfLines: 1 }}>
                 {pages().find((p) => p.id === m().page)?.name}
               </Text>
-              <Action label="Insert" disabled={!canEdit()} onPress={() => createInstance(m().id)} />
+              <Action label="Insert" disabled={!canEdit()} onPress={() => createInstance(m().defaultVariant ?? m().id)} />
             </View>}
           </List>
         </If>

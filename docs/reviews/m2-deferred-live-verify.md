@@ -67,9 +67,24 @@ Headless baseline (`94e0a94..1dfca23`, `nsh 0.10.1`, `rustc 1.100.1`, `lockdiff.
 
 ## M2d — Variables and component sets, schema v9
 
-M2d-0 covers the schema and variable engine. Run these checks after the desktop controls land.
-- [ ] Open a disposable copy of `m2c-v8.kyan`, save as v9 and reopen. Inspect rich emoji spans, SVG clips, images, guides and cross-page instances.
-- [ ] Bind color, number, string and boolean tokens through aliases. Switch Light/Dark on a page, a nested frame and a cross-page instance. Clear each override and check inherited values, text reflow and layout.
-- [ ] Try a cycle and a rich-text content binding. Check rejection leaves the canvas unchanged. Edit one bound field directly, delete an in-use token and collection, then undo and redo. Check retained values and restored links after reopening.
-- [ ] With an external or ACP controller active, verify variable mutations are disabled while read-only inspection remains available. Stop and verify editing resumes.
-- [ ] Verify component properties and variants, then repeat cross-phase open/save and agent-control checks.
+### Variables and modes (§8.1)
+
+- [ ] Open Variables from the toolbar. Create and rename collections, add Light and Dark, change the default, rename and remove an unused mode. Verify removal of an in-use mode is rejected until its overrides are cleared.
+- [ ] Create Color, Number, String and Boolean variables. Edit literals and aliases in both modes. Reject an alias cycle and a rich-text content binding without changing the canvas.
+- [ ] Bind solid fill, stroke and shadow colors, individual radii, opacity, gap, each padding edge, font size, text content and visibility. Verify each badge, unbind one field and directly edit another. Confirm unrelated bindings survive.
+- [ ] With nothing selected, switch Light/Dark on two pages independently. Override a nested Frame and a cross-page Instance. Switch variants and check nearest mode, text reflow and layout. Return each selector to Auto (inherited) and verify fallback to the collection default.
+- [ ] Delete an in-use variable and then a collection. Check last resolved values in each subtree, undo and redo each deletion, then save and reopen with links restored.
+
+### Component sets and properties (§8.2)
+
+- [ ] Select two unlocked mains named State=On and State=Off. Try Combine as Variants via Insert and Inspector. Check locked selection, distinct expandable Layers icons, optional purple dashed set border at multiple zooms, and default-variant insertion from Components.
+- [ ] Edit axis names and values, add another axis and assign distinct tuples on the child mains. Change the default and insert again. Verify invalid duplicates are rejected atomically.
+- [ ] Expose Boolean, Text and InstanceSwap on a set and a standalone main. Bind descendant visibility, text and nested component, edit slot IDs, and exercise all instance controls and Reset Properties. Try editing an exposed field directly and check single-writer feedback. Reject a cyclic swap.
+- [ ] Switch instance axes with overrides matched by PropId, slot ID and unique name/kind. Check an ambiguous or missing match drops only the unmapped override and displays its key in the warning status. Undo and redo the switch.
+- [ ] Try deleting the set with a live instance on another page (U7). Expect rejection without edits. Detach the reference, delete, undo and inspect variant and property definitions.
+
+### Files and control
+
+- [ ] Open a disposable copy of `m2c-v8.kyan` via File → Open, Save As, verify schema v9 and reopen. Compare rich emoji spans, SVG clips, images, guides and cross-page instances. Verify the original fixture is unchanged.
+- [ ] From external MCP, acquire control and inspect `get_variables` and `get_component_set`. Dispatch `set_mode_override`, `bind_variable`, `set_instance_property` and `set_instance_variant`. Check live updates and default drop warnings, then repeat with `on_unmapped: "reject"` and verify rollback.
+- [ ] With external MCP and then ACP in control, verify every new mutating toolbar, menu, sidebar and Inspector control is disabled, including already-open choices and drafts. Check active-page Go to Main stays enabled and cross-page navigation is blocked. Press Stop, verify editing resumes and stale writes fail.

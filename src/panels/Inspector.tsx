@@ -1,10 +1,12 @@
+import { Variables, variablesVisible, Modes, Bindings } from "./Variables";
+import { Variants } from "./Variants";
 import { randomUUID } from "crypto";
 import { Kyanbasu } from "kyanbasu-native";
 import { linkedSignal, cleanup, computed, Scroll, Text, View } from "nsh";
 import { Icon } from "../ui/Icon";
 import { Action, Field, PercentSlider, report, Section } from "../ui/Controls";
 import {
-  createComponent, createInstance, detachInstance, eligibleComponent, goToMain,
+  combine, canCombine, createComponent, createInstance, detachInstance, eligibleComponent, goToMain,
   instanceOwner, resetOverrides, selectedMain, targetMain,
   applyPath, canApplyPath, pathActions,
   canEdit, inlineInput, chooseImage, editImage, patchSelection, type ImagePaint, type Effect, type Shadow,
@@ -723,6 +725,9 @@ function Components() {
         <Action label="Reset Overrides" disabled={!canEdit()} onPress={resetOverrides} />
       </Section>
     )}</If>
+    <If when={canCombine()}>
+      <Action label="Combine as Variants" disabled={!canEdit()} onPress={combine} />
+    </If>
     <If when={eligibleComponent()}>
       <View class="px-3 py-2 border-b border-border">
         <Action label="Create Component" disabled={!canEdit()} onPress={createComponent} />
@@ -736,6 +741,11 @@ function Properties() {
     <Scroll class="flex-1" testID="properties">
       <Layout />
       <Components />
+      <If when={nodes().length === 1 ? nodes()[0] : undefined}>{n => <>
+        <Variants node={n()} />
+        <If when={["frame", "instance"].includes(n().kind)}><Modes node={n()} /></If>
+        <Bindings node={n()} />
+      </>}</If>
       <If when={nodes().length === 1}>
         <If when={nodes()[0]?.kind === "frame" || nodes()[0]?.kind === "instance"}><FrameLayout /></If>
         <If when={nodes()[0]?.kind === "frame"}><LayoutGrids /></If>
@@ -822,16 +832,16 @@ export function Inspector() {
   );
   return (
     <View class="w-72 bg-background border-l border-border">
-      {inlineInput().id ? <Scroll class="flex-1"><Typography /></Scroll> : key() ? (
+      {variablesVisible() ? <Variables /> : inlineInput().id ? <Scroll class="flex-1"><Typography /></Scroll> : key() ? (
         <Properties />
       ) : (
-        <If when={page()}>{(current) => <Section title="Page">
+        <Scroll class="flex-1"><If when={page()}>{(current) => <Section title="Page">
           <Text class="text-xs text-foreground">{current().name}</Text>
           <View class="flex-row">
             <Color label="Background" value={current().background ?? "#f5f5f5ff"}
               commit={(color) => dispatch({ type: "set_page_background", id: current().id, color })} />
           </View>
-        </Section>}</If>
+        </Section>}</If><Modes /></Scroll>
       )}
     </View>
   );

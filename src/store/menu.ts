@@ -4,7 +4,7 @@ import { computed, effect } from "nsh";
 import { Menu, type MenuItem, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
 import {
-  toolCamera, createComponent, createInstance, detachInstance, eligibleComponent, goToMain, instanceTargets,
+  toolCamera, canCombine, combine, createComponent, createInstance, detachInstance, eligibleComponent, goToMain, instanceTargets,
   resetOverrides, selectedInstances, selectedMain, canGoToMain,
   copyCanvas, pasteCanvas, chooseSvg, exportArtwork, chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineShortcut, inlineInput, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
@@ -39,6 +39,7 @@ async function file(action: "new" | "open" | "save" | "saveAs") {
 export function componentItems(): MenuItem[] {
   return [
     { label: "Create Component", shortcut: "alt+cmd+k", disabled: !canEdit() || !eligibleComponent(), onSelect: createComponent },
+    { label: "Combine as Variants", disabled: !canEdit() || !canCombine(), onSelect: combine },
     { label: "Create Instance", disabled: !canEdit() || !selectedMain(), onSelect: () => createInstance() },
     { label: "Go to Main Component", disabled: !canGoToMain(), onSelect: goToMain },
     { label: "Detach Instance", disabled: !canEdit() || !selectedInstances().length, onSelect: () => detachInstance() },

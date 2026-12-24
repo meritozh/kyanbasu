@@ -1,3 +1,4 @@
+import { variablesVisible } from "./Variables";
 import { Text, View } from "nsh";
 import { Action } from "../ui/Controls";
 import { Kyanbasu } from "kyanbasu-native";
@@ -58,6 +59,7 @@ export function Toolbar() {
           label={Math.round(toolCamera().zoom * 100) + "%"}
           onPress={() => dispatch({ type: "zoom_to_fit" })}
         />
+        <Action label="Variables" selected={variablesVisible()} onPress={() => variablesVisible.set(!variablesVisible())} />
         <Action label="Agent" selected={agentVisible()} onPress={() => agentVisible.set(!agentVisible())} />
       </View>
     </View>

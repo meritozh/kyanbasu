@@ -49,13 +49,29 @@ pub struct PageInfo {
     pub id: String,
     pub name: String,
     pub background: Option<String>,
+    pub modes: JsonValue,
+}
+
+#[derive(Default, Clone, Debug, PartialEq, JsObject)]
+pub struct Variables {
+    pub store: JsonValue,
 }
 
 #[derive(Clone, Debug, PartialEq, JsObject)]
 pub struct MainComponent {
+    pub default_variant: Option<String>,
+    pub parent: Option<String>,
+    pub definition: JsonValue,
     pub page: String,
     pub id: String,
     pub name: String,
+}
+
+fn set_def(kind: &kyanbasu_core::NodeKind) -> Option<&kyanbasu_core::ComponentSetDef> {
+    if let kyanbasu_core::NodeKind::Frame { component_set, .. } = kind {
+        return component_set.as_ref();
+    }
+    None
 }
 
 fn is_main(kind: &kyanbasu_core::NodeKind) -> bool {
@@ -144,6 +160,8 @@ fn tree_changed(old: &RenderSnapshot, new: &RenderSnapshot) -> bool {
                             || o.visible != n.visible
                             || o.locked != n.locked
                             || is_main(&o.kind) != is_main(&n.kind)
+                            || (is_main(&n.kind) && o.kind != n.kind)
+                            || set_def(&o.kind) != set_def(&n.kind)
                             || o.kind.tag() != n.kind.tag()
                             || o.kind.children() != n.kind.children())
                 })
@@ -167,7 +185,13 @@ fn layers(s: &RenderSnapshot) -> Vec<Layer> {
             Layer {
                 id: r.id,
                 name: r.name,
-                kind: if is_main(&n.kind) { "component".into() } else { format!("{:?}", r.kind).to_lowercase() },
+                kind: if set_def(&n.kind).is_some() {
+                    "componentSet".into()
+                } else if is_main(&n.kind) {
+                    "component".into()
+                } else {
+                    format!("{:?}", r.kind).to_lowercase()
+                },
                 depth: r.depth,
                 expanded: r.expanded,
                 visible: r.visible,
@@ -185,6 +209,9 @@ fn refresh(old: Option<&RenderSnapshot>, s: &RenderSnapshot) {
         publish(control(&s.state.control));
     }
     let switched = old.is_none_or(|o| o.state.active_page != s.state.active_page);
+    if old.is_none_or(|o| !Arc::ptr_eq(&o.document.variables, &s.document.variables)) {
+        publish(Variables { store: serde_json::json!(&*s.document.variables) });
+    }
     if switched {
         publish(s.state.active_page.clone());
     }
@@ -193,14 +220,21 @@ fn refresh(old: Option<&RenderSnapshot>, s: &RenderSnapshot) {
             id: p.id.clone(),
             name: p.name.clone(),
             background: p.background.clone(),
+            modes: serde_json::json!(p.mode_overrides),
         }).collect::<Vec<_>>());
     }
     if old.is_none_or(|o| tree_changed(o, s)) {
         publish(layers(s));
         // Include definitions under collapsed ancestors too.
         let mut mains: Vec<_> = s.document.nodes.values()
-            .filter(|n| is_main(&n.kind))
+            .filter(|n| is_main(&n.kind) || set_def(&n.kind).is_some())
             .map(|n| MainComponent {
+                parent: n.parent.clone(),
+                default_variant: set_def(&n.kind).map(|set| set.default_variant.clone()),
+                definition: match &n.kind {
+                    kyanbasu_core::NodeKind::Frame { component: Some(main), .. } => serde_json::json!(main),
+                    _ => serde_json::json!(set_def(&n.kind)),
+                },
                 id: n.id.clone(),
                 name: n.name.clone(),
                 page: s.document.node_page(&n.id).expect("attached main").into(),
@@ -414,6 +448,10 @@ impl Kyanbasu {
     }
     /// Visible tree in front-to-back order.
     pub fn layers(_cx: &mut ModuleCx) -> Signal<Vec<Layer>> {
+        global()
+    }
+    /// Collections, modes and typed variable values.
+    pub fn variables(_cx: &mut ModuleCx) -> Signal<Variables> {
         global()
     }
     /// All main components, independent of layer expansion.
