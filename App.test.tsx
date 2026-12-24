@@ -1,4 +1,4 @@
-import { inlineEvents, inlineRange } from "./src/store/inline";
+import { inlineEvents, inlineRange, inlineRestore } from "./src/store/inline";
 import { expect, open, test, type App } from "nsh/test";
 import { Kyanbasu } from "kyanbasu-native";
 import { applicationMenu, saveOptions } from "./src/store/menu";
@@ -1614,15 +1614,57 @@ test("a canvas press inside inline text keeps keyboard input in the sink", async
   await app.waitUntil(() => !app.layout("id:inline-sink"));
 });
 
+test("inline restore survives coalesced release, respects blur and isolates Escape", () => {
+  const frames: Array<(time: number) => void> = [];
+  const flush = () => frames.splice(0).forEach(cb => cb(0));
+  let focused = 0;
+  const restore = inlineRestore(() => focused++, cb => frames.push(cb));
+  restore.request();
+  restore.endPress();
+  restore.cleared();
+  expect(focused).toBe(0);
+  flush();
+  expect(focused).toBe(1);
+
+  restore.request();
+  restore.endPress();
+  restore.cancel(); // Inspector blur commits the edit.
+  restore.cleared();
+  flush();
+  expect(focused).toBe(1);
+
+  restore.request();
+  restore.endPress();
+  restore.request(); // Escape before the old release expires.
+  flush();
+  restore.cleared();
+  flush();
+  expect(focused).toBe(2);
+
+  restore.request();
+  restore.endPress();
+  flush(); // Inside click, edit stays active.
+  restore.cleared();
+  flush();
+  expect(focused).toBe(2);
+});
+
 test("Escape and outside presses restore canvas shortcuts after inline editing", async () => {
   // Only simulated Linux delivers raw canvas keys in nsh-testing.
   const app = await open("./App.tsx", { platform: "linux", width: 1280, height: 900 });
   await app.waitFor("Untitled");
   dispatch({ type: "new_document" });
   dispatch({ type: "create_node", id: "line", node: { kind: "text", content: "abc" } });
-  for (const key of ["escape", "outside"]) {
+  for (const key of ["escape", "outside", "inspector"]) {
     dispatch({ type: "begin_text_edit", id: "line" });
     await app.waitFor("id:inline-sink");
+    if (key === "inspector") {
+      dispatch({ type: "set_text_selection", anchor: 0, caret: 3 });
+      await app.waitFor("label:Size");
+      await app.type("label:Size", "24");
+      await app.keyboard.press("cmd+a");
+      expect(!!app.layout("id:inline-sink")).toBe(true);
+    }
     if (key === "escape") await app.keyboard.press("escape");
     else {
       await app.touch([{ id: 1, actions: [

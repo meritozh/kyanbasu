@@ -1,3 +1,25 @@
+// Touch end can precede the native edit update in the same engine turn.
+// Expire only that press, leaving a later press or Escape intact.
+export function inlineRestore(focus: () => void, frame = requestAnimationFrame) {
+  let token = 0;
+  let pending = false;
+  return {
+    request() { token++; pending = true; },
+    cancel() { token++; pending = false; },
+    endPress() {
+      if (!pending) return;
+      const press = token;
+      frame(() => { if (press === token) pending = false; });
+    },
+    cleared() {
+      if (!pending) return;
+      pending = false;
+      const edit = token;
+      frame(() => { if (edit === token) focus(); });
+    },
+  };
+}
+
 // The Edit menu acts on the single mounted inline sink.
 let cancelSelection: (() => void) | undefined;
 

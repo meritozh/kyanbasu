@@ -6,13 +6,13 @@ import { Toolbar } from "./src/panels/Toolbar";
 import { Layers } from "./src/panels/Layers";
 import { Inspector } from "./src/panels/Inspector";
 import { Agent, agentVisible } from "./src/panels/Agent";
-import { inlineEvents, inlineRange } from "./src/store/inline";
+import { inlineEvents, inlineRange, inlineRestore } from "./src/store/inline";
 import { installMenu } from "./src/store/menu";
 import { Input } from "nsh/base";
 import { canvasMenu } from "./src/store/context_menu";
 import { canEdit, inlineShortcut, inlineInput, imagePath, dropImages } from "./src/store/editor";
 
-function InlineSink(props: { id: string; bind: (r: ViewRef | null) => void; restore: () => void }) {
+function InlineSink(props: { id: string; bind: (r: ViewRef | null) => void; restore: ReturnType<typeof inlineRestore> }) {
   // Keep late blur callbacks bound to the node that owned this input.
   const focus = inputFocus(true);
   const id = props.id;
@@ -21,7 +21,7 @@ function InlineSink(props: { id: string; bind: (r: ViewRef | null) => void; rest
   const range = inlineRange();
   cleanup(events.cancel);
   const unbind = keymap.bind("escape", () => {
-    if (send({ commit: false })) props.restore();
+    if (send({ commit: false })) props.restore.request();
   }, { when: "always", forFocus: true });
   cleanup(unbind);
   for (const key of ["b", "i", "u"]) {
@@ -39,6 +39,7 @@ function InlineSink(props: { id: string; bind: (r: ViewRef | null) => void; rest
       onSelectionChange={e => events.select(e.start, e.end)}
       onCompositionChange={e => events.compose(e.text)}
       onFocus={focus.focus} onBlur={() => {
+        if (inlineInput().id === id) props.restore.cancel();
         focus.blur();
         events.cancel();
         // Let an Inspector field take focus without destroying its target range.
@@ -55,21 +56,17 @@ function App() {
   let sink: ViewRef | null = null;
   // AppKit can focus Canvas only after the edit subscription has restored
   // focusability. A press can also reselect the exact same word or line.
-  let restorePending = false;
-  const restore = () => { restorePending = true; };
+  const restore = inlineRestore(() => {
+    if (canEdit() && !inlineInput().id) canvas?.focus();
+  });
   effect(() => {
-    if (inlineInput().id || !restorePending) return;
-    restorePending = false;
-    requestAnimationFrame(() => {
-      if (canEdit() && !inlineInput().id) canvas?.focus();
-    });
+    if (!inlineInput().id) restore.cleared();
   });
   const canvasPress = () => {
     if (!inlineInput().id) return;
     sink?.focus();
-    restore();
+    restore.request();
   };
-  const endPress = () => { restorePending = false; };
   // nsh owns the returned Stop and releases it when this mount ends.
   void Kyanbasu.start();
   installMenu();
@@ -79,7 +76,7 @@ function App() {
       <View class="flex-1 flex-row">
         <Layers />
         <View class="flex-1" onTouchStartCapture={canvasPress}
-          onTouchEndCapture={endPress} onTouchCancelCapture={endPress}>
+          onTouchEndCapture={restore.endPress} onTouchCancelCapture={restore.endPress}>
           <Canvas ref={r => { canvas = r }} testID="canvas" class="flex-1"
             onContextMenu={e => { canvas?.focus(); contextMenu(e); }}
             onFileDragEnter={e => dragging.set(canEdit() && (e.uris.some(uri => !!imagePath(uri))
