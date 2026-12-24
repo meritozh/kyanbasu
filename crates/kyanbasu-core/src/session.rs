@@ -97,7 +97,7 @@ impl ImageTicket {
 
 enum PreparedFile {
     Clipboard(VecDeque<clipboard::Prepared>, Vec<PreparedImage>),
-    Image(PreparedImage),
+    Images(Vec<PreparedImage>),
     Open {
         doc: Document,
         path: std::path::PathBuf,
@@ -521,6 +521,50 @@ impl Session {
         self.commit_prepared_image(ticket, prepared)
     }
 
+    /// Desktop drops prepare on a worker, then publish all surviving files together.
+    pub fn drop_images(&self, mut ticket: ImageTicket, paths: Vec<std::path::PathBuf>, at: Point) -> ResultOf<()> {
+        require(matches!(ticket.origin, Origin::Ui) && ticket.replace.is_none(), "drop")?;
+        let mut images = Vec::new();
+        let mut commands = Vec::new();
+        let mut ids = Vec::new();
+        for path in paths {
+            if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            ticket.input.path = Some(path);
+            let Ok(image) = ticket.prepare() else { continue };
+            let id = uuid::Uuid::new_v4().to_string();
+            let offset = ids.len() as f64 * 24.;
+            commands.push(Command::CreateNode {
+                page: None, id: Some(id.clone()), parent: None, index: None,
+                node: NodeInit {
+                    x: at.x + offset, y: at.y + offset,
+                    width: image.data.width.into(), height: image.data.height.into(),
+                    fills: vec![Paint::Image {
+                        image: image.hash.clone(), scale_mode: ImageScaleMode::Fill,
+                        transform: None, opacity: 1.,
+                    }],
+                    ..Default::default()
+                },
+            });
+            ids.push(id);
+            images.push(image);
+        }
+        if ids.is_empty() { return Ok(()); }
+        commands.push(Command::SetSelection { ids, mode: Default::default() });
+        self.with_editor(|editor| {
+            if editor.current.state.active_page != ticket.expected_page
+                || editor.current.meta.generation != ticket.expected_generation
+                || editor.control_epoch != ticket.control_epoch
+            {
+                return Err(DispatchError::new(ErrorKind::StaleRevision, "image target changed"));
+            }
+            self.check_gate(editor, &ticket.origin, &commands)?;
+            self.apply_locked_prepared(editor, ticket.origin, commands, None, None,
+                Some(PreparedFile::Images(images))).map(|_| ())
+        })
+    }
+
     pub fn commit_prepared_image(
         &self,
         ticket: ImageTicket,
@@ -625,7 +669,7 @@ impl Session {
                 cmds,
                 None,
                 None,
-                Some(PreparedFile::Image(prepared)),
+                Some(PreparedFile::Images(vec![prepared])),
             )?;
             Ok(ImportedImage {
                 image,
@@ -1349,6 +1393,10 @@ impl Session {
                         | Command::FlattenNodes { ids }
                         | Command::ResetOverrides { ids, .. }
                         | Command::DetachInstance { ids }
+                        | Command::BringToFront { ids }
+                        | Command::BringForward { ids }
+                        | Command::SendBackward { ids }
+                        | Command::SendToBack { ids }
                         | Command::DuplicateNodes { ids }
                         | Command::GroupNodes { ids, .. }
                         | Command::UngroupNodes { ids }
@@ -1400,7 +1448,7 @@ impl Session {
             // Validate against the staged blob. Install only after all fallible
             // dispatch checks, before scene construction and publication.
             let images = match prepared {
-                Some(PreparedFile::Image(image)) => vec![image],
+                Some(PreparedFile::Images(images)) => images,
                 Some(PreparedFile::Clipboard(_, images)) => images,
                 _ => vec![],
             };

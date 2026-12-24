@@ -263,6 +263,10 @@ pub enum Command {
         at: Option<Point>,
         offset: Option<Point>,
     },
+    BringToFront { ids: Vec<NodeId> },
+    BringForward { ids: Vec<NodeId> },
+    SendBackward { ids: Vec<NodeId> },
+    SendToBack { ids: Vec<NodeId> },
     DuplicateNodes {
         ids: Vec<NodeId>,
     },

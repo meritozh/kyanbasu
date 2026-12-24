@@ -36,6 +36,28 @@ async function file(action: "new" | "open" | "save" | "saveAs") {
   }
 }
 
+export function componentItems(): MenuItem[] {
+  return [
+    { label: "Create Component", shortcut: "alt+cmd+k", disabled: !canEdit() || !eligibleComponent(), onSelect: createComponent },
+    { label: "Create Instance", disabled: !canEdit() || !selectedMain(), onSelect: () => createInstance() },
+    { label: "Go to Main Component", disabled: !canGoToMain(), onSelect: goToMain },
+    { label: "Detach Instance", disabled: !canEdit() || !selectedInstances().length, onSelect: () => detachInstance() },
+    { label: "Reset Overrides", disabled: !canEdit() || !instanceTargets().length, onSelect: resetOverrides },
+  ];
+}
+
+export function stackingItems(ids: string[]): MenuItem[] {
+  return [
+    ["Bring to Front", "bring_to_front", "alt+cmd+]"],
+    ["Bring Forward", "bring_forward", "cmd+]"],
+    ["Send Backward", "send_backward", "cmd+["],
+    ["Send to Back", "send_to_back", "alt+cmd+["],
+  ].map(([label, type, shortcut]) => ({
+    label, shortcut, disabled: !canEdit() || !ids.length,
+    onSelect: () => { if (canEdit()) dispatch({ type, ids }); },
+  }));
+}
+
 export function installMenu() {
   effect(() => Menu.setApplicationMenu(applicationMenu(selection)));
 }
@@ -98,16 +120,14 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
         submenu: [
           { label: "Image…", disabled: !canEdit(), onSelect: () => void chooseImage() },
           { type: "separator" },
-          { label: "Create Component", shortcut: "alt+cmd+k", disabled: !canEdit() || !eligibleComponent(), onSelect: createComponent },
-          { label: "Create Instance", disabled: !canEdit() || !selectedMain(), onSelect: () => createInstance() },
-          { label: "Go to Main Component", disabled: !canGoToMain(), onSelect: goToMain },
-          { label: "Detach Instance", disabled: !canEdit() || !selectedInstances().length, onSelect: () => detachInstance() },
-          { label: "Reset Overrides", disabled: !canEdit() || !instanceTargets().length, onSelect: resetOverrides },
+          ...componentItems(),
         ],
       },
       {
         label: "Arrange",
         submenu: [
+          ...stackingItems(selectedIds()),
+          { type: "separator" },
           ...pathActions.map((label) => ({ label, disabled: !canApplyPath(label), onSelect: () => applyPath(label) })),
           { type: "separator" },
           { label: "Group", shortcut: "cmd+g", disabled: !canGroup(), onSelect: () => arrange("group_nodes") },

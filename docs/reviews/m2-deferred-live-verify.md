@@ -6,7 +6,17 @@ Keep rows unchecked until every subcheck passes on the real AppKit/Metal window.
 
 ## M2a — Foundation, pages and desktop editing, schema v6
 
-Headless baseline and final checklist pending completion by `m2a-drop-context-zorder`.
+Headless coverage lives in `App.test.tsx`, the core engine and MCP tests. All live rows remain pending.
+
+### M2a-7 desktop acceptance
+- [ ] On a disposable copy of `m1d-v5.kyan`, open through File, Save As, inspect schema v6 and reopen. Verify the original fixture is unchanged.
+- [ ] Drag PNG and JPEG files from Finder with both sidebars visible, agent panel open and closed, at 1× and Retina scale with pan and zoom. Check highlight entry/leave, cursor alignment, +24/+24 world-point spacing, one Undo/Redo and mixed invalid drops.
+- [ ] Use Finder Cmd+C on a distinctive photo and paste with Cmd+V. Compare dimensions and pixels to the source to rule out the Finder TIFF icon. Repeat with Paste Here.
+- [ ] Right-click a selected member, another node and background near each window edge. Check Menu.popup placement and clamping, selection, Paste Here, all four Arrange bracket shortcuts and sibling boundaries.
+- [ ] With external MCP/CLI and ACP control, check disabled mutations and drops, context Copy, same-page Go to Main, Stop and restored editing.
+- [ ] Switch between InlineSink, Inspector and canvas while Edit is open and via shortcuts. Check native text edits stay isolated and canvas actions return on blur.
+- [ ] Decode a 20+ MiB supported image on import, fill replacement and drop. Pan and interact during decode, check responsiveness and repeat with page changes and Stop.
+- [ ] Record final release components_10k timing alongside the live build and host.
 
 ### M1 regression checks
 - [ ] Open the v5 fixture, zoom into blurred layers and shadows, check viewport edges at both display scales, then save and reopen.

@@ -485,3 +485,28 @@ fn import_on_inactive_page_keeps_selection_and_projects_the_image() {
     assert_eq!(page.display_list[0].node.id, imported.node_id);
     assert_eq!(page.images[&imported.image].width, 7);
 }
+
+#[cfg(unix)]
+#[test]
+fn drop_skips_links_directories_and_corrupt_files_and_rechecks_control() {
+    let s = Session::new();
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("real.jpg");
+    let link = dir.path().join("link.jpg");
+    let bad = dir.path().join("bad.png");
+    fs::write(&image, JPEG).unwrap();
+    fs::write(&bad, b"bad").unwrap();
+    std::os::unix::fs::symlink(&image, &link).unwrap();
+    let ticket = || s.image_ticket(Origin::Ui, ImportImage::default(), None).unwrap();
+    let at = Point { x: 14., y: 32. };
+    let stale = ticket();
+    s.acquire(image_agent()).unwrap();
+    s.revoke();
+    assert_eq!(s.drop_images(stale, vec![image.clone()], at).unwrap_err().kind, ErrorKind::StaleRevision);
+    assert!(s.snapshot().document.nodes.is_empty());
+    s.drop_images(ticket(), vec![link, bad, dir.path().into(), image], at).unwrap();
+    let snapshot = s.snapshot();
+    assert_eq!(snapshot.document.nodes.len(), 1);
+    let node = &snapshot.document.nodes[&snapshot.state.selection[0]];
+    assert_eq!((node.x, node.y), (at.x, at.y));
+}

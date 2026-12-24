@@ -629,6 +629,33 @@ impl Document {
                     self.retired.insert(id);
                 }
             }
+            Command::BringToFront { ref ids }
+            | Command::BringForward { ref ids }
+            | Command::SendBackward { ref ids }
+            | Command::SendToBack { ref ids } => {
+                let selected: HashSet<_> = self.top_level(ids)?.into_iter().collect();
+                let parents: BTreeSet<_> = selected.iter().map(|id| {
+                    (self.containing_page(id), self.nodes[id].parent.clone())
+                }).collect();
+                for (page, parent) in parents {
+                    let list = self.siblings(page, parent.as_deref(), rev);
+                    match cmd {
+                        Command::BringToFront { .. } => list.sort_by_key(|id| selected.contains(id)),
+                        Command::SendToBack { .. } => list.sort_by_key(|id| !selected.contains(id)),
+                        _ => {
+                            // Scan from the destination end so a selected run moves as a unit.
+                            let forward = matches!(cmd, Command::BringForward { .. });
+                            for step in 1..list.len() {
+                                let i = if forward { list.len() - step } else { step };
+                                if selected.contains(&list[i-1]) == forward
+                                    && selected.contains(&list[i]) != forward {
+                                    list.swap(i-1, i);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Command::DuplicateNodes { ids } => {
                 for old in self.top_level(&ids)? {
                     let page = self.containing_page(&old);

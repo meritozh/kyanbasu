@@ -126,6 +126,10 @@ impl Document {
         }
         match c {
             DeleteNodes { ids }
+            | BringToFront { ids }
+            | BringForward { ids }
+            | SendBackward { ids }
+            | SendToBack { ids }
             | DuplicateNodes { ids }
             | MoveNodes { ids, .. }
             | GroupNodes { ids, .. }

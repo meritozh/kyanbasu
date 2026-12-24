@@ -82,6 +82,10 @@ fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
 #[test]
 fn document_commands_keep_the_default_exclusive_control_gate() {
     for c in [
+        cmd(json!({"type":"bring_to_front","ids":["a"]})),
+        cmd(json!({"type":"bring_forward","ids":["a"]})),
+        cmd(json!({"type":"send_backward","ids":["a"]})),
+        cmd(json!({"type":"send_to_back","ids":["a"]})),
         cmd(json!({"type":"set_active_page","id":"p1"})),
         cmd(json!({"type":"create_page"})),
         cmd(json!({"type":"rename_page","id":"p1","name":"X"})),
@@ -2378,4 +2382,36 @@ fn page_migration_skips_nested_and_retired_ids_and_validates_partition() {
     }
     doc.pages.clear();
     assert!(doc.validate().is_err());
+}
+
+#[test]
+fn stacking_is_stable_bounded_undoable_and_structural() {
+    let s = Session::new();
+    for id in ["a","b","c","d","e"] { apply(&s, rect(Some(id))); }
+    let roots = || s.snapshot().document.pages[0].roots.clone();
+    let order = |kind| cmd(json!({"type":kind,"ids":["c","b"]}));
+    apply(&s, order("bring_forward"));
+    assert_eq!(roots(), ["a","d","b","c","e"]);
+    apply(&s, Command::Undo);
+    assert_eq!(roots(), ["a","b","c","d","e"]);
+    apply(&s, Command::Redo);
+    assert_eq!(roots(), ["a","d","b","c","e"]);
+    apply(&s, order("send_backward"));
+    assert_eq!(roots(), ["a","b","c","d","e"]);
+    apply(&s, order("send_to_back"));
+    apply(&s, order("send_backward"));
+    assert_eq!(roots(), ["b","c","a","d","e"]);
+    apply(&s, order("bring_to_front"));
+    assert_eq!(roots(), ["a","d","e","b","c"]);
+    batch(&s, json!([
+        {"type":"update_node","id":"a","patch":{"locked":true}},
+        {"type":"create_component","id":"main","ids":["b","c"]},
+        {"type":"create_instance","id":"copy","component":"main","x":0,"y":0}
+    ]));
+    let child = s.snapshot().document.nodes["copy"].kind.children()[0].clone();
+    for kind in ["bring_to_front","bring_forward","send_backward","send_to_back"] {
+        let denied = |id: &str| s.dispatch(Origin::Ui, vec![cmd(json!({"type":kind,"ids":[id]}))], None).unwrap_err().kind;
+        assert_eq!(denied("a"), ErrorKind::Locked);
+        assert_eq!(denied(&child), ErrorKind::Validation { path: "instance".into() });
+    }
 }

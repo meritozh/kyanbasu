@@ -499,8 +499,8 @@ impl Kyanbasu {
     /// Capture the canvas selection and revision before writing the clipboard.
     pub fn copy_nodes(ids: Vec<String>) -> Result<JsonValue, String> {
         let snapshot = session().snapshot();
-        if snapshot.state.control != Controller::User || snapshot.state.selection != ids {
-            return Err("Selection or control changed".into());
+        if snapshot.state.selection != ids {
+            return Err("Selection changed".into());
         }
         let fragment = session().copy_nodes(&ids).map_err(|e| e.message)?;
         Ok(serde_json::json!({"fragment":fragment,"rev":snapshot.rev.to_string()}))
@@ -512,32 +512,57 @@ impl Kyanbasu {
             .map_err(|e| e.message)
     }
 
+    /// Resolve both the promoted hit and the paste anchor against one snapshot.
+    pub fn canvas_target(x: f64, y: f64) -> JsonValue {
+        let s = session().snapshot();
+        let point = kyanbasu_core::Point { x, y };
+        let hit = s.hit_test(point, kyanbasu_core::Space::View).map(|h| h.id);
+        serde_json::json!({"hit":hit,"at":s.camera.view_to_world(point)})
+    }
+
+    /// Drop local files together at a world-space point.
+    pub async fn drop_images(paths: Vec<String>, x: f64, y: f64) -> Result<(), String> {
+        let ticket = session().image_ticket(Origin::Ui, ImportImage::default(), None)
+            .map_err(|e| e.message)?;
+        blocking(move || session().drop_images(ticket, paths.into_iter().map(Into::into).collect(),
+            kyanbasu_core::Point { x, y }))
+            .await.map_err(|e| e.to_string())?.map_err(|e| e.message)
+    }
+
     /// Prepare embedded images off the UI thread and dispatch one edit.
-    pub async fn paste_nodes(fragment: String) -> Result<(), String> {
+    pub async fn paste_nodes(fragment: String, position: JsonValue) -> Result<(), String> {
+        let at = serde_json::from_value(position).map_err(|e| e.to_string())?;
         let rev = session().snapshot().rev;
         blocking(move || {
             session().dispatch(Origin::Ui, vec![Command::PasteNodes {
-                fragment, page: None, parent: None, at: None, offset: None,
+                fragment, page: None, parent: None, at, offset: None,
             }], Some(rev))
         }).await.map_err(|e| e.to_string())?.map(|_| ()).map_err(|e| e.message)
     }
 
     /// Import a new image rectangle and return its node ID.
     pub async fn import_image(path: String) -> Result<String, String> {
-        desktop_image(path, None).await.map(|result| result.node_id)
+        desktop_image(path, None, None).await.map(|result| result.node_id)
+    }
+
+    /// Paste a clipboard image at a world-space point.
+    pub async fn import_image_at(path: String, x: f64, y: f64) -> Result<String, String> {
+        desktop_image(path, None, Some((x, y))).await.map(|result| result.node_id)
     }
 
     /// Replace the selected fill in the same transaction that installs the blob.
     pub async fn load_image(path: String, ids: Vec<String>, index: u32) -> Result<String, String> {
-        desktop_image(path, Some((ids, index as usize))).await.map(|result| result.image)
+        desktop_image(path, Some((ids, index as usize)), None).await.map(|result| result.image)
     }
 }
 
 async fn desktop_image(
     path: String,
     replace: Option<(Vec<String>, usize)>,
+    at: Option<(f64, f64)>,
 ) -> Result<kyanbasu_core::ImportedImage, String> {
     let input = ImportImage {
+        x: at.map(|p| p.0), y: at.map(|p| p.1),
         data: path.strip_prefix("data:image/png;base64,")
             .or_else(|| path.strip_prefix("data:image/jpeg;base64,")).map(str::to_owned),
         path: (!path.starts_with("data:")).then(|| path.into()),

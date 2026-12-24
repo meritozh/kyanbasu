@@ -294,7 +294,7 @@ export function resetOverrides() {
 
 export async function copyCanvas(cut: boolean, clipboard: Pick<typeof Clipboard, "writeText" | "readText"> = Clipboard) {
   const ids = selection();
-  if (!canEdit() || textInputFocused() || !ids.length) return;
+  if ((cut && !canEdit()) || textInputFocused() || !ids.length) return;
   try {
     const { fragment, rev } = Kyanbasu.copyNodes(ids) as { fragment: string; rev: string };
     const status = await clipboard.writeText(fragment);
@@ -312,11 +312,32 @@ export function imagePath(url: string) {
   if (!file) return;
   try {
     const path = decodeURIComponent(file[1]);
-    if (!path.includes("\0") && /\.(png|jpe?g)$/i.test(path)) return path;
+    if (!path.startsWith("//") && !path.includes("\0") && /\.(png|jpe?g)$/i.test(path)) return path;
   } catch { /* Ignore malformed file URLs. */ }
 }
 
-export async function pasteCanvas(clipboard: Pick<typeof Clipboard, "readText" | "readFiles" | "readImage"> = Clipboard) {
+type Point = { x: number; y: number };
+
+export async function dropImages(uris: string[], canvas: import("nsh").ViewRef | null, position?: Point) {
+  const paths = uris.map(imagePath).filter(path => path !== undefined);
+  if (!canEdit() || !paths.length) return;
+  const generation = docMeta().generation;
+  const page = activePage();
+  try {
+    const origin = position && (await canvas?.measure())?.pagePosition;
+    if (!canEdit() || page !== activePage() || generation !== docMeta().generation) return;
+    if (position && !origin) throw new Error("Canvas position unavailable");
+    const camera = toolCamera();
+    const x = position && origin ? position.x - origin.x : camera.width / 2;
+    const y = position && origin ? position.y - origin.y : camera.height / 2;
+    const { at } = Kyanbasu.canvasTarget(x, y) as { at: Point };
+    await Kyanbasu.dropImages(paths, at.x, at.y);
+  } catch (error) {
+    report(String(error));
+  }
+}
+
+export async function pasteCanvas(clipboard: Pick<typeof Clipboard, "readText" | "readFiles" | "readImage"> = Clipboard, at?: Point) {
   const generation = docMeta().generation;
   const page = activePage();
   const ready = () => canEdit() && !textInputFocused() && generation === docMeta().generation && page === activePage();
@@ -324,10 +345,11 @@ export async function pasteCanvas(clipboard: Pick<typeof Clipboard, "readText" |
   try {
     const text = await clipboard.readText();
     if (!ready()) return;
-    if (text.startsWith("KYAN/1 ")) return await Kyanbasu.pasteNodes(text);
+    if (text.startsWith("KYAN/1 ")) return await Kyanbasu.pasteNodes(text, at ?? null);
     // Finder also offers the file's icon as TIFF. Prefer the actual file.
     const files = (await clipboard.readFiles()).map(imagePath).filter(path => path !== undefined);
     if (files.length) {
+      if (at && ready()) return await Kyanbasu.dropImages(files, at.x, at.y);
       for (const path of files) {
         if (!ready()) return;
         await Kyanbasu.importImage(path);
@@ -338,12 +360,13 @@ export async function pasteCanvas(clipboard: Pick<typeof Clipboard, "readText" |
     const image = await clipboard.readImage();
     if (!ready()) return;
     if (image && /^data:image\/(png|jpeg);base64,/.test(image.url)) {
-      await Kyanbasu.importImage(image.url);
+      if (at) await Kyanbasu.importImageAt(image.url, at.x, at.y);
+      else await Kyanbasu.importImage(image.url);
     } else if (text) {
       const id = randomUUID();
       const camera = toolCamera();
-      const x = (camera.width / 2 - camera.x) / camera.zoom;
-      const y = (camera.height / 2 - camera.y) / camera.zoom;
+      const x = at?.x ?? (camera.width / 2 - camera.x) / camera.zoom;
+      const y = at?.y ?? (camera.height / 2 - camera.y) / camera.zoom;
       dispatch({ type: "create_node", id, node: { kind: "text", content: text, sizing: "auto_width", x, y } },
         { type: "set_selection", ids: [id] });
     }

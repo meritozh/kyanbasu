@@ -431,6 +431,7 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `detach_instance` | `ids` of instance roots |
 | `reset_overrides` | `ids` of instances or descendants, `fields?` |
 | `duplicate_nodes` | `ids` |
+| `bring_to_front`, `bring_forward`, `send_backward`, `send_to_back` | Required nonempty `ids`. Reorder top-level targets within each parent or page in paint order, preserving relative order. Forward/backward move each selected run by one unselected sibling. Front/back move to the end/start. Locked targets or ancestors reject the batch. Requires control and supports undo. |
 | `set_document_name` | `name` |
 
 **`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true, optional `layout`; `component` is read back on mains and created with `create_component`) |
@@ -710,7 +711,7 @@ For validation failures, inspect `error.kind.validation.path`.
 | `min_width`, `max_width`, `min_height`, `max_height` | Negative or non-finite size limit, or minimum exceeding maximum. |
 | `clip_content` | `clip_content` patched on a node that is neither a `frame` nor an `instance`. |
 | `component`, `component_description` | Unknown or non-main `component` target, `create_node` with `component` set, promoting an existing main, component dependency cycle or nesting depth > 48, deleting a main (or ancestor of a main) that still has live instances outside the delete batch, or `component_description` patched on a non-main node. |
-| `instance` | Direct `create_node` of `kind: "instance"` or with `source` set, or structural edit inside an instance (`create_node`, `create_instance`, `delete_nodes`, `duplicate_nodes`, `move_nodes`, `group_nodes`, `ungroup_nodes`, `flatten_nodes`, `boolean_nodes`, `create_component`, or `detach_instance` on a nested `source`-linked instance without its outer owner). |
+| `instance` | Direct `create_node` of `kind: "instance"` or with `source` set, or structural edit inside an instance (`create_node`, `create_instance`, `delete_nodes`, `duplicate_nodes`, `bring_to_front`, `bring_forward`, `send_backward`, `send_to_back`, `move_nodes`, `group_nodes`, `ungroup_nodes`, `flatten_nodes`, `boolean_nodes`, `create_component`, or `detach_instance` on a nested `source`-linked instance without its outer owner). |
 | `path`, `fill_rule` | Invalid, non-finite or degenerate SVG path data, or `fill_rule` patched on a non-path node. |
 | `ops` | Empty `edit_path.ops`, out-of-range `(subpath, index)`, invalid open-endpoint handle, non-path target or degenerate result. |
 | `boolean` | Fewer than two top-level operands, unsupported operand kind, disjoint subtraction, empty/degenerate output or solver failure. |

@@ -1,5 +1,5 @@
 import { inputFocus } from "./src/store/focus";
-import { cleanup, keymap, mount, View, type ViewRef } from "nsh";
+import { cleanup, signal, keymap, mount, View, type ViewRef } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Canvas, Kyanbasu } from "kyanbasu-native";
 import { Toolbar } from "./src/panels/Toolbar";
@@ -9,7 +9,8 @@ import { Agent, agentVisible } from "./src/panels/Agent";
 import { inlineEvents } from "./src/store/inline";
 import { installMenu } from "./src/store/menu";
 import { Input } from "nsh/base";
-import { canEdit, inlineInput } from "./src/store/editor";
+import { canvasMenu } from "./src/store/context_menu";
+import { canEdit, inlineInput, imagePath, dropImages } from "./src/store/editor";
 
 function InlineSink(props: { id: string; restore: () => void }) {
   // Keep late blur callbacks bound to the node that owned this input.
@@ -38,6 +39,8 @@ function InlineSink(props: { id: string; restore: () => void }) {
 }
 
 function App() {
+  const dragging = signal(false);
+  const contextMenu = canvasMenu();
   let canvas: ViewRef | null = null;
   // nsh owns the returned Stop and releases it when this mount ends.
   void Kyanbasu.start();
@@ -48,7 +51,15 @@ function App() {
       <View class="flex-1 flex-row">
         <Layers />
         <View class="flex-1">
-          <Canvas ref={r => { canvas = r }} testID="canvas" class="flex-1" />
+          <Canvas ref={r => { canvas = r }} testID="canvas" class="flex-1"
+            onContextMenu={e => { canvas?.focus(); contextMenu(e); }}
+            onFileDragEnter={e => dragging.set(canEdit() && (e.uris.some(uri => !!imagePath(uri))
+              || e.mimeTypes.some(type => /^image\/(png|jpeg)$/i.test(type))))}
+            onFileDragLeave={() => dragging.set(false)}
+            onFileDrop={e => { dragging.set(false); void dropImages(e.uris, canvas, e.pagePosition); }} />
+          <If when={canEdit() && dragging()}>
+            <View class="pointer-events-none absolute inset-0 border-2 border-blue-500 opacity-60" />
+          </If>
           <Each of={canEdit() && inlineInput().id ? [inlineInput().id] : []} key={id => id}>
             {id => <InlineSink id={id()} restore={() => canvas?.focus()} />}
           </Each>

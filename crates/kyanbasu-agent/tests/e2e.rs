@@ -147,6 +147,7 @@ async fn exercise(path: &Path, session: &Session) {
     let dispatch = tools.iter().find(|t| t.name == "dispatch").unwrap();
     let schema = serde_json::to_string(&dispatch.input_schema).unwrap();
     for command in [
+        "bring_to_front", "bring_forward", "send_backward", "send_to_back",
         "create_component", "create_instance", "detach_instance", "reset_overrides",
         "create_node", "rotate_nodes", "group_nodes", "ungroup_nodes", "align_nodes",
         "distribute_nodes", "edit_path", "boolean_nodes", "flatten_nodes",
@@ -518,6 +519,9 @@ async fn exercise(path: &Path, session: &Session) {
         {"type":"create_component","id":"master","ids":["tile"],"description":"Tile"},
         {"type":"create_instance","component":"master","id":"copy","x":10,"y":30}
     ]})).await;
+    for command in ["bring_to_front", "send_backward", "send_to_back", "bring_forward"] {
+        ok(&client, "dispatch", json!({"commands":[{"type":command,"ids":["copy"]}]})).await;
+    }
     let copied = ok(&client, "copy_nodes", json!({"ids":["tile"]})).await;
     assert!(copied["fragment"].as_str().unwrap().starts_with("KYAN/1 "));
     let pasted = ok(&client, "dispatch", json!({"commands":[

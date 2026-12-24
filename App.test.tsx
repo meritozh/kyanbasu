@@ -328,7 +328,7 @@ test("agent control disables every Arrange action and Select All", async () => {
     await app.rightClick("id:probe");
     expect(app.menu()!.find((item) => item.label === "Insert > Image…")?.disabled).toBe(disabled);
     const actions = app.menu()!.filter(({ label }) => label.startsWith("Arrange > ") || label === "Edit > Select All");
-    expect(actions.length).toBe(18);
+    expect(actions.length).toBe(22);
     for (const item of actions) {
       const incompatible = pathLabels.some((name) => item.label === "Arrange > " + name);
       expect(item.disabled).toBe(disabled || incompatible);
@@ -1038,4 +1038,70 @@ test("clipboard focus routes Edit to native Inspector and inline inputs", async 
   await app.waitUntil(() => !app.layout("id:inline-sink"));
   await app.keyboard.press("cmd+c");
   await app.waitUntil(() => !!app.clipboard()?.startsWith("KYAN/1 "));
+});
+
+test("desktop canvas context promotes the hit, preserves multi-selection and gates viewer edits", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
+  app.onDialog(d => { throw new Error(JSON.stringify(d)); });
+  dispatch({ type: "new_document" });
+  dispatch(...["under", "over"].map(id => ({ type: "create_node", id,
+    node: { kind: "rectangle", name: id, width: 1000, height: 1000 } })),
+    { type: "set_selection", ids: ["under"] }, { type: "set_camera", x: 20, y: 40, zoom: 2 });
+  await app.waitFor("200%");
+  const canvas = app.layout("id:canvas")!;
+  await app.rightClick("id:canvas");
+  await app.waitUntil(() => !!app.menu());
+  expect(app.value("label:Name")).toBe("over");
+  await app.chooseMenuItem("Z-Order > Send to Back");
+  await app.rightClick("id:canvas");
+  await app.waitUntil(() => !!app.menu());
+  await app.chooseMenuItem("Copy");
+  await app.waitUntil(() => !!app.clipboard()?.startsWith("KYAN/1 "));
+  expect(JSON.parse(app.clipboard()!.slice(7)).roots).toEqual(["under"]);
+  await app.rightClick("id:canvas");
+  await app.chooseMenuItem("Paste Here");
+  await app.waitUntil(() => !!Kyanbasu.node("n1"));
+  expect(node("n1").x).toBe((canvas.width / 2 - 20) / 2);
+  expect(node("n1").y).toBe((canvas.height / 2 - 40) / 2);
+  dispatch({ type: "undo" });
+  dispatch({ type: "set_selection", ids: ["under", "over"] });
+  expect(Kyanbasu.testAcquire("Context")).toBe(true);
+  await app.waitFor("is working");
+  await app.rightClick("id:canvas");
+  for (const label of ["Cut", "Paste Here", "Delete", "Duplicate", "Z-Order > Bring Forward", "Group", "Create Component"])
+    expect(app.menu()!.find(item => item.label === label)?.disabled).toBe(true);
+  await app.chooseMenuItem("Copy");
+  await app.waitUntil(() => JSON.parse(app.clipboard()!.slice(7)).roots.length === 2);
+  Kyanbasu.stop();
+});
+
+test("desktop canvas drops convert window points and stagger valid images in one edit", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
+  app.onDialog(d => { throw new Error(JSON.stringify(d)); });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "set_camera", x: 20, y: 40, zoom: 2 });
+  await app.waitFor("200%");
+  const canvas = app.layout("id:canvas")!;
+  const path = (await Kyanbasu.pickImagePath())!;
+  const png = "file://" + path;
+  await app.dropFiles("id:canvas", ["file://remote" + path, "https://host/a.jpg", png,
+    "file:///bad%GG.png", "file:///missing.png", png.replace("quadrants.png", "red.jpg")]);
+  await app.waitUntil(() => app.shows("label:X"));
+  await app.keyboard.press("cmd+c");
+  await app.waitUntil(() => !!app.clipboard()?.startsWith("KYAN/1 "));
+  const dropped = JSON.parse(app.clipboard()!.slice(7)).roots as string[];
+  expect(dropped.length).toBe(2);
+  for (const [index, id] of dropped.entries()) {
+    expect(node(id).x).toBe((canvas.width / 2 - 20) / 2 + index * 24);
+    expect(node(id).y).toBe((canvas.height / 2 - 40) / 2 + index * 24);
+  }
+  dispatch({ type: "undo" });
+  for (const id of dropped) expect(!!Kyanbasu.node(id)).toBe(false);
+  expect(Kyanbasu.testAcquire("Drop")).toBe(true);
+  await app.waitFor("is working");
+  await app.dropFiles("id:canvas", [png]);
+  Kyanbasu.stop();
+  await app.waitUntil(() => !app.shows("is working"));
+  dispatch({ type: "redo" });
+  for (const id of dropped) expect(!!Kyanbasu.node(id)).toBe(true);
 });
