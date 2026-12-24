@@ -50,7 +50,8 @@ Headless baseline (`a7e8750..5a9932d`, `nsh 0.10.1`, `rustc 1.100.1`, `lockdiff.
 
 ## M2c — Rich text, SVG and exports, schema v8
 
-Live checks deferred to the combined post-M2d session. Use disposable files.
+Headless baseline (`94e0a94..1dfca23`, `nsh 0.10.1`, `rustc 1.100.1`, `lockdiff.py` `+1/-0` adding `svgtypes = "=0.16.2"` alongside locked `roxmltree = "=0.21.3"` and `unicode-segmentation = "=1.14.0"` in `fe30f75`, root `Cargo.lock` `421 -> 422`, native `Cargo.lock` `396 -> 397`, single `wgpu 30.0.2`): `cargo test --workspace --locked` 247 `#[test]` cases + `kyanbasu-acp` `client` process (51 `kyanbasu-render` tests including 49 offscreen Metal pixel tests with 0 skips + 2 unit tests, 23-tool MCP `agent_e2e`), native `cargo test --locked` 4/4, `nsh check` clean, `nsh test` 48/48 TSX (`App.test.tsx` 46, `tests/ImeProbe.test.tsx` 2) + 4 native, and `--release` `components_10k` `normalize` median `64.625 µs` (`Scene::build` `1.90425 ms`, `Session::dispatch` `4.714459 ms`). `apple-ship dev` and `cua-driver` were not run during M2c; all live AppKit/Metal rows below remain pending (use disposable files).
+
 - [ ] With inline editing active, click and drag on the same rotated text node, double-click a word, then triple-click a wrapped line. Check the native selection and caret after moving across 👨‍👩‍👧‍👦 and combining accents.
 - [ ] Compose CJK text across a styled range, commit and undo once. Verify pending formatting, cancellation, and controller handoff in the native text sink.
 - [ ] Select a range across Latin, CJK and 🎨🚀👨‍👩‍👧‍👦. Check mixed typography, Inspector field focus and Cmd+A, Cmd+B/I/U toggling once, marked-text blocking and viewer disablement in AppKit.
@@ -58,7 +59,6 @@ Live checks deferred to the combined post-M2d session. Use disposable files.
 - [ ] Check flipped and rotated underline/strikethrough, emoji edges and drop/inner shadows on Retina and external displays, including ruler labels and image fills.
 - [ ] Import the same SVG through Insert, Finder drop and clipboard paste. Check placement, editable groups, clips and spans, one-step undo, and viewer disablement during agent work.
 - [ ] Compare semantic and outlined SVG exports in a macOS viewer. Inspect asymmetric corners, inside/outside strokes, gradients, reflected shadows, image crops, line breaks and emoji. Verify export presets on the desktop.
-
 - [ ] On Metal, inspect Apple Color Emoji at 1× and 2×. Move and delete across a ZWJ family during IME use. Check transparent edges and drop and inner shadows.
 - [ ] Use Insert → SVG…, drop mixed SVG/PNG/JPEG files from Finder and paste raw `<svg>` over a clipboard image. Check stagger, selection, one undo and picker cancellation.
 - [ ] Save the page through File → Export SVG…. In Inspector → Export, edit scale, suffix and Outline text, remove and undo. Choose a folder via Export… and check PNG sizes, SVG viewBox and collision rejection. Repeat both exports while an agent controls the document.

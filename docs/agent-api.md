@@ -2,8 +2,8 @@
 
 The running app serves 23 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
-the document the user is looking at. Sources: `crates/kyanbasu-agent/src/tools.rs`,
-`crates/kyanbasu-core/src/{clipboard,command,components,constraints,document_index,image,layout,model,pages,session,snap,snapshot,v7}.rs`. The tool list and the example flows below are
+the document the user is looking at. Sources: `crates/kyanbasu-agent/src/{batch,tools}.rs`,
+`crates/kyanbasu-core/src/{clipboard,command,components,constraints,document_index,image,inline,layout,model,pages,rich,session,snap,snapshot,svg,text,v7}`, `crates/kyanbasu-render/src/svg.rs`. The tool list and the example flows below are
 exercised by `crates/kyanbasu-agent/tests/e2e.rs`.
 
 ## Connect
@@ -121,8 +121,8 @@ releases control and cancels unfinished gestures, so send the entire gesture in 
 
 The user starts in control. External MCP clients call `begin_work` before writing and `end_work` when
 finished, on the same connection. Only one agent can hold control. All dispatches require control,
-including selection and camera changes, simulated input, undo, redo, image imports, file operations and PNG exports
-to a path. Reads and inline PNG exports remain available to everyone.
+including selection and camera changes, simulated input, undo, redo, image and SVG imports, file operations, batch exports, and PNG or SVG exports
+to a path. Reads and inline PNG or SVG exports remain available to everyone.
 
 While an agent works, the user can inspect nodes, expand layers, hover, click to select (Shift toggles),
 toggle view options, and pan or zoom with wheel or pinch. The user can save between gestures. **Selection, camera, view options and hover
@@ -276,7 +276,7 @@ with `stale_revision` if the document revision differs; it applies to any batch.
 ### `undo`, `redo`
 
 No parameters. Return `DispatchOk`. Fail with a `validation` error (`path: "history"`) when the stack is empty.
-Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v8 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1. Version 6 retains its pages. The v7 migration adds empty page `guides` and frame `layout_grids`, clears both flip flags, and sets both constraints to `start`. Background blur, shadow and layer blur migrate in that order with IDs `legacy_bg_blur`, `legacy_shadow` and `legacy_layer_blur`. Instance overrides of any of these fields become one `effects` override. The v8 migration initializes empty text spans and export presets. Newer files are rejected.
+Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v8 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1. Version 6 retains its pages. The v7 migration adds empty page `guides` and frame `layout_grids`, clears both flip flags, and sets both constraints to `start`. Background blur, shadow and layer blur migrate in that order with IDs `legacy_bg_blur`, `legacy_shadow` and `legacy_layer_blur`. Instance overrides of any of these fields become one `effects` override. The v8 migration initializes empty `export_presets` on every node and empty `spans` plus `italic: false`, `underline: false` and `strikethrough: false` on text nodes. Newer files are rejected.
 
 ### `get_editor_state`
 
@@ -284,7 +284,7 @@ Undo and redo apply to the shared history, including edits the user made. They s
 
 - `view_options` contains the five booleans listed under `set_view_options`.
 - `camera`: `{x, y, zoom}`; `viewport`: `{width, height}` in points (0 until the canvas has laid out).
-- `text_edit` is `null` or `{node, origin, anchor, caret, composition, created_empty}`.
+- `text_edit` is `null` or `{node, origin, anchor, caret, composition, created_empty, pending}`.
 - `gesture`: `null` or `{origin, label}`.
 - `history`: `{can_undo, can_redo, undo_origin, redo_origin, undo_label, redo_label}`.
 - `meta`: `{id, name, generation, path, dirty}`.
@@ -323,7 +323,7 @@ Each event becomes one `input` command in a single batch (atomic, one undo entry
 `v f r o p t h` select a tool; `enter`/`return` finishes an open Pen path; `delete`/`backspace` deletes the selected
 anchor in path point-edit mode or deletes the node selection otherwise; `arrowleft/right/up/down` nudge by 1 pt
 (10 with Shift); `shift+h` and `shift+v` flip the selection horizontally or vertically; `cmd+a` selects unlocked visible siblings (or roots); `alt+a/h/d/w/v/s` aligns and `alt+shift+h/v`
-distributes; `meta` (`Cmd`) held during a move or resize drag bypasses snapping and classic constraints; `escape` cancels an open gesture or inline text edit, or exits point editing and Pen; ` ` or `space` held pans.
+distributes; `meta` (`Cmd`) held during a move or resize drag bypasses snapping and classic constraints; during an active inline `text_edit` with a non-empty selection and no active IME composition, `cmd+b`, `cmd+i` and `cmd+u` toggle bold (`700`/`400`), italic and underline on the selected range (`format_text`), and same-node pointer presses/drags (1/2/3 clicks, `shift` extend) place or extend the text selection; `escape` cancels an open gesture or inline text edit, or exits point editing and Pen; ` ` or `space` held pans.
 `pointer_cancel` cancels an open drag, pan or marquee gesture and drops an in-flight Pen press while keeping placed Pen anchors and path point-edit mode.
 
 ```json
@@ -462,9 +462,11 @@ Kyanbasu --cli call export_batch '{"jobs":[{"id":"card"}],"directory":"/Users/me
 
 Returns `{ id, rev, content, runs }` with effective styles including base-style
 gaps. Use `format_text` in dispatch to overlay a nonempty style on a half-open
-Unicode scalar range whose endpoints are grapheme boundaries. Stored `spans`
-are ordered `{ start, end, style }` entries. Styles accept font attributes,
-`italic`, `underline`, `strikethrough`, spacing, line height and color.
+Unicode scalar range whose endpoints are grapheme boundaries, or pass `start == end`
+at the collapsed caret of an active `text_edit` on `id` to set `text_edit.pending`
+for subsequent insertions. Stored `spans` are ordered `{ start, end, style }`
+entries (at most 4096). Styles accept font attributes, `italic`, `underline`,
+`strikethrough`, spacing, line height and color.
 
 ### `export_png { region, scale, page?, background?, path? }`
 
@@ -544,9 +546,9 @@ For `create_node`, `create_instance`, `move_nodes`, `paste_nodes`, `import_svg` 
 
 **`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true, optional `layout`; `component` is read back on mains and created with `create_component`) |
 `group` (read back only, create with `group_nodes`) | `instance` (read back only, create with `create_instance`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
-`[tl,tr,br,bl]` (frames, instances and rectangles only), `layout_grids` (frames and instances only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `flip_x`, `flip_y`, `constraints`, `effects`, `blend_mode`, `layout_sizing`, `layout_positioning`, `min_width`, `max_width`, `min_height`, `max_height` (plus read-only `source` on materialized instance descendants).
+`[tl,tr,br,bl]` (frames, instances and rectangles only), `layout_grids` (frames and instances only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `flip_x`, `flip_y`, `constraints`, `effects`, `blend_mode`, `export_presets`, `layout_sizing`, `layout_positioning`, `min_width`, `max_width`, `min_height`, `max_height` (plus read-only `source` on materialized instance descendants).
 
-Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font_weight` (400), `line_height`
+Text fields: `content`, `spans` (`[{start, end, style}]`, default `[]`; edit after creation with `format_text` and `edit_text`), `font_family` (default `Inter`), `font_size` (16), `font_weight` (400), `italic`, `underline`, `strikethrough` (default `false`), `line_height`
 (absolute points; omit for the font default), `letter_spacing`, `align` (`left|center|right|justify`),
 `sizing` (`fixed|auto_width|auto_height`, default `auto_height`).
 
@@ -598,7 +600,7 @@ The renderer applies background blur, drop shadows, fills, inner shadows and str
 ]}
 ```
 
-**`patch`**: any subset of the node fields above, plus `clip_content` and `layout` (frames and instances), `component_description` (main component frames), `fill_rule` (paths) and the text fields (text nodes).
+**`patch`**: any subset of the node fields above (except `spans` and `export_presets`, which use `format_text` and `set_export_presets`), plus `clip_content` and `layout` (frames and instances), `component_description` (main component frames), `fill_rule` (paths) and the text fields (text nodes).
 Use `stroke_patch` to update individual fields on an existing stroke (fails with `validation` at `path: "stroke"` if the node has no stroke, or `path: "stroke_patch"` if `stroke` is also present).
 A missing key leaves the value unchanged. `layout`, `min_width`, `max_width`, `min_height`, `max_height`, `stroke` and `line_height` accept explicit `null` to remove them.
 Locked nodes accept only `{"locked": false}`.
@@ -696,8 +698,8 @@ Each has a `source` id in the enclosing main. Repeated nested instances have dis
 
 After commit the tree follows main additions, removals and reordering. Editing a copy pins changed
 fields on its outer instance, for example `"overrides":{"tile":["width","fills"]}`.
-Root overrides use the main id. Text edits pin `content`, path edits pin `path` and image changes
-pin the whole `fills` array. The entire `effects` array is one override. Stroke and layout remain separate fields.
+Root overrides use the main id. Text edits pin `content` (and `text_spans` when styled ranges change; when only one of `content` or `text_spans` is overridden, span endpoints snap to grapheme boundaries of the effective string), path edits pin `path` and image changes
+pin the whole `fills` array. Each of `effects`, `export_presets` and `layout_grids` is tracked as a single whole-list override (`effects`, `export_presets`, `layout_grids`). Base text flags (`italic`, `underline`, `strikethrough`), flips (`flip_x`, `flip_y`), `constraints`, `blend_mode`, `stroke` and `layout` remain separate fields.
 When the main flattens a rectangle to a path, sync skips its radius override. If the copy loses
 Auto Layout, any unsupported `hug` axis becomes `fixed`.
 If an inherited size limit conflicts with a local override, the inherited limit temporarily
@@ -760,8 +762,8 @@ Example dispatch batch
 ### Layout grids and page guides
 
 Read `layout_grids` from `get_node` and `pages[].guides` from `list_pages` before replacing a list.
-Pass `[]` to clear it. Both lists persist in v7 and participate in undo. The overlays
-are excluded from PNG exports.
+Pass `[]` to clear it. Both lists persist in v7 and later and participate in undo. The overlays
+are excluded from PNG and SVG exports.
 
 All grids have a unique `id` within the frame, `color` (`#rrggbbaa`), `visible` and `kind`.
 A `uniform` grid has a positive `size` and finite `offset`. For `columns` or `rows`,
@@ -959,14 +961,17 @@ double-click enters one level and Cmd-click (or `deep: true`) returns the deepes
 
 ### Inline text editing
 
-All five commands require exclusive control. Agents call `begin_work` first.
+All six commands (`begin_text_edit`, `end_text_edit`, `edit_text`, `format_text`, `set_text_selection`, `set_composition`) require exclusive control. Agents call `begin_work` first.
 Offsets count Unicode scalars from zero, including the cursor within marked text.
 For example, replacing `[1,2)` in `🙂ab` changes only `a`. Out-of-range offsets fail.
+`set_text_selection` and `edit_text` snap resulting carets and selection endpoints to extended grapheme cluster boundaries so multi-scalar emoji and combining sequences stay intact.
 
 Use `edit_text` to replace the half-open range `[start,end)` on an unlocked text
 node. Equal offsets insert. Empty replacement text deletes. This works on its own.
-During a session on that node the replacement updates the document immediately,
+During a session on that node the replacement updates the document and splices `spans` immediately
+(inheriting the left-neighbor span overlaid with `text_edit.pending`),
 collapses the selection after the replacement and clears composition.
+Use `format_text` on `[start,end)` (`start < end` on grapheme boundaries) either standalone or inside an active session on that node without closing `text_edit`, or pass `start == end` at an active collapsed caret to update `text_edit.pending` (moving the selection clears `pending`; active IME composition rejects `format_text` with `busy`).
 
 For deterministic tests, `begin_text_edit` places the caret at the end. Reserve
 `created_empty:true` for a freshly created empty Text-tool node. Create it and
