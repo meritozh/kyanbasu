@@ -7,15 +7,20 @@ import {
   chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineInput, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
+export function saveOptions(name: string) {
+  // The native save panel adds the selected filter's extension.
+  return {
+    fileName: name.replace(/(?:\.kyan)+$/i, "") || "Untitled",
+    filters: [{ name: "Kyanbasu", extensions: ["kyan"] }],
+  };
+}
+
 async function file(action: "new" | "open" | "save" | "saveAs") {
   try {
     const doc = docMeta();
     if (action === "save" && doc.path) return dispatch({ type: "save" });
     if (action === "save" || action === "saveAs") {
-      const path = await pickSavePath({
-        fileName: doc.name + ".kyan",
-        filters: [{ name: "Kyanbasu", extensions: ["kyan"] }],
-      });
+      const path = await pickSavePath(saveOptions(doc.name));
       if (path && doc.generation === docMeta().generation) dispatch({ type: "save", path });
       return;
     }

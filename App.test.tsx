@@ -1,7 +1,7 @@
 import { inlineEvents } from "./src/store/inline";
 import { expect, open, test, type App } from "nsh/test";
 import { Kyanbasu } from "kyanbasu-native";
-import { applicationMenu } from "./src/store/menu";
+import { applicationMenu, saveOptions } from "./src/store/menu";
 import type { ImagePaint, Node } from "./src/store/editor";
 
 function dispatch(...commands: object[]) {
@@ -145,6 +145,13 @@ test("paint, shadow, opacity gesture and text edits reach the session", async ()
   await app.keyboard.press("tab");
   expect(node("heading").content).toBe("キャンバス");
   expect(app.dialogs()).toEqual([]);
+});
+
+test("Save As leaves the extension to the native file filter", () => {
+  for (const name of ["Untitled", "Untitled.kyan", "Untitled.KYAN.kyan", ".kyan"]) {
+    const options = saveOptions(name);
+    expect(options.fileName + "." + options.filters[0].extensions[0]).toBe("Untitled.kyan");
+  }
 });
 
 test("File menu shortcuts leave a cancelled document intact and New can discard", async () => {
