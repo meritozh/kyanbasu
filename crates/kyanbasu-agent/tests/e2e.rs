@@ -121,7 +121,7 @@ fn card() -> Value {
 async fn exercise(path: &Path, session: &Session) {
     let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
     let tools = service.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 23);
     let import = tools.iter().find(|t| t.name == "import_image").unwrap();
     for key in ["data", "path", "name", "parent", "page", "x", "y"] {
         assert!(import.input_schema["properties"][key].is_object());
@@ -151,7 +151,7 @@ async fn exercise(path: &Path, session: &Session) {
     let dispatch = tools.iter().find(|t| t.name == "dispatch").unwrap();
     let schema = serde_json::to_string(&dispatch.input_schema).unwrap();
     for command in [
-        "set_layout_grids", "set_page_guides", "set_view_options",
+        "set_export_presets", "set_layout_grids", "set_page_guides", "set_view_options",
         "bring_to_front", "bring_forward", "send_backward", "send_to_back",
         "create_component", "create_instance", "detach_instance", "reset_overrides",
         "create_node", "rotate_nodes", "flip_nodes", "set_constraints", "ignore_constraints", "group_nodes", "ungroup_nodes", "align_nodes",
@@ -671,6 +671,42 @@ async fn exercise(path: &Path, session: &Session) {
         assert_eq!(denied["kind"]["agent_working"]["agent"]["id"], owner["id"]);
     }
     assert_eq!(ok(&other, "get_editor_state", json!({})).await, before);
+    let folder = path.with_extension("outputs");
+    fs::create_dir(&folder).unwrap();
+    let job = json!({"directory":folder,"jobs":[{"id":"asset"}]});
+    let change = ok(&client, "dispatch", json!({"commands":[
+        {"type":"create_node","id":"asset","node":{"kind":"rectangle","name":"../Logo","width":40,"height":20}},
+        {"type":"set_export_presets","id":"asset","presets":[
+            {"id":"small","format":"png","scale":0.5,"suffix":"-a"},
+            {"id":"large","format":"png","scale":2,"suffix":"-B"},
+            {"id":"vector","format":"svg","scale":2,"suffix":""},
+            {"id":"collision","format":"png","scale":1,"suffix":"-b"}
+        ]}
+    ]})).await;
+    assert!(error(&other,"export_batch",job.clone()).await["kind"]["agent_working"].is_object());
+    assert_eq!(error(&client,"export_batch",job).await["kind"]["validation"]["path"], "jobs.filename");
+    let mut safe = json!({"directory":folder.join(".."),"jobs":[{"id":"asset","preset_ids":["small","large","vector"]}]});
+    assert_eq!(error(&client,"export_batch",safe.clone()).await["kind"]["validation"]["path"], "directory");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(),0);
+    safe["directory"] = json!(folder);
+    let batch = ok(&client,"export_batch",safe.clone()).await;
+    assert_eq!(error(&client,"export_batch",safe).await["kind"]["validation"]["path"], "jobs.filename");
+    assert_eq!(batch["rev"],change["rev"]);
+    assert_eq!(batch["files"].as_array().unwrap().len(),3);
+    for (i, width) in [20,80,80].into_iter().enumerate() {
+        let file = &batch["files"][i];
+        let output = Path::new(file["path"].as_str().unwrap());
+        assert_eq!(output.parent(),Some(folder.as_path()));
+        assert_eq!(file["width"].as_f64(),Some(width as f64));
+        if i == 2 {
+            assert!(fs::read_to_string(output).unwrap().contains(r#"width="80" height="40" viewBox="#));
+        } else {
+            let info = png::Decoder::new(Cursor::new(fs::read(output).unwrap())).read_info().unwrap();
+            assert_eq!((info.info().width,info.info().height),(width,width/2));
+        }
+    }
+    assert_eq!(fs::read_dir(&folder).unwrap().count(),3);
+    ok(&client,"undo",json!({})).await;
     let svg_file = path.with_extension("export.svg");
     let svg = ok(&client, "export_svg", json!({"path":svg_file,"region":{"type":"node","id":"card"}})).await;
     assert_eq!(std::fs::read_to_string(&svg_file).unwrap(), svg["svg"].as_str().unwrap());
@@ -783,6 +819,10 @@ async fn private_listener(main: &Path, session: &Session, external: &Client<'_>)
     for (tool, args) in [
         ("import_svg", json!({"path":file,"data":"!"})),
         ("export_svg", json!({"path":file})),
+        ("export_batch", json!({"directory":file,"jobs":[]})),
+        ("export_batch", json!({})),
+        ("import_svg", json!({"path":file,"policy":"bogus"})),
+        ("export_svg", json!({"path":file,"region":"bad"})),
         ("import_image", json!({"path":file})),
         ("import_image", json!({"path":file,"data":"!"})),
         ("save", json!({})),

@@ -6,7 +6,7 @@ import { Kyanbasu } from "kyanbasu-native";
 import {
   toolCamera, createComponent, createInstance, detachInstance, eligibleComponent, goToMain, instanceTargets,
   resetOverrides, selectedInstances, selectedMain, canGoToMain,
-  copyCanvas, pasteCanvas, chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineShortcut, inlineInput, docMeta, history, selection } from "./editor";
+  copyCanvas, pasteCanvas, chooseSvg, exportArtwork, chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineShortcut, inlineInput, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 export function saveOptions(name: string) {
@@ -95,6 +95,7 @@ export function applicationMenu(selectedIds: () => string[], view = toolCamera()
           { label: "Open…", shortcut: "cmd+o", disabled: !canEdit(), onSelect: () => file("open") },
           { type: "separator" },
           { label: "Save", shortcut: "cmd+s", onSelect: () => file("save") },
+          { label: "Export SVG…", onSelect: () => void exportArtwork() },
           { label: "Save As…", shortcut: "cmd+shift+s", onSelect: () => file("saveAs") },
         ],
       },
@@ -145,6 +146,7 @@ export function applicationMenu(selectedIds: () => string[], view = toolCamera()
       {
         label: "Insert",
         submenu: [
+          { label: "SVG…", disabled: !canEdit(), onSelect: () => void chooseSvg() },
           { label: "Image…", disabled: !canEdit(), onSelect: () => void chooseImage() },
           { type: "separator" },
           ...componentItems(),

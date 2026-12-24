@@ -63,7 +63,7 @@ function App() {
           <Canvas ref={r => { canvas = r }} testID="canvas" class="flex-1"
             onContextMenu={e => { canvas?.focus(); contextMenu(e); }}
             onFileDragEnter={e => dragging.set(canEdit() && (e.uris.some(uri => !!imagePath(uri))
-              || e.mimeTypes.some(type => /^image\/(png|jpeg)$/i.test(type))))}
+              || e.mimeTypes.some(type => /^image\/(png|jpeg|svg\+xml)$/i.test(type))))}
             onFileDragLeave={() => dragging.set(false)}
             onFileDrop={e => { dragging.set(false); void dropImages(e.uris, canvas, e.pagePosition); }} />
           <If when={canEdit() && dragging()}>

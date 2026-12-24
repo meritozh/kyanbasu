@@ -50,13 +50,19 @@ Headless baseline (`a7e8750..5a9932d`, `nsh 0.10.1`, `rustc 1.100.1`, `lockdiff.
 
 ## M2c — Rich text, SVG and exports, schema v8
 
-Headless baseline pending.
+Live checks deferred to the combined post-M2d session. Use disposable files.
 - [ ] With inline editing active, click and drag on the same rotated text node, double-click a word, then triple-click a wrapped line. Check the native selection and caret after moving across 👨‍👩‍👧‍👦 and combining accents.
 - [ ] Compose CJK text across a styled range, commit and undo once. Verify pending formatting, cancellation, and controller handoff in the native text sink.
 - [ ] Select a range across Latin, CJK and 🎨🚀👨‍👩‍👧‍👦. Check mixed typography, Inspector field focus and Cmd+A, Cmd+B/I/U toggling once, marked-text blocking and viewer disablement in AppKit.
 - [ ] Check flipped and rotated underline/strikethrough, emoji edges and drop/inner shadows on Retina and external displays, including ruler labels and image fills.
 - [ ] Import the same SVG through Insert, Finder drop and clipboard paste. Check placement, editable groups, clips and spans, one-step undo, and viewer disablement during agent work.
 - [ ] Compare semantic and outlined SVG exports in a macOS viewer. Inspect asymmetric corners, inside/outside strokes, gradients, reflected shadows, image crops, line breaks and emoji. Verify export presets on the desktop.
+
+- [ ] On Metal, inspect Apple Color Emoji at 1× and 2×. Move and delete across a ZWJ family during IME use. Check transparent edges and drop and inner shadows.
+- [ ] Use Insert → SVG…, drop mixed SVG/PNG/JPEG files from Finder and paste raw `<svg>` over a clipboard image. Check stagger, selection, one undo and picker cancellation.
+- [ ] Save the page through File → Export SVG…. In Inspector → Export, edit scale, suffix and Outline text, remove and undo. Choose a folder via Export… and check PNG sizes, SVG viewBox and collision rejection. Repeat both exports while an agent controls the document.
+- [ ] Open a copy of `m2b-v7.kyan`, save as v8 and reopen. Compare pages, effects, flips, guides and grids and verify empty initial spans and presets.
+- [ ] From external MCP, acquire control and exercise `import_svg`, `export_svg` and `export_batch`. From the ACP panel verify both path operations and every batch export return `user_only` without filesystem changes.
 
 ## M2d — Variables and component sets, schema v9
 

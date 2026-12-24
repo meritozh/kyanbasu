@@ -7,7 +7,7 @@ mod export;
 mod import;
 mod security;
 mod style;
-pub use export::export_svg;
+pub use export::{export_svg, export_scaled_svg};
 
 pub trait OutlineProvider {
     /// Local SVG for one positioned glyph, or None for a missing glyph.

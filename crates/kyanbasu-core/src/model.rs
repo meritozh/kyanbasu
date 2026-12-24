@@ -831,6 +831,9 @@ impl NodeInit {
         for (i, preset) in self.export_presets.iter().enumerate() {
             require(crate::document::valid_id(&preset.id)
                 && (0.5..=8.).contains(&preset.scale)
+                && !preset.suffix.contains(['/', '\\'])
+                && !preset.suffix.contains("..")
+                && !preset.suffix.chars().any(char::is_control)
                 && self.export_presets[..i].iter().all(|p| p.id != preset.id), "export_presets")?;
         }
         if let NodeKind::Text { content, spans, .. } = &self.kind {
@@ -927,6 +930,7 @@ pub enum OverrideField {
     Constraints,
     BlendMode,
     Effects,
+    ExportPresets,
     LayoutGrids,
     Layout,
     LayoutSizing,
@@ -989,7 +993,7 @@ pub struct TextSpanStyle {
 pub struct ExportPreset {
     pub id: String,
     pub format: ExportFormat,
-    pub scale: f64,
+    pub scale: f32,
     pub suffix: String,
     #[serde(default)]
     pub outline_text: bool,

@@ -355,6 +355,8 @@ test("agent control disables every Arrange action and Select All", async () => {
     }
     await app.rightClick("id:probe");
     expect(app.menu()!.find((item) => item.label === "Insert > Image…")?.disabled).toBe(disabled);
+    expect(app.menu()!.find(item => item.label === "Insert > SVG…")?.disabled).toBe(disabled);
+    expect(app.menu()!.find(item => item.label === "File > Export SVG…")?.disabled).toBe(false);
     const actions = app.menu()!.filter(({ label }) => label.startsWith("Arrange > ") || label === "Edit > Select All");
     expect(actions.length).toBe(24);
     for (const item of actions) {
@@ -1127,12 +1129,13 @@ test("desktop canvas drops convert window points and stagger valid images in one
   const path = (await Kyanbasu.pickImagePath())!;
   const png = "file://" + path;
   await app.dropFiles("id:canvas", ["file://remote" + path, "https://host/a.jpg", png,
-    "file:///bad%GG.png", "file:///missing.png", png.replace("quadrants.png", "red.jpg")]);
+    "file:///bad%GG.png", "file:///missing.png", png.replace("quadrants.png", "red.jpg"), png.replace("quadrants.png", "drop.svg")]);
   await app.waitUntil(() => app.shows("label:X"));
   await app.keyboard.press("cmd+c");
   await app.waitUntil(() => !!app.clipboard()?.startsWith("KYAN/1 "));
   const dropped = JSON.parse(app.clipboard()!.slice(7)).roots as string[];
-  expect(dropped.length).toBe(2);
+  expect(dropped.length).toBe(3);
+  expect(node(dropped[2]).kind).toBe("frame");
   for (const [index, id] of dropped.entries()) {
     expect(node(id).x).toBe((canvas.width / 2 - 20) / 2 + index * 24);
     expect(node(id).y).toBe((canvas.height / 2 - 40) / 2 + index * 24);
@@ -1316,4 +1319,34 @@ test("rich typography Cmd+B/I/U toggles and ignores marked text", async () => {
   await app.keyboard.press("cmd+b");
   expect(node().spans?.[0].style.font_weight).toBe(400);
   dispatch({ type: "end_text_edit", commit: true });
+});
+
+test("SVG clipboard and Inspector export presets", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 1800,
+    clipboard: '  <svg width="42" height="23"><rect width="10" height="20"/></svg>' });
+  app.onDialog(d => { throw new Error(JSON.stringify(d)); });
+  dispatch({ type: "new_document" });
+  await app.waitFor("Untitled");
+  await app.keyboard.press("cmd+v");
+  await app.waitFor("label:Add preset");
+  expect(node("n1").kind).toBe("frame");
+  const presets = () => node("n1").export_presets!;
+  await app.press("label:Add preset");
+  await app.waitFor("label:SVG");
+  expect(presets()[0].format).toBe("png");
+  await app.press("label:SVG");
+  await app.waitFor("label:Outline text");
+  await app.press("label:Outline text");
+  await change(app, "Scale ×", "2");
+  await change(app, "Suffix", "@2x");
+  expect(presets()[0]).toEqual({ id: presets()[0].id, format: "svg", scale: 2, suffix: "@2x", outline_text: true });
+  expect(Kyanbasu.testAcquire("Exports")).toBe(true);
+  await app.waitFor("is working");
+  for (const label of ["Add preset", "PNG", "SVG", "Scale ×", "Suffix", "Outline text", "Remove preset"])
+    expect(app.enabled("label:" + label)).toBe(false);
+  expect(app.enabled("label:Export…")).toBe(true);
+  Kyanbasu.stop();
+  await app.waitUntil(() => app.enabled("label:Remove preset"));
+  await app.press("label:Remove preset");
+  expect(presets().length).toBe(0);
 });

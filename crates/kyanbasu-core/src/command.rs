@@ -248,6 +248,7 @@ pub enum Command {
         #[serde(default)]
         ignore_constraints: bool,
     },
+    SetExportPresets { id: NodeId, presets: Vec<crate::ExportPreset> },
     SetEffects { id: NodeId, effects: Vec<crate::Effect> },
     EditPaint {
         id: NodeId,

@@ -4,6 +4,8 @@ import { randomUUID } from "crypto";
 import { Kyanbasu } from "kyanbasu-native";
 import { report } from "../ui/Controls";
 
+export type ExportPreset = { id: string; format: "png" | "svg"; scale: number; suffix: string; outline_text?: boolean };
+
 type Solid = { type: "solid"; color: string };
 type Gradient = {
   type: "linear_gradient" | "radial_gradient";
@@ -78,6 +80,7 @@ export type Node = {
   fills: Paint[];
   stroke: Stroke | null;
   effects?: Effect[];
+  export_presets?: ExportPreset[];
   blend_mode?: string;
   flip_x?: boolean;
   flip_y?: boolean;
@@ -143,6 +146,29 @@ export function editImage(index: number, changes: Partial<ImagePaint>) {
     if (current?.type === "image") fills[index] = { ...current, ...changes };
     return { fills };
   });
+}
+
+function pastePoint() {
+  const camera = toolCamera();
+  return { x: (camera.width / 2 - camera.x) / camera.zoom, y: (camera.height / 2 - camera.y) / camera.zoom };
+}
+
+export async function chooseSvg() {
+  if (!canEdit()) return;
+  const generation = docMeta().generation;
+  const page = activePage();
+  try {
+    const path = await Kyanbasu.pickSvgPath();
+    if (path && canEdit() && page === activePage() && generation === docMeta().generation)
+      await Kyanbasu.importSvg({ path, ...pastePoint() });
+  } catch (error) { report(String(error)); }
+}
+
+export async function exportArtwork(id?: string) {
+  try {
+    if (id) await Kyanbasu.exportBatch(id);
+    else await Kyanbasu.exportSvg();
+  } catch (error) { report(String(error)); }
 }
 
 export async function chooseImage(index?: number) {
@@ -331,7 +357,7 @@ export function imagePath(url: string) {
   if (!file) return;
   try {
     const path = decodeURIComponent(file[1]);
-    if (!path.startsWith("//") && !path.includes("\0") && /\.(png|jpe?g)$/i.test(path)) return path;
+    if (!path.startsWith("//") && !path.includes("\0") && /\.(png|jpe?g|svg)$/i.test(path)) return path;
   } catch { /* Ignore malformed file URLs. */ }
 }
 
@@ -365,17 +391,16 @@ export async function pasteCanvas(clipboard: Pick<typeof Clipboard, "readText" |
     const text = await clipboard.readText();
     if (!ready()) return;
     if (text.startsWith("KYAN/1 ")) return await Kyanbasu.pasteNodes(text, at ?? null);
+    if (/^<svg(?:\s|\/?>)/.test(text.trimStart()))
+      return await Kyanbasu.importSvg({ data: text.trimStart(), ...(at ?? pastePoint()) });
     // Finder also offers the file's icon as TIFF. Prefer the actual file.
     const rawFiles = await clipboard.readFiles();
     if (rawFiles.length) {
       const files = rawFiles.map(imagePath).filter(path => path !== undefined);
       if (!files.length) return;
-      if (at && ready()) return await Kyanbasu.dropImages(files, at.x, at.y);
-      for (const path of files) {
-        if (!ready()) return;
-        await Kyanbasu.importImage(path);
-      }
-      return;
+      if (!ready()) return;
+      const point = at ?? pastePoint();
+      return await Kyanbasu.dropImages(files, point.x, point.y);
     }
     if (!ready()) return;
     const image = await clipboard.readImage();

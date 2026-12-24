@@ -16,7 +16,7 @@ import {
   editPaint,
   endScrub,
   nodes,
-  type Node, type TextStyle,
+  type Node, type TextStyle, type ExportPreset, exportArtwork,
   type Paint,
   arrange,
 } from "../store/editor";
@@ -761,8 +761,42 @@ function Properties() {
         <Outline />
       </If>
       <Effects />
+      <If when={nodes().length === 1}><ExportPanel /></If>
     </Scroll>
   );
+}
+
+function ExportPanel() {
+  const presets = () => nodes()[0]?.export_presets ?? [];
+  function save(next: ExportPreset[]) {
+    if (canEdit() && nodes().length === 1)
+      dispatch({ type: "set_export_presets", id: nodes()[0].id, presets: next });
+  }
+  function add() {
+    const list = presets();
+    save([...list, { id: randomUUID(), format: "png", scale: 1, suffix: list.length ? "-" + (list.length + 1) : "" }]);
+  }
+  return <Section title="Export" action={<Action label="Add preset" icon="add" variant="compact"
+    disabled={!canEdit() || presets().length >= 16} onPress={add} />}>
+    <Each of={presets()}>{(preset) => {
+      const update = (patch: Partial<ExportPreset>) => save(presets().map(p => p.id === preset().id ? { ...p, ...patch } : p));
+      return <View class="gap-1">
+        <Choices options={["PNG", "SVG"]} value={preset().format.toUpperCase()}
+          onChoose={v => update({ format: v === "SVG" ? "svg" : "png" })} />
+        <Numeric label="Scale ×" value={preset().scale} commit={scale => {
+          if (scale < 0.5 || scale > 8) return report("Scale must be between 0.5 and 8.");
+          update({ scale });
+        }} />
+        <Field label="Suffix" readonly={!canEdit()} value={preset().suffix} onCommit={suffix => update({ suffix })} />
+        <If when={preset().format === "svg"}>
+          <Action label="Outline text" disabled={!canEdit()} selected={!!preset().outline_text}
+            onPress={() => update({ outline_text: !preset().outline_text })} />
+        </If>
+        <Action label="Remove preset" disabled={!canEdit()} onPress={() => save(presets().filter(p => p.id !== preset().id))} />
+      </View>;
+    }}</Each>
+    <Action label="Export…" disabled={!presets().length} onPress={() => void exportArtwork(nodes()[0].id)} />
+  </Section>;
 }
 
 function Arrange() {

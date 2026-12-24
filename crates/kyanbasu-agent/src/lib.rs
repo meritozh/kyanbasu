@@ -1,4 +1,5 @@
 //! Same-binary MCP transport for the process-wide editor session.
+pub mod batch;
 mod client;
 mod tools;
 

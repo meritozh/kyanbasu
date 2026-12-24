@@ -11,6 +11,18 @@ pub fn export_svg(
     outline_text: bool,
     outlines: &mut dyn OutlineProvider,
 ) -> ResultOf<ExportedSvg> {
+    export_scaled_svg(snapshot, region, node, outline_text, outlines, 1.)
+}
+
+pub fn export_scaled_svg(
+    snapshot: &RenderSnapshot,
+    region: Option<Rect>,
+    node: Option<&str>,
+    outline_text: bool,
+    outlines: &mut dyn OutlineProvider,
+    scale: f64,
+) -> ResultOf<ExportedSvg> {
+    require((0.5..=8.).contains(&scale), "svg.scale")?;
     let page = snapshot.active_page();
     let roots = match node {
         Some(id) => {
@@ -60,8 +72,9 @@ pub fn export_svg(
     for id in roots {
         w.node(&id, true)?;
     }
+    let (w_px, h_px) = (width * scale, height * scale);
     let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{x} {y} {width} {height}">"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w_px}" height="{h_px}" viewBox="{x} {y} {width} {height}">"#
     );
     if !w.defs.is_empty() {
         write!(svg, "<defs>{}</defs>", w.defs).unwrap();
@@ -79,8 +92,8 @@ pub fn export_svg(
     svg.push_str("</svg>");
     Ok(ExportedSvg {
         svg,
-        width,
-        height,
+        width: w_px,
+        height: h_px,
         rev: snapshot.rev,
         warnings: w.warnings,
     })

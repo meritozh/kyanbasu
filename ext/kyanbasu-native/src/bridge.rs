@@ -6,7 +6,7 @@ use kyanbasu_core::{
 };
 use nsh_core::{
     JsonValue,
-    file_dialog::{FileFilter, OpenDialog},
+    file_dialog::{FileFilter, OpenDialog, SaveDialog},
     prelude::*,
 };
 use std::sync::Arc;
@@ -502,6 +502,50 @@ impl Kyanbasu {
     /// The JS picker returns bytes, whereas Session::open needs an absolute path.
     pub async fn pick_open_path() -> Result<Option<String>, String> {
         pick_path(FileFilter::new("Kyanbasu", ["kyan"])).await
+    }
+
+    /// Choose editable SVG artwork.
+    pub async fn pick_svg_path() -> Result<Option<String>, String> {
+        pick_path(FileFilter::new("SVG", ["svg"])).await
+    }
+
+    /// Prepare XML off-thread, then dispatch against the original page and control epoch.
+    pub async fn import_svg(input: JsonValue) -> Result<(), String> {
+        let input = serde_json::from_value(input).map_err(|e| e.to_string())?;
+        let mut ticket = session().svg_ticket(Origin::Ui, input).map_err(|e| e.message)?;
+        blocking(move || {
+            let prepared = ticket.prepare()?;
+            session().commit_prepared_svg(ticket, prepared)
+        }).await.map_err(|e| e.to_string())?.map(|_| ()).map_err(|e| e.message)
+    }
+
+    /// Save the active page as semantic SVG, even during agent control.
+    pub async fn export_svg() -> Result<(), String> {
+        let snapshot = session().snapshot();
+        let Some(path) = pick_save_path(SaveDialog::new().file_name("Page.svg")
+            .filter(FileFilter::new("SVG", ["svg"]))).await? else { return Ok(()) };
+        blocking(move || {
+            let mut outlines = kyanbasu_render::SvgOutlines::new(session().fonts());
+            let svg = kyanbasu_core::svg::export_svg(&snapshot, None, None, false, &mut outlines)?;
+            session().write_files(None, [Ok((path, svg.svg))])
+        }).await.map_err(|e| e.to_string())?.map_err(|e| e.message)
+    }
+
+    /// Export presets for the inspected node into a user-chosen folder.
+    pub async fn export_batch(id: String) -> Result<(), String> {
+        use kyanbasu_agent::batch::{Batch, Job, export_batch};
+        let before = session().snapshot();
+        let Some(directory) = pick_paths(OpenDialog::folders()).await?.and_then(|p| p.into_iter().next())
+            else { return Ok(()) };
+        blocking(move || {
+            if before.meta.generation != session().snapshot().meta.generation {
+                return Err("Document changed".to_string());
+            }
+            let job = Job { page: Some(before.state.active_page.clone()), id, preset_ids: None };
+            let mut renderer = kyanbasu_render::Offscreen::new(session().fonts());
+            export_batch(session(), &before, None, Batch { jobs: vec![job], directory }, &mut renderer)
+                .map(|_| ()).map_err(|e| e.message)
+        }).await.map_err(|e| e.to_string())?
     }
 
     /// Pick a PNG or JPEG file, or return null on cancellation.

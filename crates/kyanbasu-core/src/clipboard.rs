@@ -181,6 +181,7 @@ impl Session {
 }
 
 pub(crate) struct Prepared {
+    pub(crate) drop_root: Option<NodeId>,
     tree: Document,
     rect: Rect,
     digest: [u8; 32],
@@ -227,6 +228,7 @@ pub(crate) fn prepare(text: &str, images: &mut Vec<PreparedImage>) -> ResultOf<P
         images.push(image);
     }
     Ok(Prepared {
+        drop_root: None,
         tree,
         rect,
         digest: Sha256::digest(text).into(),
@@ -279,7 +281,7 @@ impl Prepared {
         let inv = transform
             .inverse()
             .ok_or_else(|| DispatchError::invalid("parent", "invalid transform"))?;
-        let Self { tree, rect, digest } = self;
+        let Self { tree, rect, digest, drop_root } = self;
         let roots = &tree.pages[0].roots;
         let same = tree.id == doc.id;
         let delta = if let Some(p) = last
@@ -326,7 +328,7 @@ impl Prepared {
         let order: Vec<_> = roots.iter().flat_map(|id| tree.subtree(id)).collect();
         let mut map = HashMap::new();
         for old in &order {
-            let mut id = doc.allocate(None)?;
+            let mut id = doc.allocate(if old == &roots[0] { drop_root.clone() } else { None })?;
             while tree.nodes.contains_key(&id) {
                 id = doc.allocate(None)?;
             }
@@ -458,6 +460,6 @@ impl Prepared {
         }
         tree.validate_tree()?;
         let rect = bounds(&tree, &tree.pages[0].roots)?;
-        Ok(Self { tree, rect, digest: [0; 32] })
+        Ok(Self { drop_root: None, tree, rect, digest: [0; 32] })
     }
 }

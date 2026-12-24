@@ -24,7 +24,7 @@ fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Field
     }
     macro_rules! common { ($($k:ident:$f:ident),*)=>{$(field!($k,&local.$f,&mut base.$f);)*} }
     common!(Name:name,X:x,Y:y,Width:width,Height:height,Rotation:rotation,
-    Opacity:opacity,Visible:visible,Locked:locked,Fills:fills,Stroke:stroke,Effects:effects,
+    Opacity:opacity,Visible:visible,Locked:locked,Fills:fills,Stroke:stroke,Effects:effects,ExportPresets:export_presets,
     FlipX:flip_x,FlipY:flip_y,Constraints:constraints,BlendMode:blend_mode,LayoutGrids:layout_grids,LayoutSizing:layout_sizing,
     LayoutPositioning:layout_positioning,MinWidth:min_width,MinHeight:min_height,MaxWidth:max_width,MaxHeight:max_height);
     if matches!(base.kind, NodeKind::Rectangle | NodeKind::Frame { .. } | NodeKind::Instance { .. }) {
@@ -170,6 +170,7 @@ impl Document {
             }
             UpdateNode { id, .. }
             | SetLayoutGrids { id, .. }
+            | SetExportPresets { id, .. }
             | SetEffects { id, .. }
             | EditPaint { id, .. }
             | EditPath { id, .. }

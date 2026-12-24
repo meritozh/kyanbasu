@@ -540,14 +540,27 @@ impl Session {
         let mut images = Vec::new();
         let mut commands = Vec::new();
         let mut ids = Vec::new();
+        let mut queue = VecDeque::new();
         for path in paths {
             if !path.is_absolute() || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
                 continue;
             }
-            ticket.input.path = Some(path);
-            let Ok(image) = ticket.prepare() else { continue };
             let id = uuid::Uuid::new_v4().to_string();
             let offset = ids.len() as f64 * 24.;
+            if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
+                let mut input = svg::ImportSvg { path: Some(path), ..Default::default() };
+                let Ok(mut prepared) = input.prepare() else { continue };
+                prepared.tree.drop_root = Some(id.clone());
+                queue.push_back(prepared.tree);
+                commands.push(Command::PasteNodes {
+                    fragment: String::new(), page: None, parent: None, offset: None,
+                    at: Some(Point { x: at.x + offset, y: at.y + offset }),
+                });
+                ids.push(id);
+                continue;
+            }
+            ticket.input.path = Some(path);
+            let Ok(image) = ticket.prepare() else { continue };
             commands.push(Command::CreateNode {
                 page: None, id: Some(id.clone()), parent: None, index: None,
                 node: NodeInit {
@@ -565,17 +578,9 @@ impl Session {
         }
         if ids.is_empty() { return Ok(()); }
         commands.push(Command::SetSelection { ids, mode: Default::default() });
-        self.with_editor(|editor| {
-            if editor.current.state.active_page != ticket.expected_page
-                || editor.current.meta.generation != ticket.expected_generation
-                || editor.control_epoch != ticket.control_epoch
-            {
-                return Err(DispatchError::new(ErrorKind::StaleRevision, "image target changed"));
-            }
-            self.check_gate(editor, &ticket.origin, &commands)?;
-            self.apply_locked_prepared(editor, ticket.origin, commands, None, None,
-                Some(PreparedFile::Images(images))).map(|_| ())
-        })
+        let epoch = (ticket.control_epoch, ticket.expected_generation, ticket.expected_page);
+        self.dispatch_prepared_paste(ticket.origin, commands, None, Some("Drop files".into()),
+            epoch, queue, images).map(|_| ())
     }
 
     pub fn commit_prepared_image(
@@ -1401,6 +1406,7 @@ impl Session {
                         | Command::FormatText { id, .. }
                         | Command::EditText { id, .. }
                         | Command::SetLayoutGrids { id, .. }
+                        | Command::SetExportPresets { id, .. }
                         | Command::SetEffects { id, .. }
                         | Command::EditPaint { id, .. }
                         | Command::EditPath { id, .. } => doc.node_page(id).map(str::to_owned),
@@ -1641,7 +1647,7 @@ impl Session {
     pub fn page_snapshot(&self, page: Option<&str>) -> ResultOf<Arc<RenderSnapshot>> {
         self.project(&self.snapshot(), page)
     }
-    fn project(
+    pub fn project(
         &self,
         snapshot: &Arc<RenderSnapshot>,
         page: Option<&str>,
@@ -1766,26 +1772,41 @@ impl Session {
     }
 
     pub fn write_svg(&self, id: &str, path: &std::path::Path, svg: &str) -> ResultOf<()> {
+        self.write_files(Some(id), [Ok((path.to_owned(), svg.as_bytes()))])
+    }
+
+    /// Stage every output before publishing any. Only the rename phase holds the editor lock.
+    pub fn write_files<B: AsRef<[u8]>>(&self, client: Option<&str>,
+        files: impl IntoIterator<Item = ResultOf<(std::path::PathBuf, B)>>) -> ResultOf<()> {
         use std::io::Write;
-        let epoch = {
+        let epoch = if let Some(id) = client {
             let mut editor = self.editor.lock();
             editor.check_agent(id)?;
             if matches!(&editor.current.state.control, Controller::Agent(a) if a.kind == AgentKind::Acp) {
                 return Err(DispatchError::new(ErrorKind::UserOnly, "Panel exports must be inline"));
             }
-            editor.control_epoch
-        };
+            Some(editor.control_epoch)
+        } else { None };
         let io = |e: std::io::Error| DispatchError::new(ErrorKind::Io, e.to_string());
-        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
-        temp.write_all(svg.as_bytes()).map_err(io)?;
-        temp.as_file().sync_all().map_err(io)?;
-        let mut editor = self.editor.lock();
-        editor.check_agent(id)?;
-        if epoch != editor.control_epoch {
-            return Err(DispatchError::new(ErrorKind::StaleRevision, "export control changed"));
+        let mut staged = Vec::new();
+        for file in files {
+            let (path, bytes) = file?;
+            let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+            let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
+            temp.write_all(bytes.as_ref()).map_err(io)?;
+            temp.as_file().sync_all().map_err(io)?;
+            staged.push((temp.into_temp_path(), path));
         }
-        temp.persist(path).map_err(|e| io(e.error))?;
+        let mut editor = self.editor.lock();
+        if let Some(id) = client {
+            editor.check_agent(id)?;
+            if epoch != Some(editor.control_epoch) {
+                return Err(DispatchError::new(ErrorKind::StaleRevision, "export control changed"));
+            }
+        }
+        for (temp, path) in staged {
+            temp.persist(path).map_err(|e| io(e.error))?;
+        }
         Ok(())
     }
 }

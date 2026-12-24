@@ -1,3 +1,4 @@
+use crate::batch::{Batch as ExportBatch, BatchResult};
 use kyanbasu_core::svg::{ImportSvg, ImportedSvg, ExportedSvg, export_svg as write_svg_xml};
 use base64::prelude::*;
 use kyanbasu_core::{
@@ -279,6 +280,14 @@ impl ServerHandler for Agent {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
+        // Reject panel filesystem requests even if the rest of the arguments cannot decode.
+        if self.connection.kind == AgentKind::Acp
+            && (request.name == "export_batch"
+                || (matches!(request.name.as_ref(), "import_svg" | "export_svg")
+                    && request.arguments.as_ref().is_some_and(|args| args.get("path").is_some_and(|v| !v.is_null()))))
+        {
+            return Ok(user_only(0).into());
+        }
         let call = ToolCallContext::new(self, request, context);
         let response = Self::tool_router().call(call).await?;
         // rmcp 3.16 turns Parameters decoding failures into plain text before the handler runs.
@@ -481,6 +490,13 @@ impl Agent {
             return user_only(0);
         }
         self.run(move |c| c.session.import_svg(Origin::Agent { client: c.client.clone() }, p)).await
+    }
+
+    /// Export node presets at one revision. External controller only.
+    #[tool(output_schema = schema_for_output::<BatchResult>())]
+    async fn export_batch(&self, Parameters(p): Parameters<ExportBatch>) -> CallToolResult {
+        let mut renderer = self.exporter.clone().lock_owned().await;
+        self.run(move |c| crate::batch::export_batch(&c.session, &c.session.snapshot(), Some(&c.client), p, &mut renderer)).await
     }
 
     /// Export the page or a region to SVG. Only external controllers can write a path.

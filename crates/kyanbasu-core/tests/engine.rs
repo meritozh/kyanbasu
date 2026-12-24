@@ -83,6 +83,7 @@ fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
 #[test]
 fn document_commands_keep_the_default_exclusive_control_gate() {
     for c in [
+        cmd(json!({"type":"set_export_presets","id":"a","presets":[]})),
         cmd(json!({"type":"set_effects","id":"a","effects":[]})),
         cmd(json!({"type":"bring_to_front","ids":["a"]})),
         cmd(json!({"type":"bring_forward","ids":["a"]})),
@@ -2467,4 +2468,42 @@ fn effects_are_atomic_validated_and_bound_all_visible_shadows() {
     apply(&s, cmd(json!({"type":"group_nodes","id":"g","ids":["a"]})));
     let illegal = cmd(json!({"type":"set_effects","id":"g","effects":[inner]}));
     assert!(s.dispatch(Origin::Ui, vec![illegal], None).is_err());
+}
+
+#[test]
+fn export_presets_validate_before_publication_and_undo() {
+    let s = Session::new();
+    apply(&s, rect(Some("a")));
+    let original = s.snapshot();
+    let set = |presets: Value| cmd(json!({"type":"set_export_presets","id":"a","presets":presets}));
+    let preset = |id: &str, scale: f32, suffix: &str| json!({"id":id,"format":"svg","scale":scale,"suffix":suffix});
+    let a = preset("a", 0.5, "");
+    apply(&s, set(json!([a, preset("b", 8., "@8x")])));
+    let saved = s.snapshot();
+    assert!(!saved.document.nodes["a"].export_presets[0].outline_text);
+    for invalid in [
+        json!([a,a]), json!([preset("",1.,"")]), json!([preset("a",0.49,"")]),
+        json!([preset("a",8.01,"")]),
+        json!((0..17).map(|i| preset(&i.to_string(),1.,"")).collect::<Vec<_>>()),
+    ].into_iter().chain(["/","\\","..","a\nb"].map(|suffix| json!([preset("a",1.,suffix)]))) {
+        let err = s.dispatch(Origin::Ui, vec![set(invalid)], None).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Validation { path: "export_presets".into() });
+        assert!(Arc::ptr_eq(&saved.document, &s.snapshot().document));
+    }
+    apply(&s, Command::Undo);
+    assert!(Arc::ptr_eq(&original.document.nodes["a"], &s.snapshot().document.nodes["a"]));
+}
+
+#[test]
+fn instance_export_presets_override_and_reset_as_one_list() {
+    let s = component_session();
+    let key = child(&s, "i");
+    let preset = json!({"id":"asset","format":"png","scale":1,"suffix":""});
+    batch(&s, json!([
+        {"type":"set_export_presets","id":key,"presets":[preset]},
+        {"type":"set_export_presets","id":"a","presets":[{"id":"vector","format":"svg","scale":2,"suffix":""}]}
+    ]));
+    assert_eq!(s.node(&key).unwrap().node.export_presets[0].id, "asset");
+    batch(&s, json!([{"type":"reset_overrides","ids":[key],"fields":["export_presets"]}]));
+    assert_eq!(s.node(&key).unwrap().node.export_presets[0].id, "vector");
 }

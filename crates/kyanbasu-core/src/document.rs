@@ -433,7 +433,7 @@ impl Document {
         pending: Option<&TextSpanStyle>,
     ) -> ResultOf<()> {
         let tracked = self.before_command(&cmd)?;
-        if !matches!(cmd, Command::UpdateNode { .. } | Command::SetLayoutGrids { .. } | Command::SetPageGuides { .. } | Command::SetEffects { .. } | Command::EditPaint { .. }
+        if !matches!(cmd, Command::UpdateNode { .. } | Command::SetLayoutGrids { .. } | Command::SetPageGuides { .. } | Command::SetExportPresets { .. } | Command::SetEffects { .. } | Command::EditPaint { .. }
             | Command::FormatText { .. } | Command::EditText { .. } | Command::EditPath { .. } | Command::RotateNodes { .. }
             | Command::FlipNodes { .. } | Command::SetConstraints { .. } | Command::AlignNodes { .. } | Command::DistributeNodes { .. } | Command::SetDocumentName { .. }) {
             self.invalidate_index();
@@ -568,6 +568,12 @@ impl Document {
                 if let Some(before) = before {
                     self.constrain_children(&before, start, ignore_constraints, rev)?;
                 }
+            }
+            Command::SetExportPresets { id, presets } => {
+                self.ancestry(Some(&id))?;
+                let props = &mut self.edit(&id, rev).props;
+                props.export_presets = presets;
+                props.validate()?;
             }
             Command::SetEffects { id, effects } => {
                 self.ancestry(Some(&id))?;

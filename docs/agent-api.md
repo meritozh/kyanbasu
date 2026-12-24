@@ -1,6 +1,6 @@
 # Kyanbasu agent API
 
-The running app serves 19 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
+The running app serves 23 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/tools.rs`,
 `crates/kyanbasu-core/src/{clipboard,command,components,constraints,document_index,image,layout,model,pages,session,snap,snapshot,v7}.rs`. The tool list and the example flows below are
@@ -143,7 +143,8 @@ the reply arrives or the session is torn down (10 s cancellation timeout). A nor
 Stop also preserves the conversation. Send another message to resume. If the panel reports lost
 context, the next message starts a fresh session.
 
-On `kyanbasu_panel`, `save`, `open`, `export_png`, `export_svg`, `import_svg` or `import_image` with a path and any `dispatch` batch containing
+On `kyanbasu_panel`, every `export_batch` call returns `user_only` before filesystem access.
+On this server, `save`, `open`, `export_png`, `export_svg`, `import_svg` or `import_image` with a path and any `dispatch` batch containing
 `save`, `open` or `new_document` fail with `error.kind = "user_only"`. Ask the user to perform the
 action. Inline SVG exchange, PNG export and base64 `import_image` data remain available.
 
@@ -275,7 +276,7 @@ with `stale_revision` if the document revision differs; it applies to any batch.
 ### `undo`, `redo`
 
 No parameters. Return `DispatchOk`. Fail with a `validation` error (`path: "history"`) when the stack is empty.
-Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v7 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1. Version 6 retains its pages. The v7 migration adds empty page `guides` and frame `layout_grids`, clears both flip flags, and sets both constraints to `start`. Background blur, shadow and layer blur migrate in that order with IDs `legacy_bg_blur`, `legacy_shadow` and `legacy_layer_blur`. Instance overrides of any of these fields become one `effects` override. Newer files are rejected.
+Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v8 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1. Version 6 retains its pages. The v7 migration adds empty page `guides` and frame `layout_grids`, clears both flip flags, and sets both constraints to `start`. Background blur, shadow and layer blur migrate in that order with IDs `legacy_bg_blur`, `legacy_shadow` and `legacy_layer_blur`. Instance overrides of any of these fields become one `effects` override. The v8 migration initializes empty text spans and export presets. Newer files are rejected.
 
 ### `get_editor_state`
 
@@ -406,7 +407,7 @@ Kyanbasu --cli call import_image '{"path":"/Users/me/photo.jpg","name":"Photo","
 
 The result is `{image, width, height, node_id}`. Import creates one undoable rectangle with
 one point per pixel and a single image fill. Coordinates default to (0, 0) relative to the
-parent or page root. Each v7 `.kyan` JSON file embeds only the original PNG or JPEG bytes
+parent or page root. Each v8 `.kyan` JSON file embeds only the original PNG or JPEG bytes
 referenced by the saved document as base64 in an `images` table keyed by `sha256:<hex>`.
 Repeated paints share the same entry, while deleted images remain in memory only while
 undo/redo or an active edit references them. Opening the document needs no access to the
@@ -428,6 +429,42 @@ To reuse the image, substitute the returned hash and node ID in this subsequent 
     "effects":[{"id":"glass","kind":"background_blur","blur":{"radius":8}}],"opacity":0.8}}
 ]}
 ```
+
+### `export_batch { jobs: [{ page?, id, preset_ids? }], directory }`
+
+External controllers only. Call `begin_work` first. All jobs use one snapshot revision.
+An omitted page means the active page. Omit `preset_ids` to export every preset in
+node order, or list IDs in the desired order. Supply an existing absolute folder.
+Each filename combines the sanitized node name (fallback node ID), suffix and
+format extension. Use distinct suffixes for multiple scales of the same format.
+Case-insensitive collisions within the batch or with existing directory entries fail before any files are staged.
+Rendering and staging finish before publication. Each file is renamed atomically.
+A filesystem failure during publication can leave earlier renames in place.
+The result is `{ rev, files: [{ path, format, width, height }], warnings }`.
+PNG dimensions are pixels. SVG scales the outer dimensions and keeps its viewBox.
+
+Use `dispatch` with `set_export_presets` to replace the node's `export_presets`
+or pass an empty list to clear it. The whole list is one undoable instance
+override. Each preset requires `id`, `format` (`png` or `svg`), `scale` and
+`suffix`. SVG defaults to semantic text. Set `outline_text: true` for outlines.
+
+```json
+{"commands":[{"type":"set_export_presets","id":"card","presets":[
+  {"id":"retina","format":"png","scale":2,"suffix":"@2x"},
+  {"id":"vector","format":"svg","scale":1,"suffix":""}
+]}]}
+```
+```sh
+Kyanbasu --cli call export_batch '{"jobs":[{"id":"card"}],"directory":"/Users/me/Exports"}'
+```
+
+### `get_text_runs { id }`
+
+Returns `{ id, rev, content, runs }` with effective styles including base-style
+gaps. Use `format_text` in dispatch to overlay a nonempty style on a half-open
+Unicode scalar range whose endpoints are grapheme boundaries. Stored `spans`
+are ordered `{ start, end, style }` entries. Styles accept font attributes,
+`italic`, `underline`, `strikethrough`, spacing, line height and color.
 
 ### `export_png { region, scale, page?, background?, path? }`
 
@@ -473,6 +510,7 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `set_page_background` | `id`, `color?` as `#rrggbbaa`. Omit or pass null to restore `#f5f5f5ff`. |
 | `create_node` | `id?`, `page?`, `parent?` (frame or group, omit for a root), `index?`, `node` (below) |
 | `delete_nodes` | `ids` |
+| `set_export_presets` | `id`, `presets` (complete ordered array) |
 | `set_effects` | `id`, `effects` (complete ordered array) |
 | `update_node` | `id`, `patch` (below), `ignore_constraints?` (default false) |
 | `flip_nodes` | `ids`, `axis` (`horizontal` or `vertical`) |
@@ -480,6 +518,7 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `edit_paint` | `id`, `edit` (one operation below) |
 | `move_nodes` | `ids`, `parent?`, `page?`, `index?`, `preserve_world?` (default true) (reparent and reorder, preserving rotated world geometry) |
 | `rotate_nodes` | `ids`, `by`, `pivot?` (clockwise degrees in y-down space; default is the union world AABB centre) |
+| `format_text` | `id`, `start`, `end`, `style` |
 | `edit_text` | `id`, `start`, `end`, `text` |
 | `begin_text_edit` | `id`, optional `created_empty` (default false) |
 | `end_text_edit` | `commit` boolean |
@@ -820,6 +859,15 @@ For validation failures, inspect `error.kind.validation.path`.
 
 | Path | Meaning |
 |---|---|
+| `export_presets` | More than 16 presets, duplicate ID, ID outside `[A-Za-z0-9_-]{1,64}`, scale outside 0.5–8, or suffix containing a slash, backslash, `..` or control character. |
+| `directory`, `jobs`, `jobs.id`, `jobs.preset_ids` | Missing, relative or parent-traversing folder, empty job list, node absent on the requested page, or empty/unknown preset selection. |
+| `jobs.filename`, `jobs.png` | Duplicate or unsafe output, filename over 255 bytes, or PNG rendering failure. File I/O errors return `io`. |
+| `id`, `range`, `spans`, `style` | Non-text target, invalid grapheme endpoints or empty format range, more than 4096 spans, empty/overlapping/unordered spans, equal adjacent styles, or empty style. |
+| `font_family`, `font_weight`, `font_size`, `line_height`, `letter_spacing`, `color` | Blank family, weight outside 1–1000, nonpositive size or line height, nonfinite metrics or malformed color. |
+| `svg`, `svg.size`, `svg.security`, `svg.root`, `svg.id` | Supply exactly one source, keep UTF-8 within 8 MiB, use safe well-formed XML within node limits, an SVG root and unique XML IDs. |
+| `svg.depth`, `svg.expansion`, `svg.use`, `svg.element`, `svg.parent` | Excess nesting or expansion, cyclic or missing references, unsupported strict-mode element or invalid container. |
+| `svg.length`, `svg.viewBox`, `svg.transform`, `svg.radii`, `svg.path`, `svg.points`, `svg.effects`, `svg.stroke` | Invalid geometry, transform, effect or stroke metadata, missing points or unsupported image stroke. |
+| `svg.node`, `svg.region`, `svg.scale`, `svg.image` | Missing export node, invalid region or padding, invalid SVG scale or missing image in the snapshot. |
 | `version` | Unsupported file version. For “saved by a newer Kyanbasu”, open with a newer build. |
 | `page`, `pages` | Deleting the last page, invalid or colliding page ID, missing destination page without `parent`, explicit `page` conflicting with `parent`'s owning page, or v5 file already containing `pages`. |
 | `name`, `index`, `color` | Trimmed page name outside 1–128 characters, out-of-range page or child insertion index, or invalid `#rrggbbaa` colour. |
