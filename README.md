@@ -5,18 +5,25 @@ and place PNG and JPEG images on a GPU canvas. Ask Claude or Codex to edit the o
 connect an external MCP client.
 The UI and agents share one Rust command layer and undo history. Only one controller can edit at a time.
 
-Status: M1 complete (code at `789b345`, `../acp-universe` at `06f8428`, lockfiles frozen at `7afe402`; headless QA and live macOS GUI verification signed off in [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)).
-Shapes, frames and vector paths (pen tool, point and handle editing, destructive booleans, flatten) with rotation and
-analytic rounded clipping, auto layout (horizontal and vertical flow, wrap, hug/fill/fixed sizing, min/max constraints,
-absolute children, canvas reorder with insertion bar), components and materialized instances (overrides, selective and
-full reset, detach, live-instance delete guard), groups, isolated group, frame and instance opacity, solid, linear and
-radial gradient fills, PNG and JPEG image paints (`fill`, `fit`, `crop`, `tile`), one stroke (dash patterns, caps,
-joins, miter limit), corner radius, opacity, layer blur, masked background blur, one drop shadow (including on paths,
-text and images), text (parley layout, own glyph atlas, inline on-canvas editing and IME sink), single and
-multi-selection, marquee selection, move, rotated resize, reorder, align and distribute, pan, zoom, undo/redo, `.kyan`
-v5 save and open (embedded deduplicated base64 images, with M0 v1, M1a v2, M1b v3 and M1c v4 migration), PNG export
-(with `visual_bounds` node crops). See [docs/architecture.md](docs/architecture.md) and
-[docs/m1-architecture.md](docs/m1-architecture.md) for scope and non-goals.
+Status: M1 complete and live-verified (`789b345`, [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md));
+M2a complete under headless QA (`19c70cd`, `../acp-universe` at `06f8428`, lockfiles frozen at `7afe402`; live macOS GUI
+checks deferred to [docs/reviews/m2-deferred-live-verify.md](docs/reviews/m2-deferred-live-verify.md)).
+Multi-page documents (ordered pages, per-page backgrounds, cross-page components and live-instance page-delete guard,
+global undo/redo with page reveal), shapes, frames and vector paths (pen tool, point and handle editing, destructive
+booleans, flatten) with rotation and analytic rounded clipping, auto layout (horizontal and vertical flow, wrap,
+hug/fill/fixed sizing, min/max constraints, absolute children, canvas reorder with insertion bar), components and
+materialized instances (indexed incremental sync, overrides, selective and full reset, detach, live-instance delete
+guard), groups, isolated group, frame and instance opacity, solid, linear and radial gradient fills, PNG and JPEG image
+paints (`fill`, `fit`, `crop`, `tile`) with off-thread ticketed decode, one stroke (dash patterns, caps, joins, miter
+limit), corner radius, opacity, layer blur, masked background blur, one drop shadow (including on paths, text and
+images), text (parley layout, own glyph atlas, inline on-canvas editing and IME sink), single and multi-selection,
+marquee selection, move, rotated resize, sibling Z-order (`Bring to Front` / `Bring Forward` / `Send Backward` /
+`Send to Back`), align and distribute, `KYAN/1` clipboard copy/cut/paste (embedded images, cross-document instance
+auto-detach, plain-text `AutoWidth` paste), clipboard image paste and Finder PNG/JPEG drag-drop, right-click canvas
+context menu, pan, zoom, undo/redo, `.kyan` v6 save and open (embedded deduplicated base64 images, migrating M0 v1
+through M1d v5), and PNG export (with `visual_bounds` node crops). See [docs/architecture.md](docs/architecture.md),
+[docs/m1-architecture.md](docs/m1-architecture.md) and [docs/m2-architecture.md](docs/m2-architecture.md) for scope and
+non-goals.
 
 - App shell (toolbar, layers panel, inspector): TSX with [nsh](https://nsh.dev) 0.10.1.
 - Core, renderer, agent server: Rust. The canvas is an nsh `gpuView` drawn with wgpu 30 over Metal.
@@ -105,13 +112,13 @@ app="$PWD/target/apple-ship/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu"
 nsh.json  nsh.lock  apple-ship.toml  packaging/   nsh app manifest, lock, signing config
 App.tsx  App.test.tsx  DESIGN.md                  shell root, headless tests, shell design notes
 src/panels/{Toolbar,Layers,Inspector,Agent}.tsx   UI panels
-src/store/{editor,inline,menu}.ts  src/ui/        signal wiring, inline text event coalescing, File/Edit/Insert/Arrange menus, controls and icons
-crates/kyanbasu-core/     document model, Command, Session (the only mutation path), undo, hit-test, tool machine, auto layout, components, file I/O, images, text layout
+src/store/{editor,inline,menu,focus,context_menu}.ts  src/ui/  signals, inline text coalescing, focus-aware menus, context menu, controls and icons
+crates/kyanbasu-core/     document model, pages, Command, Session (the only mutation path), undo, hit-test, tool machine, auto layout, indexed components, KYAN/1 clipboard, file I/O, images, text layout
 crates/kyanbasu-render/   wgpu scene renderer (SDF, lyon 4x MSAA paths, effect layers, mipmapped images), glyph atlas (swash + etagere), offscreen PNG export
 crates/kyanbasu-agent/    MCP server on a Unix socket, stdio bridge, CLI client
 crates/kyanbasu-acp/      agent panel client, SDK connection lifecycle, permissions and transcript
 ext/kyanbasu-native/      nsh native module: Canvas component, `Kyanbasu` TSX module, --mcp / --cli entry
-docs/                     architecture.md, m1-architecture.md, agent-api.md, agent-panel.md, reviews/, research/
+docs/                     architecture.md, m1-architecture.md, m2-architecture.md, agent-api.md, agent-panel.md, reviews/, research/
 ```
 
 `crates/*` is one Cargo workspace; `ext/kyanbasu-native` has its own workspace and lockfile and links the crates by
@@ -127,23 +134,30 @@ double-click a text node to edit text inline on the canvas (`Esc` reverts, click
 edit `Content` in the inspector when idle. Drag empty canvas (or ≥ 2 pt on an unselected root frame with children) to
 marquee-select (`Shift` adds). Drag outside a selection corner to rotate (`Shift` snaps to 15°). `Cmd+G` groups,
 `Shift+Cmd+G` ungroups, double-click enters a group one level and `Cmd+click` selects the deepest node. On the canvas,
-`Cmd+A` selects siblings or roots, `Alt+A/H/D/W/V/S` aligns left/center/right/top/middle/bottom, and `Alt+Shift+H/V`
-distributes horizontally or vertically. `Delete` removes the selection, arrows nudge 1 pt (10 with Shift), `Esc`
-cancels a drag, hold `Space` to pan. Scroll pans; Cmd + scroll or pinch zooms. Undo, redo, open, save, image import (`Insert -> Image…`), boolean
-(`Union`, `Subtract`, `Intersect`, `Exclude`), `Flatten`, effects (`Layer Blur`, `Background Blur`, `Drop shadow`) and
-arrange actions are in the File, Edit, Insert and Arrange menus and the inspector.
+`Cmd+A` selects siblings or roots, `Cmd+X` / `Cmd+C` / `Cmd+V` / `Cmd+D` cut, copy, paste and duplicate on the canvas
+(nodes with embedded images, local PNG/JPEG files, clipboard images or plain text, while focused text inputs keep native
+editing), `Opt+Cmd+]` / `Cmd+]` / `Cmd+[` / `Opt+Cmd+[` reorder siblings in Z-order, `Alt+A/H/D/W/V/S` aligns
+left/center/right/top/middle/bottom, and `Alt+Shift+H/V` distributes horizontally or vertically. Drop PNG or JPEG files
+from Finder onto the canvas to place them at the pointer, or right-click the canvas for `Paste Here`, `Z-Order`, group
+and component actions. `Delete` removes the selection, arrows nudge 1 pt (10 with Shift), `Esc` cancels a drag, hold
+`Space` to pan. Scroll pans; Cmd + scroll or pinch zooms. Undo, redo, open, save, image import (`Insert -> Image…`),
+boolean (`Union`, `Subtract`, `Intersect`, `Exclude`), `Flatten`, effects (`Layer Blur`, `Background Blur`,
+`Drop shadow`) and arrange actions are in the File, Edit, Insert and Arrange menus and the inspector.
 
-In the Inspector, add or remove **Auto Layout** on a frame (direction, gap, padding, primary and counter alignment
+Use **Pages** above Layers to switch, add, double-click (or click Rename) to rename, reorder, duplicate or delete pages.
+With nothing selected, edit the active page's **Background** colour in the Inspector.
+
+In the Inspector, add or remove **Auto Layout** on a frame or instance (direction, gap, padding, primary and counter alignment
 including space-between, wrap and counter gap) and set child sizing (`Fixed`, `Hug`, `Fill`), `Auto` or `Absolute`
 positioning, and min/max width and height limits. Drag an in-flow child on the canvas to preview the accent insertion
-bar and reorder on release, or drag outside the frame to move it to the document root with its world orientation
+bar and reorder on release, or drag outside the frame to move it to the page root with its world orientation
 preserved (`Esc` cancels).
 
-Use **Insert → Create Component** (`Opt+Cmd+K`, nsh `alt+cmd+k`) to promote a frame or wrap selected layers.
+Use **Insert → Create Component** (`Opt+Cmd+K`, nsh `alt+cmd+k`) to promote a frame or standalone instance, or wrap selected layers.
 Edit the main's Description in the Inspector. **Insert → Create Instance** uses the selected main, or click
-**Insert** beside any main in the Components list below Layers to place a copy at the viewport center.
-The Insert menu also offers **Go to Main Component**, **Reset Overrides** for the selected instance or subtree,
+**Insert** beside any main (with its page badge) in the Components list below Layers to place a copy at the viewport center.
+The Insert and context menus also offer **Go to Main Component**, **Reset Overrides** for the selected instance or subtree,
 and **Detach Instance** for an instance root. The Inspector can detach the owning instance from a descendant.
-Go to Main remains available while an agent controls editing.
+Same-page Go to Main and context Copy remain available while an agent controls editing; cross-page Go to Main switches pages and therefore requires edit control.
 
 The app opens with a demo frame, "Dusk".

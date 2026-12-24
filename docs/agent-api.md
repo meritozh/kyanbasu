@@ -3,7 +3,7 @@
 The running app serves 18 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/tools.rs`,
-`crates/kyanbasu-core/src/{command,components,image,layout,model,snapshot,session}.rs`. The tool list and the example flows below are
+`crates/kyanbasu-core/src/{clipboard,command,components,document_index,image,layout,model,pages,session,snapshot}.rs`. The tool list and the example flows below are
 exercised by `crates/kyanbasu-agent/tests/e2e.rs`.
 
 ## Connect
@@ -221,8 +221,12 @@ Read-only. Returns `{ fragment }` without accessing the OS clipboard or requirin
 The string starts with `KYAN/1 ` followed by JSON containing `format: "kyanbasu.fragment"`,
 `version: 1`, `source_doc`, world-space `origin`, painter-ordered `roots`, flat `nodes` and
 an `images` map from SHA-256 identifiers to base64 PNG/JPEG bytes. Selected descendants
-of another selected node appear only once. The full UTF-8 string is limited to 8 MiB
-and the fragment to 10,000 nodes. Pass the string unchanged to `paste_nodes`.
+of another selected node appear only once. Copying a materialized nested `instance`
+without its outer owning `instance` (directly or inside a copied container) re-roots its
+descendants' `source` links to its own component subtree and merges ancestor instance
+overrides onto the copied instance so pasted copies keep all overrides and stay live.
+The full UTF-8 string is limited to 8 MiB and the fragment to 10,000 nodes. Pass the
+string unchanged to `paste_nodes`.
 
 ### `dispatch { commands, expected_rev?, label? }`
 
@@ -255,20 +259,6 @@ with `stale_revision` if the document revision differs; it applies to any batch.
 
 No parameters. Return `DispatchOk`. Fail with a `validation` error (`path: "history"`) when the stack is empty.
 Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v6 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1.
-
-**`paste_nodes { fragment, page?, parent?, at?, offset? }`** requires control. It allocates
-fresh IDs, selects the pasted roots on the destination page and supports undo. Supply
-`at: {x, y}` to place the group’s top-left world bound, or `offset: {x, y}` to translate
-from its original position. With neither, same-page copies advance by 16 points per
-axis per paste. Other pages and documents use the viewport center. Instances reconnect
-to a copied main or an existing same-document main. Otherwise they become editable
-frames with resolved appearance. Nested instances under a detached instance also
-become frames, even if their mains were copied. Each conversion adds one to `detached_count`.
-If only the inner main is missing, the resulting frame and its children still follow
-the copied outer main, preserving overrides on the outer instance.
-Invalid trees, depth above 48, malformed data or image hash mismatches reject the batch.
-
-For `create_node`, `create_instance`, `move_nodes`, `paste_nodes` and `import_image`, an omitted parent targets the specified page or the active page. A parent implies its own page. An explicit conflicting page fails validation. Instance links stay live across pages. Use `dispatch` for page commands, including from `--cli call dispatch`.
 
 ### `get_editor_state`
 
@@ -406,7 +396,6 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 
 | Command | Parameters |
 |---|---|
-| `set_active_page` | `id`. Controller only. Saves and restores camera, selection and expanded layers for this session. Commits idle text, rejects gestures and IME composition with `busy`. No undo entry. |
 | `create_page` | `id?`, `name?`, `index?` (default end), `background?`. Returns the page ID in `created_ids`. Switch explicitly. |
 | `rename_page` | `id`, `name` (1–128 characters after trimming) |
 | `reorder_page` | `id`, `index` (zero-based after removal) |
@@ -433,9 +422,14 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `create_instance` | `component`, `page?`, `parent?`, `index?`, `x`, `y`, `id?`, `name?` |
 | `detach_instance` | `ids` of instance roots |
 | `reset_overrides` | `ids` of instances or descendants, `fields?` |
+| `paste_nodes` | `fragment`, `page?`, `parent?`, `at?`, `offset?` (below) |
 | `duplicate_nodes` | `ids` |
 | `bring_to_front`, `bring_forward`, `send_backward`, `send_to_back` | Required nonempty `ids`. Reorder top-level targets within each parent or page in paint order, preserving relative order. Forward/backward move each selected run by one unselected sibling. Front/back move to the end/start. Locked targets or ancestors reject the batch. Requires control and supports undo. |
 | `set_document_name` | `name` |
+
+For `create_node`, `create_instance`, `move_nodes`, `paste_nodes` and `import_image`, an omitted `parent` targets the specified `page` or the active page. A `parent` implies its own page; an explicit conflicting `page` fails validation at `page`. Instance links stay live across pages. Use `dispatch` for page commands, including from `--cli call dispatch`.
+
+**`paste_nodes`** requires control, allocates fresh IDs, selects the pasted roots on the destination page and supports undo. Supply `at: {x, y}` to place the group's top-left world bound, or `offset: {x, y}` to translate from its original position. With neither, same-page copies advance by 16 points per axis per paste, while other pages and documents center in the destination page's viewport. Instances reconnect to a copied main or an existing same-document main; otherwise they detach into editable frames with resolved appearance. Nested instances under a detached outer instance also freeze into frames even if their mains were copied. Each conversion adds one to `detached_count`. If an outer main and its instance are pasted without an inner main, the inner instance becomes a frame whose remapped `source` links stay attached to the copied outer main so outer-main edits still propagate while outer overrides survive. Invalid trees, depth above 48, malformed data or image hash mismatches reject the batch.
 
 **`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true, optional `layout`; `component` is read back on mains and created with `create_component`) |
 `group` (read back only, create with `group_nodes`) | `instance` (read back only, create with `create_instance`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
@@ -628,6 +622,7 @@ Example dispatch batch
 
 | Command | Parameters |
 |---|---|
+| `set_active_page` | `id`. Controller only (rejected for viewers during agent control). Saves and restores camera, selection and expanded layers for this session. Commits idle text, rejects open gestures and IME composition with `busy`. |
 | `set_selection` | `ids`, `mode?` (`replace` default, `add`, `toggle`) |
 | `set_text_selection` | `anchor`, `caret` |
 | `set_composition` | `composition` as `{"text":"に","cursor":1}` or `null` |
@@ -688,7 +683,7 @@ failure such as `stale_revision`. Match on `error.kind` and read `error.message`
 | `{"agent_working":{"agent":{"id":"mcp-1","name":"example","kind":"external"}}}` | another agent controls the editor |
 | `"stopped_by_user"` | stop and wait for the user's instruction before resuming |
 | `"user_only"` | ask the user to perform the file or document lifecycle action |
-| `"stale_revision"` | `expected_rev` differs from the current revision |
+| `"stale_revision"` | `expected_rev` differs from the current revision, or an async image/drop ticket's page, document generation, control epoch or fill-replacement target changed before commit |
 | `{"busy":{"gesture_label":"Inspector"}}` | an open gesture blocks the command |
 | `"no_active_gesture"` | commit without an owned gesture, including after cancellation, or cancel with no open gesture |
 | `"io"` | file open/save failure |
@@ -700,6 +695,9 @@ For validation failures, inspect `error.kind.validation.path`.
 | Path | Meaning |
 |---|---|
 | `version` | Unsupported file version. For “saved by a newer Kyanbasu”, open with a newer build. |
+| `page`, `pages` | Deleting the last page, invalid or colliding page ID, missing destination page without `parent`, explicit `page` conflicting with `parent`'s owning page, or v5 file already containing `pages`. |
+| `name`, `index`, `color` | Trimmed page name outside 1–128 characters, out-of-range page or child insertion index, or invalid `#rrggbbaa` colour. |
+| `fragment`, `fragment.size`, `fragment.nodes`, `fragment.id`, `fragment.origin`, `fragment.images`, `fragment.hash` | Missing `KYAN/1 ` prefix or invalid fragment header/JSON (`fragment`), fragment exceeding 8 MiB UTF-8 (`fragment.size`), empty roots or > 10,000 nodes (`fragment.nodes`), duplicate fragment node IDs (`fragment.id`), `origin` mismatching root world bounds (`fragment.origin`), unreferenced or missing embedded image map entries (`fragment.images`), or image bytes mismatching their `sha256:<hex>` key (`fragment.hash`). |
 | `group` | Groups cannot have fills, stroke, shadow, background blur or nonzero corner radii. |
 | `layer_blur`, `background_blur` | Radius must be finite and in 0–256. |
 | `image`, `image.hash` | Invalid image reference, missing blob or embedded bytes that do not match their hash. |

@@ -6,7 +6,7 @@ Keep rows unchecked until every subcheck passes on the real AppKit/Metal window.
 
 ## M2a — Foundation, pages and desktop editing, schema v6
 
-Headless coverage lives in `App.test.tsx`, the core engine and MCP tests. All live rows remain pending.
+Headless baseline (`93e6c94..19c70cd`, `nsh 0.10.1`, `rustc 1.100.1`, lockfiles byte-identical to `7afe402`): `cargo test --workspace --locked` 199 `#[test]` cases + `kyanbasu-acp` `client` process (38 `kyanbasu-render` tests including 37 offscreen Metal pixel tests, 18-tool MCP `agent_e2e`), native `cargo test --locked` 4/4, `nsh check` clean, `nsh test` 40/40 TSX (`App.test.tsx` 38, `tests/ImeProbe.test.tsx` 2), and `--release` `components_10k` `normalize` median `55.083 µs` (`Scene::build` `1.70025 ms`). `apple-ship dev` and `cua-driver` were not run during M2a; all live AppKit/Metal rows below remain pending.
 
 ### M2a-7 desktop acceptance
 - [ ] On a disposable copy of `m1d-v5.kyan`, open through File, Save As, inspect schema v6 and reopen. Verify the original fixture is unchanged.
@@ -29,7 +29,7 @@ Headless coverage lives in `App.test.tsx`, the core engine and MCP tests. All li
 - [ ] Collapse and expand Pages, add a page, double-click its name, check focus, Escape, Return and blur. Reorder and duplicate, edit Background, verify page badges and the blocked deletion message. Check the cross-page Go to Main tooltip during agent control and same-page navigation.
 - [ ] Switch pages at unchanged revision. Check background, layers, per-page camera, selection and expansion, idle text commit, IME and gesture refusal. Confirm viewer switching is blocked during agent control.
 - [ ] Edit a main on another page, verify live copies, duplicate internal and external links, try deleting a referenced main page, then detach and delete. Check nearest survivor and global undo/redo navigation.
-- [ ] Copy a selection with an image and an overridden instance. Verify repeated Cmd+V offsets, cross-page centering, cross-document detach, paired main links with a rotated instance preceding its main, nested overrides under a detached outer instance, undo/redo and failed Cut safety. Paste an outer main and its instance without the inner main in both stacking orders across documents. Check that an overridden width survives while height follows edits to the pasted main.
+- [ ] Copy a selection with an image and an overridden instance. Verify repeated Cmd+V offsets, cross-page centering, cross-document detach, paired main links with a rotated instance preceding its main, nested overrides under a detached outer instance, undo/redo and failed Cut safety. Paste an outer main and its instance without the inner main in both stacking orders across documents, and copy a nested instance directly (and inside a wrapper frame) from an outer instance to verify both outer-main and outer-instance overrides survive while unoverridden main edits propagate.
 - [ ] Verify native Cmd+X/C/V in inline text, Inspector, page rename and agent input, then canvas shortcuts on blur. Check plain text creates AutoWidth text.
 - [ ] Copy PNG/JPEG files in Finder and verify the actual pictures paste instead of TIFF icons. Check image-only clipboard data and Finder drops.
 - [ ] Check focus-sensitive Edit actions, context menus, stacking order, undo and exclusive agent control.
