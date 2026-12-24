@@ -281,7 +281,7 @@ function Fill(props: { index: number }) {
     <View class="gap-2">
       <Choices options={["None", "Solid", "Linear", "Radial"]} value={mode()} onChoose={choose} />
       <Action label={mode() === "Image" ? "Replace Image…" : "Image…"} disabled={!canEdit()}
-        onPress={() => chooseImage(props.index)} />
+        onPress={() => void chooseImage(props.index)} />
       <If when={mode() === "Image"}>
         <Text class="text-xs text-muted-foreground">Scale Mode</Text>
         <Choices options={["Fill", "Fit", "Crop", "Tile"]} value={common((n) => title(image(n)?.scale_mode))}

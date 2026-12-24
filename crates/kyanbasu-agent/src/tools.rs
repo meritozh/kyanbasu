@@ -322,12 +322,15 @@ impl Agent {
             return user_only(0);
         }
         self.run(move |c| {
-            c.session.import_image(
+            let mut ticket = c.session.image_ticket(
                 Origin::Agent {
                     client: c.client.clone(),
                 },
                 p,
-            )
+                None,
+            )?;
+            let prepared = ticket.prepare()?;
+            c.session.commit_prepared_image(ticket, prepared)
         })
         .await
     }

@@ -88,7 +88,7 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
       {
         label: "Insert",
         submenu: [
-          { label: "Image…", disabled: !canEdit(), onSelect: () => chooseImage() },
+          { label: "Image…", disabled: !canEdit(), onSelect: () => void chooseImage() },
           { type: "separator" },
           { label: "Create Component", shortcut: "alt+cmd+k", disabled: !canEdit() || !eligibleComponent(), onSelect: createComponent },
           { label: "Create Instance", disabled: !canEdit() || !selectedMain(), onSelect: () => createInstance() },

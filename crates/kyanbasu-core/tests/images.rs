@@ -335,3 +335,125 @@ fn m1d_v5_opens_and_roundtrips_node_by_node() {
         assert_eq!(node, &after.document.nodes[id], "{id}");
     }
 }
+
+fn image_agent() -> AgentRef {
+    AgentRef {
+        id: "worker".into(),
+        name: "Image worker".into(),
+        kind: AgentKind::External,
+    }
+}
+
+#[test]
+fn stop_and_save_between_decode_and_commit_cannot_publish_or_prune_a_pending_blob() {
+    use std::sync::Barrier;
+    let s = Session::new();
+    s.acquire(image_agent()).unwrap();
+    let mut ticket = s
+        .image_ticket(
+            Origin::Agent {
+                client: image_agent().id,
+            },
+            ImportImage {
+                path: Some("tests/fixtures/red.jpg".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let barrier = Barrier::new(2);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stopped.kyan");
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let prepared = ticket.prepare().unwrap();
+            let hash = prepared.hash.clone();
+            barrier.wait();
+            barrier.wait();
+            assert!(s.commit_prepared_image(ticket, prepared).is_err());
+            assert!(s.images().get(&hash).is_none());
+        });
+        barrier.wait();
+        let hash = ImageStore::prepare(JPEG.to_vec()).unwrap().hash;
+        let pending = s.images().get(&hash);
+        s.revoke().unwrap();
+        run(&s, json!({"type":"save","path":path})).unwrap();
+        barrier.wait();
+        worker.join().unwrap();
+        assert!(pending.is_none());
+    });
+    assert!(s.snapshot().document.nodes.is_empty());
+}
+
+#[test]
+fn image_tickets_reject_new_open_control_round_trip_and_invalid_parent_without_leaks() {
+    let s = Session::new();
+    for case in ["new", "open", "transfer", "parent"] {
+        let input = ImportImage {
+            parent: (case == "parent").then(|| "missing".into()),
+            ..Default::default()
+        };
+        let ticket = s.image_ticket(Origin::Ui, input, None).unwrap();
+        let prepared = ImageStore::prepare(png(7)).unwrap();
+        let hash = prepared.hash.clone();
+        match case {
+            "new" => {
+                run(&s, json!({"type":"new_document"})).unwrap();
+            }
+            "open" => {
+                run(
+                    &s,
+                    json!({"type":"open","path":"tests/fixtures/m1b-v3.kyan"}),
+                )
+                .unwrap();
+            }
+            "transfer" => {
+                s.acquire(image_agent()).unwrap();
+                s.release("worker").unwrap();
+            }
+            _ => {}
+        }
+        let before = s.snapshot();
+        let err = s.commit_prepared_image(ticket, prepared).unwrap_err();
+        if case != "parent" {
+            assert_eq!(err.kind, ErrorKind::StaleRevision);
+        }
+        assert_eq!(before.seq, s.snapshot().seq);
+        assert!(s.images().get(&hash).is_none());
+    }
+}
+
+#[test]
+fn replacement_rechecks_the_selection_and_fill_revision() {
+    let s = Session::new();
+    let id = s
+        .import_image(
+            Origin::Ui,
+            ImportImage {
+                path: Some("tests/fixtures/red.jpg".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .node_id;
+    for command in [
+        json!({"type":"update_node","id":id,"patch":{"fills":[]}}),
+        json!({"type":"set_selection","ids":[]}),
+    ] {
+        let ticket = s
+            .image_ticket(
+                Origin::Ui,
+                ImportImage::default(),
+                Some((vec![id.clone()], 0)),
+            )
+            .unwrap();
+        let prepared = ImageStore::prepare(png(2)).unwrap();
+        let hash = prepared.hash.clone();
+        run(&s, command).unwrap();
+        assert_eq!(
+            s.commit_prepared_image(ticket, prepared).unwrap_err().kind,
+            ErrorKind::StaleRevision
+        );
+        assert!(s.images().get(&hash).is_none());
+    }
+}

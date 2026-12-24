@@ -58,7 +58,44 @@ pub struct Session {
     fonts: Arc<FontRegistry>,
     images: Arc<ImageStore>,
 }
+pub struct ImageTicket {
+    origin: Origin,
+    input: ImportImage,
+    replace: Option<(Vec<NodeId>, usize)>,
+    expected_generation: u64,
+    control_epoch: u64,
+    expected_rev: u64,
+}
+
+impl ImageTicket {
+    pub fn prepare(&mut self) -> ResultOf<PreparedImage> {
+        use std::io::Read;
+        // Bound the read even if the file grows. Dispatch rechecks control after decoding.
+        let bytes = match (self.input.data.take(), self.input.path.take()) {
+            (Some(text), None) => image_bytes(&text)?,
+            (None, Some(path)) => {
+                let mut bytes = Vec::new();
+                std::fs::File::open(path)
+                    .and_then(|file| {
+                        file.take(MAX_IMAGE_BYTES as u64 + 1)
+                            .read_to_end(&mut bytes)
+                    })
+                    .map_err(|e| DispatchError::new(ErrorKind::Io, e.to_string()))?;
+                bytes
+            }
+            _ => {
+                return Err(DispatchError::invalid(
+                    "image",
+                    "supply exactly one of data or path",
+                ));
+            }
+        };
+        ImageStore::prepare(bytes)
+    }
+}
+
 enum PreparedFile {
+    Image(PreparedImage),
     Open {
         doc: Document,
         path: std::path::PathBuf,
@@ -69,6 +106,7 @@ enum PreparedFile {
     },
 }
 struct Editor {
+    control_epoch: u64,
     current: Draft,
     undo: Vec<Entry>,
     redo: Vec<Entry>,
@@ -317,6 +355,7 @@ impl Session {
         Self {
             editor: Mutex::new(Editor {
                 current: draft,
+                control_epoch: 0,
                 undo: vec![],
                 redo: vec![],
                 log: VecDeque::new(),
@@ -399,83 +438,154 @@ impl Session {
             Scene::build(doc, &mut self.text.lock(), &self.fonts, &self.images)
         }
     }
-    /// Prepare an image for a subsequent fill update without creating a node.
-    pub fn load_image(
+    pub fn image_ticket(
         &self,
-        origin: &Origin,
-        data: Option<String>,
-        path: Option<std::path::PathBuf>,
-    ) -> ResultOf<String> {
-        use std::io::Read;
-        {
-            let mut editor = self.editor.lock();
-            if let Origin::Agent { client } = origin {
-                editor.check_agent(client)?;
-                if path.is_some()
-                    && let Controller::Agent(agent) = &editor.current.state.control
-                    && agent.kind == AgentKind::Acp
-                {
-                    return Err(DispatchError::new(
-                        ErrorKind::UserOnly,
-                        "Panel imports require data",
-                    ));
-                }
-            } else if let Controller::Agent(agent) = &editor.current.state.control {
-                return Err(agent_working(agent));
-            }
-        }
-        // Bound the read even if the file grows. Dispatch rechecks control after decoding.
-        let bytes = match (data, path) {
-            (Some(text), None) => image_bytes(&text)?,
-            (None, Some(path)) => {
-                let mut bytes = Vec::new();
-                std::fs::File::open(path)
-                    .and_then(|file| {
-                        file.take(MAX_IMAGE_BYTES as u64 + 1)
-                            .read_to_end(&mut bytes)
-                    })
-                    .map_err(|e| DispatchError::new(ErrorKind::Io, e.to_string()))?;
-                bytes
-            }
-            _ => {
-                return Err(DispatchError::invalid(
-                    "image",
-                    "supply exactly one of data or path",
+        origin: Origin,
+        input: ImportImage,
+        replace: Option<(Vec<NodeId>, usize)>,
+    ) -> ResultOf<ImageTicket> {
+        let mut editor = self.editor.lock();
+        if let Origin::Agent { client } = &origin {
+            editor.check_agent(client)?;
+            if input.path.is_some()
+                && let Controller::Agent(agent) = &editor.current.state.control
+                && agent.kind == AgentKind::Acp
+            {
+                return Err(DispatchError::new(
+                    ErrorKind::UserOnly,
+                    "Panel imports require data",
                 ));
             }
-        };
-        self.images.insert(bytes)
+        } else if let Controller::Agent(agent) = &editor.current.state.control {
+            return Err(agent_working(agent));
+        }
+        let current = &editor.current;
+        if let Some((ids, _)) = &replace {
+            require(
+                !ids.is_empty() && *ids == current.state.selection,
+                "selection",
+            )?;
+        }
+        Ok(ImageTicket {
+            origin,
+            input,
+            replace,
+            expected_generation: current.meta.generation,
+            control_epoch: editor.control_epoch,
+            expected_rev: self.published.load().rev,
+        })
     }
 
     pub fn import_image(&self, origin: Origin, input: ImportImage) -> ResultOf<ImportedImage> {
-        let image = self.load_image(&origin, input.data, input.path)?;
-        let data = self.images.get(&image).expect("just inserted");
-        let (width, height) = (data.width, data.height);
-        let create = Command::CreateNode {
-            id: None,
-            parent: input.parent,
-            index: None,
-            node: NodeInit {
-                name: input.name.unwrap_or_default(),
-                x: input.x.unwrap_or_default(),
-                y: input.y.unwrap_or_default(),
-                width: width.into(),
-                height: height.into(),
-                fills: vec![Paint::Image {
-                    image: image.clone(),
-                    scale_mode: ImageScaleMode::Fill,
-                    transform: None,
-                    opacity: 1.,
-                }],
-                ..Default::default()
-            },
+        let mut ticket = self.image_ticket(origin, input, None)?;
+        let prepared = ticket.prepare()?;
+        self.commit_prepared_image(ticket, prepared)
+    }
+
+    pub fn commit_prepared_image(
+        &self,
+        ticket: ImageTicket,
+        prepared: PreparedImage,
+    ) -> ResultOf<ImportedImage> {
+        let ImageTicket {
+            origin,
+            input,
+            replace,
+            expected_generation,
+            control_epoch,
+            expected_rev,
+        } = ticket;
+        let image = prepared.hash.clone();
+        let (width, height) = (prepared.data.width, prepared.data.height);
+        let paint = Paint::Image {
+            image: image.clone(),
+            scale_mode: ImageScaleMode::Fill,
+            transform: None,
+            opacity: 1.,
         };
-        let result = self.dispatch(origin, vec![create], None)?;
-        Ok(ImportedImage {
-            image,
-            width,
-            height,
-            node_id: result.created_ids[0].clone(),
+        self.with_editor(|editor| {
+            // Preserve Stop notification semantics even if the epoch also changed.
+            if let Origin::Agent { client } = &origin {
+                editor.check_agent(client)?;
+            }
+            let stale = || DispatchError::new(ErrorKind::StaleRevision, "image target changed");
+            if editor.current.meta.generation != expected_generation
+                || editor.control_epoch != control_epoch
+            {
+                return Err(stale());
+            }
+            let mut cmds = Vec::new();
+            let target = if let Some((ids, index)) = replace {
+                if ids != editor.current.state.selection
+                    || self.published.load().rev != expected_rev
+                {
+                    return Err(stale());
+                }
+                for id in &ids {
+                    let mut fills = editor
+                        .current
+                        .version
+                        .doc
+                        .nodes
+                        .get(id)
+                        .ok_or_else(stale)?
+                        .fills
+                        .clone();
+                    let len = fills.len();
+                    match fills.get_mut(index) {
+                        Some(Paint::Image { image: hash, .. }) => *hash = image.clone(),
+                        Some(fill) => *fill = paint.clone(),
+                        None if index == len => fills.push(paint.clone()),
+                        None => return Err(stale()),
+                    }
+                    cmds.push(Command::UpdateNode {
+                        id: id.clone(),
+                        patch: NodePatch {
+                            fills: Some(fills),
+                            ..Default::default()
+                        },
+                    });
+                }
+                Some(ids[0].clone())
+            } else {
+                let id = matches!(origin, Origin::Ui).then(|| uuid::Uuid::new_v4().to_string());
+                cmds.push(Command::CreateNode {
+                    id: id.clone(),
+                    parent: input.parent,
+                    index: None,
+                    node: NodeInit {
+                        name: input.name.unwrap_or_default(),
+                        x: input.x.unwrap_or_default(),
+                        y: input.y.unwrap_or_default(),
+                        width: width.into(),
+                        height: height.into(),
+                        fills: vec![paint],
+                        ..Default::default()
+                    },
+                });
+                if let Some(id) = id {
+                    cmds.push(Command::SetSelection {
+                        ids: vec![id],
+                        mode: Default::default(),
+                    });
+                }
+                None
+            };
+            self.check_gate(editor, &origin, &cmds)?;
+            let result = self.apply_locked_prepared(
+                editor,
+                origin,
+                cmds,
+                None,
+                None,
+                Some(PreparedFile::Image(prepared)),
+            )?;
+            Ok(ImportedImage {
+                image,
+                width,
+                height,
+                node_id: target.unwrap_or_else(|| result.created_ids[0].clone()),
+            })
         })
     }
 
@@ -1120,7 +1230,18 @@ impl Session {
         }
         if rebuild {
             draft.version.doc.validate().map_err(|e| e.at(count - 1))?;
-            self.images.validate(&draft.version.doc).map_err(|e| e.at(count - 1))?;
+            // Validate against the staged blob. Install only after all fallible
+            // dispatch checks, before scene construction and publication.
+            let pending = match &prepared {
+                Some(PreparedFile::Image(image)) => Some(&image.hash),
+                _ => None,
+            };
+            self.images
+                .validate(&draft.version.doc, pending)
+                .map_err(|e| e.at(count - 1))?;
+            if let Some(PreparedFile::Image(image)) = prepared {
+                self.images.install(image);
+            }
             draft.prune();
         }
         draft
@@ -1179,6 +1300,9 @@ impl Session {
                 created_ids: created,
                 changed_ids: ids,
             });
+        }
+        if draft.state.control != previous.state.control {
+            editor.control_epoch += 1;
         }
         if absorb_creation {
             editor.undo.pop();

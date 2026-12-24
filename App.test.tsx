@@ -566,14 +566,14 @@ test("Insert Image creates and selects an undoable rectangle", async () => {
   await app.waitFor("editable 0");
 });
 
-test("image replacement keeps scale and opacity, undoes and respects control", async () => {
+test("async image import and replacement preserve scale, opacity, undo and control", async () => {
   const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 1600 });
   dispatch({ type: "new_document" });
   const path = (await Kyanbasu.pickImagePath())!;
-  const id = Kyanbasu.importImage(path.replace("quadrants.png", "red.jpg"));
+  const id = await Kyanbasu.importImage(path.replace("quadrants.png", "red.jpg"));
   const paint = () => node(id).fills[0] as ImagePaint;
   const original = paint().image;
-  dispatch({ type: "set_selection", ids: [id] });
+  const quadrantsHash = "sha256:949090c77ef9c8e2ebc277a412a25a74a9626837d025d0cd72d743d78c311b83";
   await app.waitFor("label:Replace Image…");
   for (const mode of ["Fit", "Crop", "Fill", "Tile"]) {
     await app.press("label:" + mode);
@@ -583,7 +583,7 @@ test("image replacement keeps scale and opacity, undoes and respects control", a
   expect(paint().opacity).toBe(0.5);
   await app.press("label:Replace Image…");
   await app.waitUntil(() => paint().image !== original);
-  expect(paint().image).toBe(Kyanbasu.loadImage(path));
+  expect(paint().image).toBe(quadrantsHash);
   expect(paint().scale_mode).toBe("tile");
   expect(paint().opacity).toBe(0.5);
   await app.press("label:Undo");
@@ -598,7 +598,7 @@ test("image replacement keeps scale and opacity, undoes and respects control", a
   expect(node(id).fills[0].type).toBe("solid");
   await app.press("label:Image…");
   await app.waitFor("label:Replace Image…");
-  expect(paint().image).toBe(Kyanbasu.loadImage(path));
+  expect(paint().image).toBe(quadrantsHash);
 });
 
 test("blur controls, text and path shadows, and group limits", async () => {

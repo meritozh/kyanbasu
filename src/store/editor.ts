@@ -115,7 +115,6 @@ export function editImage(index: number, changes: Partial<ImagePaint>) {
     const fills = [...node.fills];
     const current = fills[index];
     if (current?.type === "image") fills[index] = { ...current, ...changes };
-    else if (changes.image) fills[index] = { type: "image", image: changes.image, scale_mode: "fill", opacity: 1 };
     return { fills };
   });
 }
@@ -128,10 +127,9 @@ export async function chooseImage(index?: number) {
     const path = await Kyanbasu.pickImagePath();
     if (!path || !canEdit() || generation !== docMeta().generation) return;
     if (index === undefined) {
-      const id = Kyanbasu.importImage(path);
-      dispatch({ type: "set_selection", ids: [id] });
+      await Kyanbasu.importImage(path);
     } else if (targets === nodes()) {
-      editImage(index, { image: Kyanbasu.loadImage(path) });
+      await Kyanbasu.loadImage(path, targets.map((node) => node.id), index);
     }
   } catch (error) {
     report(String(error));

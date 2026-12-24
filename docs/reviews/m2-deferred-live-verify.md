@@ -15,7 +15,7 @@ Headless baseline and final checklist pending completion by `m2a-drop-context-zo
 - [ ] Refocus point editing after cancellation. Press Cmd+A during inline selection changes and verify the full selection persists.
 
 ### Images, pages and editing
-- [ ] Import and replace large images during Stop, Save and page changes. Check responsiveness and stale completions.
+- [ ] Import and replace large images during Stop, Save and page changes. Check canvas responsiveness, no stale selection or fill after control returns, and no orphan images after reopening the saved file.
 - [ ] Exercise page navigation, page views, cross-page components and deletion protection.
 - [ ] Check clipboard round trips within and across documents, plain text, pasted images and Finder drops.
 - [ ] Check focus-sensitive Edit actions, context menus, stacking order, undo and exclusive agent control.

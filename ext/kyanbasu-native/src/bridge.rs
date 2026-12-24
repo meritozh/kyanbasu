@@ -466,23 +466,32 @@ impl Kyanbasu {
     }
 
     /// Import a new image rectangle and return its node ID.
-    pub fn import_image(path: String) -> Result<String, String> {
-        let input = ImportImage {
-            path: Some(path.into()),
-            ..Default::default()
-        };
-        session()
-            .import_image(Origin::Ui, input)
-            .map(|result| result.node_id)
-            .map_err(|err| err.message)
+    pub async fn import_image(path: String) -> Result<String, String> {
+        desktop_image(path, None).await.map(|result| result.node_id)
     }
 
-    /// Decode a replacement fill and return its content hash.
-    pub fn load_image(path: String) -> Result<String, String> {
-        session()
-            .load_image(&Origin::Ui, None, Some(path.into()))
-            .map_err(|err| err.message)
+    /// Replace the selected fill in the same transaction that installs the blob.
+    pub async fn load_image(path: String, ids: Vec<String>, index: u32) -> Result<String, String> {
+        desktop_image(path, Some((ids, index as usize))).await.map(|result| result.image)
     }
+}
+
+async fn desktop_image(
+    path: String,
+    replace: Option<(Vec<String>, usize)>,
+) -> Result<kyanbasu_core::ImportedImage, String> {
+    let input = ImportImage {
+        path: Some(path.into()),
+        ..Default::default()
+    };
+    let mut ticket = session().image_ticket(Origin::Ui, input, replace).map_err(|err| err.message)?;
+    blocking(move || {
+        let prepared = ticket.prepare()?;
+        session().commit_prepared_image(ticket, prepared)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.message)
 }
 
 async fn pick_path(filter: FileFilter) -> Result<Option<String>, String> {

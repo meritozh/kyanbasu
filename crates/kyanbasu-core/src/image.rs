@@ -47,6 +47,11 @@ pub struct ImageData {
     pub encoded: Vec<u8>,
 }
 
+pub struct PreparedImage {
+    pub hash: String,
+    pub data: Arc<ImageData>,
+}
+
 #[derive(Default)]
 pub struct ImageStore(RwLock<HashMap<String, Arc<ImageData>>>);
 
@@ -78,38 +83,48 @@ impl ImageStore {
         }
     }
 
-    pub(crate) fn validate(&self, doc: &Document) -> ResultOf<()> {
+    pub(crate) fn validate(&self, doc: &Document, pending: Option<&String>) -> ResultOf<()> {
         let map = self.0.read();
         require(
             doc.nodes
                 .values()
                 .flat_map(|n| n.image_refs())
-                .all(|h| map.contains_key(h)),
+                .all(|h| Some(h) == pending || map.contains_key(h)),
             "image",
         )
     }
 
     /// Decode before dispatch, without holding either the editor or cache lock.
-    pub fn insert(&self, encoded: Vec<u8>) -> ResultOf<String> {
+    pub fn prepare(encoded: Vec<u8>) -> ResultOf<PreparedImage> {
         require(encoded.len() <= MAX_IMAGE_BYTES, "image.size")?;
         use std::fmt::Write;
         let mut hash = String::from("sha256:");
         for b in Sha256::digest(&encoded) {
             write!(hash, "{b:02x}").unwrap();
         }
-        if self.get(&hash).is_none() {
-            let (width, height, rgba) =
-                std::panic::catch_unwind(|| decode(&encoded)).map_err(|_| corrupt())??;
-            self.0.write().entry(hash.clone()).or_insert_with(|| {
-                Arc::new(ImageData {
-                    width,
-                    height,
-                    rgba,
-                    encoded,
-                })
-            });
-        }
-        Ok(hash)
+        let (width, height, rgba) =
+            std::panic::catch_unwind(|| decode(&encoded)).map_err(|_| corrupt())??;
+        Ok(PreparedImage {
+            hash,
+            data: Arc::new(ImageData {
+                width,
+                height,
+                rgba,
+                encoded,
+            }),
+        })
+    }
+
+    pub(crate) fn install(&self, prepared: PreparedImage) -> String {
+        self.0
+            .write()
+            .entry(prepared.hash.clone())
+            .or_insert(prepared.data);
+        prepared.hash
+    }
+
+    pub fn insert(&self, encoded: Vec<u8>) -> ResultOf<String> {
+        Ok(self.install(Self::prepare(encoded)?))
     }
 }
 

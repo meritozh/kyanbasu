@@ -170,7 +170,7 @@ impl Document {
             let bytes = image_bytes(&text)?;
             require(images.insert(bytes)? == hash, "image.hash")?;
         }
-        images.validate(&doc)?;
+        images.validate(&doc, None)?;
         Ok((doc, images))
     }
     fn import(&mut self, mut value: Value, parent: Option<NodeId>) -> ResultOf<NodeId> {
