@@ -12,24 +12,13 @@ import { Input } from "nsh/base";
 import { canvasMenu } from "./src/store/context_menu";
 import { canEdit, inlineShortcut, inlineInput, imagePath, dropImages } from "./src/store/editor";
 
-function InlineSink(props: { id: string; restore: () => void }) {
+function InlineSink(props: { id: string; bind: (r: ViewRef | null) => void; restore: () => void }) {
   // Keep late blur callbacks bound to the node that owned this input.
   const focus = inputFocus(true);
   const id = props.id;
   const send = (event: object) => Kyanbasu.textInput(id, event);
   const events = inlineEvents(send);
   const range = inlineRange();
-  // A range survives Inspector focus. A new canvas selection should return
-  // typing to the sink without interrupting edits to Inspector fields.
-  let sink: ViewRef | null = null;
-  let focused = false;
-  let previous = inlineInput();
-  effect(() => {
-    const next = inlineInput();
-    if (!focused && next.id === id && (previous.anchor !== next.anchor || previous.caret !== next.caret))
-      sink?.focus();
-    previous = next;
-  });
   cleanup(events.cancel);
   const unbind = keymap.bind("escape", () => {
     if (send({ commit: false })) props.restore();
@@ -39,7 +28,7 @@ function InlineSink(props: { id: string; restore: () => void }) {
     cleanup(keymap.bind("cmd+" + key, () => inlineShortcut(key), { when: "always", forFocus: true }));
   }
   return (
-    <Input ref={r => { sink = r }} testID="inline-sink" class="absolute w-4 h-5 opacity-0"
+    <Input ref={props.bind} testID="inline-sink" class="pointer-events-none absolute w-4 h-5 opacity-0"
       style={{ left: inlineInput().x, top: inlineInput().y }}
       autoFocus autoCapitalize="none" autoCorrect={false} multiline value={inlineInput().value}
       selectedRange={range(inlineInput())}
@@ -49,8 +38,7 @@ function InlineSink(props: { id: string; restore: () => void }) {
       }}
       onSelectionChange={e => events.select(e.start, e.end)}
       onCompositionChange={e => events.compose(e.text)}
-      onFocus={() => { focused = true; focus.focus(); }} onBlur={() => {
-        focused = false;
+      onFocus={focus.focus} onBlur={() => {
         focus.blur();
         events.cancel();
         // Let an Inspector field take focus without destroying its target range.
@@ -64,6 +52,24 @@ function App() {
   const dragging = signal(false);
   const contextMenu = canvasMenu();
   let canvas: ViewRef | null = null;
+  let sink: ViewRef | null = null;
+  // AppKit can focus Canvas only after the edit subscription has restored
+  // focusability. A press can also reselect the exact same word or line.
+  let restorePending = false;
+  const restore = () => { restorePending = true; };
+  effect(() => {
+    if (inlineInput().id || !restorePending) return;
+    restorePending = false;
+    requestAnimationFrame(() => {
+      if (canEdit() && !inlineInput().id) canvas?.focus();
+    });
+  });
+  const canvasPress = () => {
+    if (!inlineInput().id) return;
+    sink?.focus();
+    restore();
+  };
+  const endPress = () => { restorePending = false; };
   // nsh owns the returned Stop and releases it when this mount ends.
   void Kyanbasu.start();
   installMenu();
@@ -72,7 +78,8 @@ function App() {
       <Toolbar />
       <View class="flex-1 flex-row">
         <Layers />
-        <View class="flex-1">
+        <View class="flex-1" onTouchStartCapture={canvasPress}
+          onTouchEndCapture={endPress} onTouchCancelCapture={endPress}>
           <Canvas ref={r => { canvas = r }} testID="canvas" class="flex-1"
             onContextMenu={e => { canvas?.focus(); contextMenu(e); }}
             onFileDragEnter={e => dragging.set(canEdit() && (e.uris.some(uri => !!imagePath(uri))
@@ -83,7 +90,7 @@ function App() {
             <View class="pointer-events-none absolute inset-0 border-2 border-blue-500 opacity-60" />
           </If>
           <Each of={canEdit() && inlineInput().id ? [inlineInput().id] : []} key={id => id}>
-            {id => <InlineSink id={id()} restore={() => canvas?.focus()} />}
+            {id => <InlineSink id={id()} bind={r => { sink = r }} restore={restore} />}
           </Each>
         </View>
         <Inspector />

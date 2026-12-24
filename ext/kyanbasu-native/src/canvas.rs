@@ -111,11 +111,14 @@ pub fn Canvas() -> impl IntoElement {
     let s = session();
     let mut changes = s.subscribe();
     let current = signal(cursor(s.snapshot().state.cursor));
-    let editing = signal(s.snapshot().state.text_edit.is_some());
+    let user_edit = |snapshot: &kyanbasu_core::RenderSnapshot| {
+        snapshot.state.control == Controller::User && snapshot.state.text_edit.is_some()
+    };
+    let editing = signal(user_edit(&s.snapshot()));
     spawn(async move {
         while changes.recv().await.is_some() {
             let snapshot = s.snapshot();
-            let inline = snapshot.state.text_edit.is_some();
+            let inline = user_edit(&snapshot);
             if inline != editing.get_untracked() {
                 editing.set(inline);
             }

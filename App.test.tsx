@@ -1590,9 +1590,52 @@ test("a canvas press inside inline text keeps keyboard input in the sink", async
   await app.waitFor("label:Size");
   await app.type("label:Size", "24");
   await app.keyboard.press("cmd+a");
-  dispatch({ type: "input", event: { type: "pointer_down", x: 2, y: 12, clicks: 1 } },
-    { type: "input", event: { type: "pointer_up", x: 2, y: 12 } });
+  await app.touch([{ id: 1, actions: [
+    { type: "down", target: "id:canvas", position: { x: 2, y: 12 } },
+  ] }]);
+  dispatch({ type: "input", event: { type: "pointer_down", x: 2, y: 12, clicks: 1 } });
+  await app.touch([{ id: 1, actions: [{ type: "up" }] }]);
   await app.wait(50);
   await app.keyboard.press("y");
   expect(node("line").content).toBe("yxabc");
+  dispatch({ type: "set_text_selection", anchor: 0, caret: 5 });
+  await app.waitFor("label:Size");
+  await app.type("label:Size", "24");
+  await app.keyboard.press("cmd+a");
+  expect(node("line").content).toBe("yxabc");
+  // Returning to the same selection must refocus even without a range change.
+  await app.touch([{ id: 1, actions: [
+    { type: "down", target: "id:canvas", position: { x: 2, y: 12 } }, { type: "up" },
+  ] }]);
+  await app.wait(50);
+  await app.keyboard.press("z");
+  expect(node("line").content).toBe("z");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.layout("id:inline-sink"));
+});
+
+test("Escape and outside presses restore canvas shortcuts after inline editing", async () => {
+  // Only simulated Linux delivers raw canvas keys in nsh-testing.
+  const app = await open("./App.tsx", { platform: "linux", width: 1280, height: 900 });
+  await app.waitFor("Untitled");
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "line", node: { kind: "text", content: "abc" } });
+  for (const key of ["escape", "outside"]) {
+    dispatch({ type: "begin_text_edit", id: "line" });
+    await app.waitFor("id:inline-sink");
+    if (key === "escape") await app.keyboard.press("escape");
+    else {
+      await app.touch([{ id: 1, actions: [
+        { type: "down", target: "id:canvas", position: { x: 220, y: 200 } },
+      ] }]);
+      dispatch({ type: "input", event: { type: "pointer_down", x: 220, y: 200, clicks: 1 } });
+      await app.touch([{ id: 1, actions: [{ type: "up" }] }]);
+    }
+    await app.waitUntil(() => !app.layout("id:inline-sink"));
+    await app.wait(50);
+    dispatch({ type: "set_selection", ids: ["line"] });
+    const x = node("line").x;
+    await app.keyboard.press("right");
+    expect(node("line").x).toBe(x + 1);
+  }
 });
