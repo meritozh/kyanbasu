@@ -453,3 +453,93 @@ fn reflected_clip_sdf_mesh_image_and_text() {
         }
     }
 }
+
+fn crisp(inner: bool, x: f32) -> Effect {
+    let shadow = DropShadow {
+        x,
+        y: 0.,
+        spread: 0.,
+        blur: 0.,
+        color: "#000000ff".into(),
+    };
+    if inner {
+        effect(
+            if x == 0. { "zero" } else { "in" },
+            EffectKind::InnerShadow { shadow },
+        )
+    } else {
+        effect("out", EffectKind::DropShadow { shadow })
+    }
+}
+
+#[test]
+fn raster_stroke_shadow_coverage() {
+    for i in 0..3 {
+        let session = scene(vec![]);
+        let mut n = rect(20., 50., 48., 48.);
+        n.kind = path();
+        let mut align = StrokeAlign::Center;
+        if i == 0 {
+            n.kind = NodeKind::Path {
+                path: "M0 0H48".into(),
+                fill_rule: FillRule::NonZero,
+            };
+            n.height = 0.01;
+            n.fills.clear();
+        } else if i == 2 {
+            n.kind = NodeKind::Rectangle;
+            n.fills = vec![photo(&session)];
+            align = StrokeAlign::Outside;
+        }
+        n.stroke = Some(Stroke {
+            width: 12.,
+            align,
+            paint: solid("#ffffffff"),
+            ..Default::default()
+        });
+        n.effects = vec![crisp(false, 80.), crisp(true, 14.)];
+        session
+            .dispatch(Origin::Ui, vec![create("n", None, n)], None)
+            .unwrap();
+        check(&session, |raw, k| {
+            let at = |x, y| pixel(raw, 160 * k, x * k, y * k);
+            assert_eq!(at(120, 46), [0, 0, 0, 255], "case {i}");
+            if i == 0 {
+                assert_eq!(at(24, 50), [0, 0, 0, 255]);
+                assert_eq!(at(40, 50), [255; 4]);
+            } else {
+                assert_eq!(at(17, 70), [255; 4]);
+                assert_eq!(at(29, 70), [0, 0, 0, 255]);
+            }
+        });
+    }
+}
+
+#[test]
+fn inner_shadow_leaf_opacity() {
+    for kind in [NodeKind::Rectangle, path()] {
+        let session = scene(vec![create(
+            "n",
+            None,
+            NodeInit {
+                kind,
+                opacity: 0.5,
+                fills: vec![solid("#ffffffff")],
+                stroke: Some(Stroke {
+                    width: 6.,
+                    align: StrokeAlign::Inside,
+                    paint: solid("#00ff00ff"),
+                    ..Default::default()
+                }),
+                effects: vec![crisp(true, 0.), crisp(true, 14.)],
+                ..rect(20., 50., 48., 48.)
+            },
+        )]);
+        check(&session, |raw, k| {
+            let at = |x| pixel(raw, 160 * k, x * k, 70 * k);
+            assert_eq!(at(44), [128; 4]);
+            assert_eq!(at(30), [0, 0, 0, 128]);
+            assert_eq!(at(21), [0, 128, 0, 128]);
+        });
+    }
+}

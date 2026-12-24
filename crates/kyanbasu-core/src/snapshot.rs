@@ -247,7 +247,7 @@ fn layer_bounds(n: &Node, r: Rect) -> Rect {
     expand(r, pad, pad)
 }
 
-fn effect_bounds(n: &Node, transform: Affine, r: Rect) -> Rect {
+fn stroke_bounds(n: &Node, r: Rect) -> Rect {
     let stroke = n.stroke.as_ref().map_or(0., |s| {
         let half = f64::from(s.width) * 0.5;
         // Lyon tessellates both paths and dashed primitives about the centerline.
@@ -264,7 +264,11 @@ fn effect_bounds(n: &Node, transform: Affine, r: Rect) -> Rect {
             extent
         }
     });
-    let r = expand(r, stroke, stroke);
+    expand(r, stroke, stroke)
+}
+
+fn effect_bounds(n: &Node, transform: Affine, r: Rect) -> Rect {
+    let r = stroke_bounds(n, r);
     let mut dx = 0_f64;
     let mut dy = 0_f64;
     for s in n.shadows(false) {
@@ -1050,6 +1054,11 @@ fn clip_contains(clips: &[Clip], mut index: Option<u32>, p: Point) -> bool {
     true
 }
 impl DisplayItem {
+    /// World bounds of the shadow source, before offsets and filters.
+    pub fn stroke_bounds(&self) -> Rect {
+        stroke_bounds(&self.node, self.aabb)
+    }
+
     fn contains(&self, p: Point, zoom: f64) -> bool {
         let Some(local) = self.transform.inverse().map(|t| t.apply(p)) else {
             return false;

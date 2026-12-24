@@ -497,7 +497,7 @@ Replace the ordered `effects` array as a unit, preserving stable, unique per-nod
 
 `blend_mode` defaults to `pass_through` on frames, groups and instances and `normal` on leaves. Leaves reject `pass_through`. The 16 compositing modes are `normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `color_dodge`, `color_burn`, `hard_light`, `soft_light`, `difference`, `exclusion`, `hue`, `saturation`, `color` and `luminosity`. Pass-through children see the enclosing backdrop. Choosing Normal or another compositing mode, reducing container opacity or applying layer blur isolates the subtree.
 
-The renderer applies background blur, drop shadows, fills, inner shadows and stroke in that order, then applies layer blur to the result. Shadows within a stage paint in array order. Reorder by moving entries with their IDs intact. An instance overrides the whole stack independently of its blend mode. This dispatch batch creates one undo step.
+The renderer applies background blur, drop shadows, fills, inner shadows and stroke in that order, then applies layer blur to the result. On rasterized paths and image fills, drop shadows include the stroke. On stroke-only paths the inner shadow paints over the stroke. Node opacity applies once to the combined inner-shadow result. Shadows within a stage paint in array order. Reorder by moving entries with their IDs intact. An instance overrides the whole stack independently of its blend mode. This dispatch batch creates one undo step.
 
 ```json
 {"commands":[

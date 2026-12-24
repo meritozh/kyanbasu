@@ -268,15 +268,16 @@ impl Stream {
                 };
                 if n.blend_mode != direct
                     || radius(n.layer_blur()) > 0.
-                    || ((container
-                        || n.fills
-                            .iter()
-                            .chain(n.stroke.iter().map(|s| &s.paint))
-                            .filter(|p| matches!(p, Paint::Image { .. }))
-                            .take(2)
-                            .count()
-                            > 1)
-                        && n.opacity < 1.)
+                    || (n.opacity < 1.
+                        && (container
+                            || n.shadows(true).next().is_some()
+                            || n.fills
+                                .iter()
+                                .chain(n.stroke.iter().map(|s| &s.paint))
+                                .filter(|p| matches!(p, Paint::Image { .. }))
+                                .take(2)
+                                .count()
+                                > 1))
                 {
                     chain.push(n);
                 }
@@ -389,6 +390,13 @@ impl Stream {
                         ..s.clone()
                     }
                 };
+                // A stroke-only path is itself the inset silhouette. Paint it
+                // before the inner shadow and share its mask with drop shadows.
+                let fill_end = if raster && fill_end == pending {
+                    end
+                } else {
+                    fill_end
+                };
                 if raster {
                     // Translation affects which source pixels are needed, not
                     // the padding around the mask for the separable filters.
@@ -398,18 +406,24 @@ impl Stream {
                         support = support.max(1.5 * s.blur + s.spread.abs());
                         offset = offset.max(s.x.hypot(s.y));
                     }
-                    stream.ops.push(Op::Mask {
-                        bounds: item.aabb,
+                    let mask = |through| Op::Mask {
+                        bounds: item.stroke_bounds(),
                         support,
                         offset,
-                        mask: pending..fill_end,
+                        mask: pending..through,
                         clip,
-                    });
+                    };
+                    stream.ops.push(mask(if drops { end } else { fill_end }));
                     for s in node.shadows(false) {
                         stream.ops.push(Op::Shadow {
                             shadow: world_shadow(s),
                             clip,
                         });
+                    }
+                    // Replace the full silhouette only when the inset needs
+                    // distinct fill coverage. Op::Mask releases the old surface.
+                    if drops && inner && fill_end < end {
+                        stream.ops.push(mask(fill_end));
                     }
                 }
                 if drop_end > pending {
