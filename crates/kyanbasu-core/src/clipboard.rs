@@ -3,7 +3,7 @@ use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -37,6 +37,74 @@ fn bounds(doc: &Document, roots: &[NodeId]) -> ResultOf<Rect> {
     Ok(rect)
 }
 
+fn promote_nested_instance(
+    doc: &Document,
+    id: &str,
+    node: &mut Node,
+    reroot: &mut HashMap<NodeId, NodeId>,
+) -> ResultOf<()> {
+    let NodeKind::Instance { component, .. } = &node.kind else {
+        return Ok(());
+    };
+    let component = component.clone();
+    let mut ancestors = vec![];
+    let mut cur = doc.nodes[id].parent.as_deref();
+    while let Some(pid) = cur {
+        let p = &doc.nodes[pid];
+        if matches!(p.kind, NodeKind::Instance { .. }) {
+            ancestors.push(p);
+        }
+        if p.source.is_none() {
+            break;
+        }
+        cur = p.parent.as_deref();
+    }
+    ancestors.reverse();
+    if ancestors.is_empty() {
+        return Ok(());
+    }
+    let mut extra: BTreeMap<NodeId, BTreeSet<OverrideField>> = BTreeMap::new();
+    for desc in doc.subtree(id) {
+        let mut src = doc.nodes[&desc]
+            .source
+            .clone()
+            .ok_or_else(|| DispatchError::invalid("instance", "missing nested source"))?;
+        let mut merged = BTreeSet::new();
+        for (i, anc) in ancestors.iter().enumerate() {
+            if let NodeKind::Instance { overrides, .. } = &anc.kind
+                && let Some(mask) = overrides.get(&src)
+            {
+                merged.extend(mask.iter().copied());
+            }
+            if desc != id || i + 1 < ancestors.len() {
+                src = doc
+                    .get(&src)?
+                    .source
+                    .clone()
+                    .ok_or_else(|| DispatchError::invalid("instance", "missing nested source"))?;
+            }
+        }
+        if desc == id {
+            merged.remove(&OverrideField::X);
+            merged.remove(&OverrideField::Y);
+            if !merged.is_empty() {
+                extra.entry(component.clone()).or_default().extend(merged);
+            }
+        } else {
+            if !merged.is_empty() {
+                extra.entry(src.clone()).or_default().extend(merged);
+            }
+            reroot.insert(desc, src);
+        }
+    }
+    if let NodeKind::Instance { overrides, .. } = &mut node.props.kind {
+        for (k, v) in extra {
+            overrides.entry(k).or_default().extend(v);
+        }
+    }
+    Ok(())
+}
+
 impl Session {
     pub fn copy_nodes(&self, ids: &[NodeId]) -> ResultOf<String> {
         let snapshot = self.snapshot();
@@ -47,6 +115,7 @@ impl Session {
         let mut images = BTreeMap::new();
         let mut remaining = LIMIT;
         let mut materialized = HashSet::new();
+        let mut reroot = HashMap::new();
         for root in &roots {
             for id in doc.subtree(root) {
                 require(nodes.len() < 10_000, "fragment.nodes")?;
@@ -62,12 +131,17 @@ impl Session {
                     node.props.rotation = world.rotation_deg();
                     node.parent = None;
                 }
-                if !node
+                let parent_materialized = node
                     .parent
                     .as_ref()
-                    .is_some_and(|p| materialized.contains(p))
-                {
+                    .is_some_and(|p| materialized.contains(p));
+                if !parent_materialized {
+                    if node.source.is_some() && matches!(node.kind, NodeKind::Instance { .. }) {
+                        promote_nested_instance(doc, &id, &mut node, &mut reroot)?;
+                    }
                     node.props.source = None;
+                } else if let Some(src) = reroot.remove(&id) {
+                    node.props.source = Some(src);
                 }
                 if node.source.is_some() || matches!(node.kind, NodeKind::Instance { .. }) {
                     materialized.insert(id);

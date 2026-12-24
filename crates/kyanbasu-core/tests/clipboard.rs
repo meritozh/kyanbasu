@@ -303,3 +303,175 @@ fn paired_instance_before_main_keeps_world_rotation() {
     assert!(matches!(first.kind, NodeKind::Instance { .. }));
     assert!((first.rotation - 30.).abs() < 1e-8);
 }
+
+#[test]
+fn copying_materialized_nested_instance_preserves_overrides_and_live_sync() {
+    let s = Session::new();
+    send(
+        &s,
+        json!([
+            {"type":"create_node","id":"main","node":{"kind":"frame","width":40,"height":40}},
+            {"type":"create_node","id":"tile","parent":"main","node":{"kind":"rectangle","width":20,"height":30,"opacity":1.0}},
+            {"type":"create_component","ids":["main"]},
+            {"type":"create_node","id":"wrapper","node":{"kind":"frame","width":80,"height":80}},
+            {"type":"create_instance","component":"main","parent":"wrapper","id":"copy","x":5,"y":5}
+        ]),
+    );
+    let child = |id: &str| s.node(id).unwrap().node.kind.children()[0].clone();
+    let copy_tile = child("copy");
+    send(
+        &s,
+        json!([
+            {"type":"update_node","id":copy_tile,"patch":{"height":50}},
+            {"type":"create_component","ids":["wrapper"]},
+            {"type":"create_instance","component":"wrapper","id":"instance","x":0,"y":0}
+        ]),
+    );
+    let nested_copy = child("instance");
+    let leaf = child(&nested_copy);
+    send(
+        &s,
+        json!([{"type":"update_node","id":leaf,"patch":{"width":17}}]),
+    );
+
+    // 1. Copy nested_copy directly and paste into the same document.
+    let fragment = s.copy_nodes(&[nested_copy.clone()]).unwrap();
+    let result = s
+        .dispatch(Origin::Ui, vec![paste(&fragment)], None)
+        .unwrap();
+    assert_eq!(result.detached_count, 0);
+    let pasted = s.snapshot().state.selection[0].clone();
+    let pasted_leaf = child(&pasted);
+    {
+        let snap = s.snapshot();
+        let n = &snap.document.nodes[&pasted_leaf];
+        assert_eq!(n.source.as_deref(), Some("tile"));
+        assert_eq!(n.width, 17.);
+        assert_eq!(n.height, 50.);
+    }
+    // Unoverridden field on `main/tile` still propagates live.
+    send(
+        &s,
+        json!([{"type":"update_node","id":"tile","patch":{"opacity":0.4,"width":25,"height":35}}]),
+    );
+    {
+        let snap = s.snapshot();
+        let n = &snap.document.nodes[&pasted_leaf];
+        assert_eq!(n.width, 17.);
+        assert_eq!(n.height, 50.);
+        assert!((n.opacity - 0.4).abs() < 1e-6);
+    }
+
+    // 2. Copy ["main", nested_copy] and paste into a different document.
+    let cross = s.copy_nodes(&["main".into(), nested_copy]).unwrap();
+    let other = Session::new();
+    let res = other
+        .dispatch(Origin::Ui, vec![paste(&cross)], None)
+        .unwrap();
+    assert_eq!(res.detached_count, 0);
+    let other_snap = other.snapshot();
+    let other_main = other_snap.state.selection[0].clone();
+    let other_tile = other_snap.document.nodes[&other_main].kind.children()[0].clone();
+    let other_copy = other_snap.state.selection[1].clone();
+    let other_leaf = other_snap.document.nodes[&other_copy].kind.children()[0].clone();
+    assert_eq!(other_snap.document.nodes[&other_leaf].width, 17.);
+    assert_eq!(other_snap.document.nodes[&other_leaf].height, 50.);
+    assert_eq!(
+        other_snap.document.nodes[&other_leaf].source.as_deref(),
+        Some(other_tile.as_str())
+    );
+    send(
+        &other,
+        json!([{"type":"update_node","id":other_tile,"patch":{"opacity":0.25}}]),
+    );
+    assert!((other.snapshot().document.nodes[&other_leaf].opacity - 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn copying_wrapper_frame_and_three_level_nested_instance_preserves_all_overrides() {
+    let s = Session::new();
+    send(
+        &s,
+        json!([
+            {"type":"create_node","id":"m1","node":{"kind":"frame","width":40,"height":40}},
+            {"type":"create_node","id":"t1","parent":"m1","node":{"kind":"rectangle","width":10,"height":20,"opacity":1.0,"rotation":0}},
+            {"type":"create_component","ids":["m1"]},
+            {"type":"create_node","id":"m2","node":{"kind":"frame","width":60,"height":60}},
+            {"type":"create_instance","component":"m1","parent":"m2","id":"c1","x":0,"y":0}
+        ]),
+    );
+    let child = |id: &str| s.node(id).unwrap().node.kind.children()[0].clone();
+    let c1_t = child("c1");
+    send(
+        &s,
+        json!([
+            {"type":"update_node","id":c1_t,"patch":{"height":33}},
+            {"type":"create_component","ids":["m2"]},
+            {"type":"create_node","id":"m3","node":{"kind":"frame","width":80,"height":80}},
+            {"type":"create_node","id":"box","parent":"m3","node":{"kind":"frame","width":70,"height":70}},
+            {"type":"create_instance","component":"m2","parent":"box","id":"c2","x":0,"y":0}
+        ]),
+    );
+    let c2_c1 = child("c2");
+    let c2_t = child(&c2_c1);
+    send(
+        &s,
+        json!([
+            {"type":"update_node","id":c2_t,"patch":{"opacity":0.6}},
+            {"type":"create_component","ids":["m3"]},
+            {"type":"create_instance","component":"m3","id":"top","x":0,"y":0}
+        ]),
+    );
+    let top_box = child("top");
+    let top_c2 = child(&top_box);
+    let top_c1 = child(&top_c2);
+    let top_t = child(&top_c1);
+    send(
+        &s,
+        json!([{"type":"update_node","id":top_t,"patch":{"width":44}}]),
+    );
+
+    // Copy the inner 3-level nested instance `top_c1` directly.
+    let frag_c1 = s.copy_nodes(&[top_c1]).unwrap();
+    let res1 = s
+        .dispatch(Origin::Ui, vec![paste(&frag_c1)], None)
+        .unwrap();
+    assert_eq!(res1.detached_count, 0);
+    let p_c1 = s.snapshot().state.selection[0].clone();
+    let p_t1 = child(&p_c1);
+    {
+        let snap = s.snapshot();
+        let n = &snap.document.nodes[&p_t1];
+        assert_eq!(n.source.as_deref(), Some("t1"));
+        assert_eq!(n.width, 44.);
+        assert_eq!(n.height, 33.);
+        assert!((n.opacity - 0.6).abs() < 1e-6);
+    }
+
+    // Copy the wrapper frame `top_box` (containing `top_c2` -> `top_c1` -> `top_t`).
+    let frag_box = s.copy_nodes(&[top_box]).unwrap();
+    let res2 = s
+        .dispatch(Origin::Ui, vec![paste(&frag_box)], None)
+        .unwrap();
+    assert_eq!(res2.detached_count, 0);
+    let p_box = s.snapshot().state.selection[0].clone();
+    let p_c2 = child(&p_box);
+    let p_c2_c1 = child(&p_c2);
+    let p_c2_t = child(&p_c2_c1);
+    {
+        let snap = s.snapshot();
+        let n = &snap.document.nodes[&p_c2_t];
+        assert_eq!(n.source.as_deref(), Some(c1_t.as_str()));
+        assert_eq!(n.width, 44.);
+        assert_eq!(n.height, 33.);
+        assert!((n.opacity - 0.6).abs() < 1e-6);
+    }
+    // Unoverridden `rotation` on `m1/t1` propagates to both pasted copies.
+    send(
+        &s,
+        json!([{"type":"update_node","id":"t1","patch":{"rotation":15}}]),
+    );
+    let snap = s.snapshot();
+    assert!((snap.document.nodes[&p_t1].rotation - 15.).abs() < 1e-6);
+    assert!((snap.document.nodes[&p_c2_t].rotation - 15.).abs() < 1e-6);
+}
