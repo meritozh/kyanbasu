@@ -1,4 +1,5 @@
-import { signal } from "nsh";
+import { textInputFocused } from "./focus";
+import { Clipboard, signal } from "nsh";
 import { randomUUID } from "crypto";
 import { Kyanbasu } from "kyanbasu-native";
 import { report } from "../ui/Controls";
@@ -289,4 +290,64 @@ export function detachInstance(owner?: Node) {
 export function resetOverrides() {
   const ids = instanceTargets().map((n) => n.id);
   if (canEdit() && ids.length) dispatch({ type: "reset_overrides", ids });
+}
+
+export async function copyCanvas(cut: boolean, clipboard: Pick<typeof Clipboard, "writeText" | "readText"> = Clipboard) {
+  const ids = selection();
+  if (!canEdit() || textInputFocused() || !ids.length) return;
+  try {
+    const { fragment, rev } = Kyanbasu.copyNodes(ids) as { fragment: string; rev: string };
+    const status = await clipboard.writeText(fragment);
+    // Hosts without a write acknowledgement must prove the bytes landed before Cut.
+    if (status === "failed" || (status === "requested" && await clipboard.readText() !== fragment))
+      throw new Error("Clipboard write failed");
+    if (cut && canEdit() && !textInputFocused()) Kyanbasu.finishCut(ids, rev);
+  } catch (error) {
+    report(String(error));
+  }
+}
+
+export function imagePath(url: string) {
+  const file = /^file:\/\/(?:localhost)?(\/[^?#]*)$/i.exec(url);
+  if (!file) return;
+  try {
+    const path = decodeURIComponent(file[1]);
+    if (!path.includes("\0") && /\.(png|jpe?g)$/i.test(path)) return path;
+  } catch { /* Ignore malformed file URLs. */ }
+}
+
+export async function pasteCanvas(clipboard: Pick<typeof Clipboard, "readText" | "readFiles" | "readImage"> = Clipboard) {
+  const generation = docMeta().generation;
+  const page = activePage();
+  const ready = () => canEdit() && !textInputFocused() && generation === docMeta().generation && page === activePage();
+  if (!ready()) return;
+  try {
+    const text = await clipboard.readText();
+    if (!ready()) return;
+    if (text.startsWith("KYAN/1 ")) return await Kyanbasu.pasteNodes(text);
+    // Finder also offers the file's icon as TIFF. Prefer the actual file.
+    const files = (await clipboard.readFiles()).map(imagePath).filter(path => path !== undefined);
+    if (files.length) {
+      for (const path of files) {
+        if (!ready()) return;
+        await Kyanbasu.importImage(path);
+      }
+      return;
+    }
+    if (!ready()) return;
+    const image = await clipboard.readImage();
+    if (!ready()) return;
+    if (image && /^data:image\/(png|jpeg);base64,/.test(image.url)) {
+      await Kyanbasu.importImage(image.url);
+    } else if (text) {
+      const id = randomUUID();
+      const camera = toolCamera();
+      const x = (camera.width / 2 - camera.x) / camera.zoom;
+      const y = (camera.height / 2 - camera.y) / camera.zoom;
+      dispatch({ type: "create_node", id, node: { kind: "text", content: text, sizing: "auto_width", x, y } },
+        { type: "set_selection", ids: [id] });
+    }
+  } catch (error) {
+    report(String(error));
+  }
 }

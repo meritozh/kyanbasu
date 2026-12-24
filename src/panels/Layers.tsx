@@ -1,3 +1,4 @@
+import { inputFocus } from "../store/focus";
 import { randomUUID } from "crypto";
 import { Input } from "nsh/base";
 import { computed, linkedSignal, signal, List, Text, View } from "nsh";
@@ -60,6 +61,7 @@ function PageRow(props: { page: PageInfo }) {
   const id = () => props.page.id;
   const index = () => pages().findIndex((p) => p.id === id());
   const active = () => id() === activePage();
+  const focus = inputFocus();
   const draft = linkedSignal<string | undefined>(() => {
     void docMeta().generation;
     void canEdit();
@@ -67,6 +69,7 @@ function PageRow(props: { page: PageInfo }) {
     return undefined;
   });
   function commit() {
+    focus.blur();
     const name = draft();
     draft.set(undefined);
     if (canEdit() && name !== undefined && name !== props.page.name)
@@ -84,8 +87,8 @@ function PageRow(props: { page: PageInfo }) {
       </View>
     }>
       <Input autoFocus selectTextOnFocus accessibilityLabel="Page name" class="flex-1 h-7 text-xs bg-background text-foreground"
-        value={draft() ?? ""} onChange={({ value }) => draft.set(value)} onSubmit={commit} onBlur={commit}
-        onKeyPress={({ key }) => { if (key === "Escape") draft.set(undefined); }} />
+        value={draft() ?? ""} onChange={({ value }) => { focus.focus(); draft.set(value); }} onSubmit={commit} onFocus={focus.focus} onBlur={commit}
+        onKeyPress={({ key }) => { if (key === "Escape") { focus.blur(); draft.set(undefined); } }} />
     </If>
     <Action variant="compact" icon="rename" label={"Rename " + props.page.name} disabled={!canEdit()}
       onPress={() => draft.set(props.page.name)} />

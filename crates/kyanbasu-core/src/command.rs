@@ -256,6 +256,13 @@ pub enum Command {
     UngroupNodes { ids: Vec<NodeId> },
     AlignNodes { ids: Vec<NodeId>, align: Align, to: Option<AlignTarget> },
     DistributeNodes { ids: Vec<NodeId>, axis: DistributionAxis, spacing: Option<f64> },
+    PasteNodes {
+        fragment: String,
+        page: Option<PageId>,
+        parent: Option<NodeId>,
+        at: Option<Point>,
+        offset: Option<Point>,
+    },
     DuplicateNodes {
         ids: Vec<NodeId>,
     },
@@ -353,6 +360,8 @@ impl Command {
 pub struct DispatchOk {
     pub rev: u64,
     pub seq: u64,
+    #[serde(default)]
+    pub detached_count: usize,
     pub created_ids: Vec<NodeId>,
     pub changed_ids: Vec<NodeId>,
 }

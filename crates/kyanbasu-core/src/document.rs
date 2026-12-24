@@ -3,7 +3,7 @@ use std::{collections::{BTreeSet, HashSet}, sync::Arc};
 
 // Bound recursive tree queries and leave room for styles inside serde_json's nesting limit.
 const MAX_DEPTH: usize = 48;
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()
@@ -31,6 +31,10 @@ impl Document {
                 .all(|id| valid_id(id) && !self.nodes.contains_key(id)),
             "retired",
         )?;
+        self.validate_tree()?;
+        self.instance_order().map(|_| ())
+    }
+    pub(crate) fn validate_tree(&self) -> ResultOf<()> {
         let mut seen = HashSet::new();
         require(!self.pages.is_empty(), "page")?;
         let mut pages = HashSet::new();
@@ -73,8 +77,7 @@ impl Document {
                     .map(|child| (child, Some(id), depth + 1)),
             );
         }
-        require(seen.len() == self.nodes.len(), "unreachable nodes")?;
-        self.instance_order().map(|_| ())
+        require(seen.len() == self.nodes.len(), "unreachable nodes")
     }
     pub(crate) fn get(&self, id: &str) -> ResultOf<&Node> {
         self.nodes
@@ -191,7 +194,7 @@ impl Document {
         Ok(roots)
     }
 
-    fn painter_order(&self, ids: &[NodeId]) -> ResultOf<Vec<NodeId>> {
+    pub(crate) fn painter_order(&self, ids: &[NodeId]) -> ResultOf<Vec<NodeId>> {
         let mut wanted: HashSet<_> = self.top_level(ids)?.into_iter().collect();
         let mut ordered = Vec::with_capacity(wanted.len());
         let mut stack: Vec<_> = self.pages.iter().flat_map(|p| &p.roots).rev().collect();
@@ -339,7 +342,7 @@ impl Document {
     pub(crate) fn depth(&self, id: &str) -> usize { let mut d=0; let mut p=self.nodes[id].parent.as_deref(); while let Some(x)=p { d+=1; p=self.nodes[x].parent.as_deref(); } d }
 
     // Geometry reads include locked descendants. top_level checks edit targets and ancestors.
-    fn world_transform(&self, id: &str) -> ResultOf<Affine> {
+    pub(crate) fn world_transform(&self, id: &str) -> ResultOf<Affine> {
         let mut chain = vec![];
         let mut current = Some(id);
         while let Some(key) = current {
@@ -357,7 +360,7 @@ impl Document {
         Ok(world)
     }
 
-    fn world_aabb(&self, id: &str) -> ResultOf<Rect> {
+    pub(crate) fn world_aabb(&self, id: &str) -> ResultOf<Rect> {
         let n = self.get(id)?;
         if matches!(n.kind, NodeKind::Group { .. }) {
             let mut out = None;

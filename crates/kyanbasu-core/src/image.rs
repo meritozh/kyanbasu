@@ -84,13 +84,13 @@ impl ImageStore {
         }
     }
 
-    pub(crate) fn validate(&self, doc: &Document, pending: Option<&String>) -> ResultOf<()> {
+    pub(crate) fn validate(&self, doc: &Document, pending: &std::collections::HashSet<&String>) -> ResultOf<()> {
         let map = self.0.read();
         require(
             doc.nodes
                 .values()
                 .flat_map(|n| n.image_refs())
-                .all(|h| Some(h) == pending || map.contains_key(h)),
+                .all(|h| pending.contains(h) || map.contains_key(h)),
             "image",
         )
     }

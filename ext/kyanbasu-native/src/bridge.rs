@@ -496,6 +496,32 @@ impl Kyanbasu {
         pick_path(FileFilter::new("Images", ["png", "jpg", "jpeg"])).await
     }
 
+    /// Capture the canvas selection and revision before writing the clipboard.
+    pub fn copy_nodes(ids: Vec<String>) -> Result<JsonValue, String> {
+        let snapshot = session().snapshot();
+        if snapshot.state.control != Controller::User || snapshot.state.selection != ids {
+            return Err("Selection or control changed".into());
+        }
+        let fragment = session().copy_nodes(&ids).map_err(|e| e.message)?;
+        Ok(serde_json::json!({"fragment":fragment,"rev":snapshot.rev.to_string()}))
+    }
+
+    /// Delete only the selection whose clipboard write succeeded.
+    pub fn finish_cut(ids: Vec<String>, rev: String) -> Result<(), String> {
+        session().finish_cut(ids, rev.parse().map_err(|_| "Invalid revision")?)
+            .map_err(|e| e.message)
+    }
+
+    /// Prepare embedded images off the UI thread and dispatch one edit.
+    pub async fn paste_nodes(fragment: String) -> Result<(), String> {
+        let rev = session().snapshot().rev;
+        blocking(move || {
+            session().dispatch(Origin::Ui, vec![Command::PasteNodes {
+                fragment, page: None, parent: None, at: None, offset: None,
+            }], Some(rev))
+        }).await.map_err(|e| e.to_string())?.map(|_| ()).map_err(|e| e.message)
+    }
+
     /// Import a new image rectangle and return its node ID.
     pub async fn import_image(path: String) -> Result<String, String> {
         desktop_image(path, None).await.map(|result| result.node_id)
@@ -512,7 +538,9 @@ async fn desktop_image(
     replace: Option<(Vec<String>, usize)>,
 ) -> Result<kyanbasu_core::ImportedImage, String> {
     let input = ImportImage {
-        path: Some(path.into()),
+        data: path.strip_prefix("data:image/png;base64,")
+            .or_else(|| path.strip_prefix("data:image/jpeg;base64,")).map(str::to_owned),
+        path: (!path.starts_with("data:")).then(|| path.into()),
         ..Default::default()
     };
     let mut ticket = session().image_ticket(Origin::Ui, input, replace).map_err(|err| err.message)?;

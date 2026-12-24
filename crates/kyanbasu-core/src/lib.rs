@@ -8,6 +8,7 @@
 //! sizes are in points. Camera translation and handle hit radii use view points.
 //! Omit a property to leave it alone, or send null to clear a stroke, shadow
 //! or explicit line height. Undo and cancel never recycle published IDs.
+mod clipboard;
 mod command;
 mod components;
 mod document;

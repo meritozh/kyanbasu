@@ -1,0 +1,351 @@
+use crate::*;
+use base64::prelude::*;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
+
+const TAG: &str = "KYAN/1 ";
+const LIMIT: usize = 8 << 20;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fragment {
+    format: String,
+    version: u32,
+    source_doc: String,
+    origin: Coordinates,
+    roots: Vec<NodeId>,
+    nodes: Vec<Node>,
+    images: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Coordinates {
+    x: f64,
+    y: f64,
+}
+
+fn bounds(doc: &Document, roots: &[NodeId]) -> ResultOf<Rect> {
+    let mut rect = doc.world_aabb(&roots[0])?;
+    for id in &roots[1..] {
+        rect = rect.union(doc.world_aabb(id)?);
+    }
+    Ok(rect)
+}
+
+impl Session {
+    pub fn copy_nodes(&self, ids: &[NodeId]) -> ResultOf<String> {
+        let snapshot = self.snapshot();
+        let doc = &snapshot.document;
+        let roots = doc.painter_order(ids)?;
+        let rect = bounds(doc, &roots)?;
+        let mut nodes = vec![];
+        let mut images = BTreeMap::new();
+        let mut remaining = LIMIT;
+        let mut materialized = HashSet::new();
+        for root in &roots {
+            for id in doc.subtree(root) {
+                require(nodes.len() < 10_000, "fragment.nodes")?;
+                let mut node = (*doc.nodes[&id]).clone();
+                if id == *root {
+                    let world = doc.world_transform(root)?;
+                    let center = world.apply(Point {
+                        x: node.width / 2.,
+                        y: node.height / 2.,
+                    });
+                    node.props.x = center.x - node.width / 2.;
+                    node.props.y = center.y - node.height / 2.;
+                    node.props.rotation = world.rotation_deg();
+                    node.parent = None;
+                }
+                if !node
+                    .parent
+                    .as_ref()
+                    .is_some_and(|p| materialized.contains(p))
+                {
+                    node.props.source = None;
+                }
+                if node.source.is_some() || matches!(node.kind, NodeKind::Instance { .. }) {
+                    materialized.insert(id);
+                }
+                for hash in node.image_refs() {
+                    if !images.contains_key(hash) {
+                        let data = self
+                            .images()
+                            .get(hash)
+                            .ok_or_else(|| DispatchError::invalid("image", "missing image"))?;
+                        let size = data.encoded.len().div_ceil(3) * 4;
+                        require(size <= remaining, "fragment.size")?;
+                        remaining -= size;
+                        images.insert(hash.clone(), BASE64_STANDARD.encode(&data.encoded));
+                    }
+                }
+                nodes.push(node);
+            }
+        }
+        let fragment = Fragment {
+            format: "kyanbasu.fragment".into(),
+            version: 1,
+            source_doc: doc.id.clone(),
+            origin: Coordinates {
+                x: rect.x,
+                y: rect.y,
+            },
+            roots,
+            nodes,
+            images,
+        };
+        let text = serde_json::to_string(&fragment)
+            .map_err(|e| DispatchError::invalid("fragment", e.to_string()))?;
+        require(text.len() + TAG.len() <= LIMIT, "fragment.size")?;
+        Ok(format!("{TAG}{text}"))
+    }
+}
+
+pub(crate) struct Prepared {
+    tree: Document,
+    rect: Rect,
+    digest: [u8; 32],
+}
+
+pub(crate) fn prepare(text: &str, images: &mut Vec<PreparedImage>) -> ResultOf<Prepared> {
+    require(text.len() <= LIMIT, "fragment.size")?;
+    let json = text
+        .strip_prefix(TAG)
+        .ok_or_else(|| DispatchError::invalid("fragment", "expected KYAN/1"))?;
+    let f: Fragment = serde_json::from_str(json)
+        .map_err(|e| DispatchError::invalid("fragment", e.to_string()))?;
+    require(
+        f.version == 1 && f.format == "kyanbasu.fragment" && document::valid_id(&f.source_doc),
+        "fragment",
+    )?;
+    require(
+        !f.roots.is_empty() && f.nodes.len() <= 10_000,
+        "fragment.nodes",
+    )?;
+    let mut tree = Document::default();
+    tree.id = f.source_doc;
+    let page = Arc::make_mut(&mut tree.pages[0]);
+    page.id = uuid::Uuid::new_v4().to_string();
+    page.roots = f.roots;
+    for n in f.nodes {
+        require(
+            tree.nodes.insert(n.id.clone(), Arc::new(n)).is_none(),
+            "fragment.id",
+        )?;
+    }
+    tree.validate_tree()?;
+    let rect = bounds(&tree, &tree.pages[0].roots)?;
+    require(
+        (rect.x - f.origin.x).abs() < 1e-6 && (rect.y - f.origin.y).abs() < 1e-6,
+        "fragment.origin",
+    )?;
+    let refs: HashSet<_> = tree.nodes.values().flat_map(|n| n.image_refs()).collect();
+    require(refs.len() == f.images.len(), "fragment.images")?;
+    for (hash, data) in f.images {
+        require(refs.contains(&hash), "fragment.images")?;
+        let image = ImageStore::prepare(image_bytes(&data)?)?;
+        require(image.hash == hash, "fragment.hash")?;
+        images.push(image);
+    }
+    Ok(Prepared {
+        tree,
+        rect,
+        digest: Sha256::digest(text).into(),
+    })
+}
+
+#[derive(Clone)]
+pub(crate) struct Placement {
+    digest: [u8; 32],
+    page: PageId,
+    delta: f64,
+}
+
+fn main(doc: &Document, id: &str) -> bool {
+    doc.nodes.get(id).is_some_and(|n| {
+        matches!(
+            n.kind,
+            NodeKind::Frame {
+                component: Some(_),
+                ..
+            }
+        ) && n.source.is_none()
+    })
+}
+
+impl Prepared {
+    pub fn insert(
+        self,
+        doc: &mut Document,
+        cmd: &Command,
+        state: &mut EditorState,
+        last: &mut Option<Placement>,
+        rev: u64,
+        created: &mut Vec<NodeId>,
+    ) -> ResultOf<usize> {
+        let Command::PasteNodes {
+            page,
+            parent,
+            at,
+            offset,
+            ..
+        } = cmd
+        else {
+            unreachable!()
+        };
+        doc.before_command(cmd)?;
+        let dest = doc.destination(parent.as_deref(), page.as_deref())?;
+        let page = doc.pages[dest].id.clone();
+        let (transform, _) = doc.target(parent.as_deref())?;
+        let inv = transform
+            .inverse()
+            .ok_or_else(|| DispatchError::invalid("parent", "invalid transform"))?;
+        let Self { tree, rect, digest } = self;
+        let roots = &tree.pages[0].roots;
+        let same = tree.id == doc.id;
+        let delta = if let Some(p) = last
+            .as_ref()
+            .filter(|p| p.digest == digest && p.page == page)
+        {
+            p.delta + 16.
+        } else {
+            16.
+        };
+        let shift = if let Some(p) = at {
+            Point {
+                x: p.x - rect.x,
+                y: p.y - rect.y,
+            }
+        } else if let Some(p) = offset {
+            *p
+        } else if same && roots.iter().all(|id| doc.node_page(id) == Some(&page)) {
+            *last = Some(Placement {
+                digest,
+                page: page.clone(),
+                delta,
+            });
+            Point { x: delta, y: delta }
+        } else {
+            let camera = if state.active_page == page {
+                state.camera
+            } else {
+                state
+                    .page_views
+                    .get(&page)
+                    .map(|v| v.camera)
+                    .unwrap_or_default()
+            };
+            let center = camera.view_to_world(Point {
+                x: state.viewport.width / 2.,
+                y: state.viewport.height / 2.,
+            });
+            Point {
+                x: center.x - rect.x - rect.width / 2.,
+                y: center.y - rect.y - rect.height / 2.,
+            }
+        };
+        let order: Vec<_> = roots.iter().flat_map(|id| tree.subtree(id)).collect();
+        let mut map = HashMap::new();
+        for old in &order {
+            let mut id = doc.allocate(None)?;
+            while tree.nodes.contains_key(&id) {
+                id = doc.allocate(None)?;
+            }
+            map.insert(old.clone(), id.clone());
+            created.push(id);
+        }
+        doc.invalidate_index();
+        let mut detached = 0;
+        for old in order {
+            let mut n = (*tree.nodes[&old]).clone();
+            n.id = map[&old].clone();
+            n.rev = rev;
+            let root = n.parent.is_none();
+            if let Some(p) = &n.parent {
+                let owner = &doc.nodes[&map[p]];
+                n.parent = Some(owner.id.clone());
+                if owner.source.is_none() && !matches!(owner.kind, NodeKind::Instance { .. }) {
+                    n.props.source = None;
+                } else if let Some(src) = &mut n.props.source
+                    && let Some(id) = map.get(src)
+                {
+                    *src = id.clone();
+                }
+            } else {
+                n.parent = parent.clone();
+                let center = inv.apply(Point {
+                    x: n.x + n.width / 2. + shift.x,
+                    y: n.y + n.height / 2. + shift.y,
+                });
+                n.props.x = center.x - n.width / 2.;
+                n.props.y = center.y - n.height / 2.;
+                n.props.rotation =
+                    model::normalize_rotation(n.rotation - transform.rotation_deg())?;
+            }
+            if let Some(children) = n.props.kind.children_mut() {
+                for child in children {
+                    *child = map[child].clone();
+                }
+            }
+            if let NodeKind::Instance {
+                component,
+                children,
+                layout,
+                clip_content,
+                overrides,
+            } = &mut n.props.kind
+            {
+                if main(&tree, component) {
+                    *component = map[component].clone();
+                    *overrides = std::mem::take(overrides)
+                        .into_iter()
+                        .map(|(k, v)| (map.get(&k).cloned().unwrap_or(k), v))
+                        .collect();
+                } else if !same || !main(doc, component) {
+                    n.props.kind = NodeKind::Frame {
+                        children: std::mem::take(children),
+                        layout: *layout,
+                        clip_content: *clip_content,
+                        component: None,
+                    };
+                    detached += 1;
+                }
+            }
+            // Normalization inherits rotation unless the change of coordinate
+            // space is recorded as an override on the pasted instance.
+            if root
+                && let NodeKind::Instance {
+                    component,
+                    overrides,
+                    ..
+                } = &mut n.props.kind
+            {
+                let source_rotation = doc.nodes.get(component).map(|m| m.rotation);
+                if source_rotation.is_some_and(|r| (r - n.props.rotation).abs() > 1e-8) {
+                    overrides
+                        .entry(component.clone())
+                        .or_default()
+                        .insert(OverrideField::Rotation);
+                }
+            }
+            n.validate()?;
+            doc.derived.dirty.nodes.insert(n.id.clone());
+            doc.nodes.insert(n.id.clone(), Arc::new(n));
+        }
+        let ids: Vec<_> = roots.iter().map(|id| map[id].clone()).collect();
+        doc.siblings(dest, parent.as_deref(), rev)
+            .extend(ids.clone());
+        doc.validate()?;
+        if state.active_page == page {
+            state.selection = ids;
+        } else {
+            state.page_views.entry(page).or_default().selection = ids;
+        }
+        Ok(detached)
+    }
+}

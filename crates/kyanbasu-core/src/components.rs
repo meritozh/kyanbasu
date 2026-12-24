@@ -114,7 +114,8 @@ impl Document {
     pub(crate) fn before_command(&self, c: &Command) -> ResultOf<Vec<Arc<Node>>> {
         use Command::*;
         match c {
-            CreateNode { parent, .. }
+            PasteNodes { parent, .. }
+            | CreateNode { parent, .. }
             | MoveNodes { parent, .. }
             | CreateInstance { parent, .. } => {
                 if let Some(p) = parent {

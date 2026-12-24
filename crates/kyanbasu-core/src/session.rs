@@ -96,6 +96,7 @@ impl ImageTicket {
 }
 
 enum PreparedFile {
+    Clipboard(VecDeque<clipboard::Prepared>, Vec<PreparedImage>),
     Image(PreparedImage),
     Open {
         doc: Document,
@@ -203,6 +204,7 @@ struct Draft {
     meta: DocMeta,
     saved: u64,
     next_token: u64,
+    last_paste: Option<clipboard::Placement>,
 }
 impl Draft {
     fn new(doc: Document, generation: u64) -> Self {
@@ -227,6 +229,7 @@ impl Draft {
             meta,
             saved: 0,
             next_token: 1,
+            last_paste: None,
         }
     }
     fn save_document(&self, origin: &Origin) -> Arc<Document> {
@@ -636,6 +639,19 @@ impl Session {
     /// Applies an atomic batch. The optional revision checks the published
     /// revision for every batch, including editor-only changes.
     /// Only observable changes advance seq, including view-only changes.
+    /// Recheck the exact selection under the dispatch mutex after an OS clipboard write.
+    pub fn finish_cut(&self, ids: Vec<NodeId>, rev: u64) -> ResultOf<()> {
+        self.with_editor(|editor| {
+            let commands = vec![Command::DeleteNodes { ids: ids.clone() }];
+            self.check_gate(editor, &Origin::Ui, &commands)?;
+            if editor.current.state.selection != ids {
+                return Err(DispatchError::new(ErrorKind::StaleRevision, "cut selection changed"));
+            }
+            self.apply_locked(editor, Origin::Ui, commands, Some(rev), Some("Cut".into()))?;
+            Ok(())
+        })
+    }
+
     pub fn dispatch(
         &self,
         origin: Origin,
@@ -651,6 +667,28 @@ impl Session {
         expected_rev: Option<u64>,
         label: Option<String>,
     ) -> ResultOf<DispatchOk> {
+        if cmds.iter().any(|c| matches!(c, Command::PasteNodes { .. })) {
+            let epoch = {
+                let mut editor = self.editor.lock();
+                self.check_gate(&mut editor, &origin, &cmds)?;
+                (editor.control_epoch, editor.current.meta.generation, editor.current.state.active_page.clone())
+            };
+            let mut queue = VecDeque::new();
+            let mut images = vec![];
+            for (i, cmd) in cmds.iter().enumerate() {
+                if let Command::PasteNodes { fragment, .. } = cmd {
+                    queue.push_back(clipboard::prepare(fragment, &mut images).map_err(|e| e.at(i))?);
+                }
+            }
+            return self.with_editor(|editor| {
+                self.check_gate(editor, &origin, &cmds)?;
+                if epoch != (editor.control_epoch, editor.current.meta.generation, editor.current.state.active_page.clone()) {
+                    return Err(DispatchError::new(ErrorKind::StaleRevision, "paste target changed"));
+                }
+                self.apply_locked_prepared(editor, origin, cmds, expected_rev, label,
+                    Some(PreparedFile::Clipboard(queue, images)))
+            });
+        }
         // File bytes are read or written before taking the editor mutex. The
         // final transaction rechecks control and the document identity.
         if cmds.len() == 1 {
@@ -922,6 +960,7 @@ impl Session {
         let mut creation = None;
         let mut hint_page = None;
         let mut pen_entry = None;
+        let mut detached_count = 0;
         let mut created = vec![];
         let mut rebuild = false;
         let mut reset = false;
@@ -1279,7 +1318,8 @@ impl Session {
                     let doc = &draft.version.doc;
                     let mut deleting = None;
                     hint_page = match &mut c {
-                        Command::CreateNode { page, parent, .. }
+                        Command::PasteNodes { page, parent, .. }
+                        | Command::CreateNode { page, parent, .. }
                         | Command::CreateInstance { page, parent, .. }
                         | Command::MoveNodes { page, parent, .. } => {
                             if page.is_none() && parent.is_none() {
@@ -1323,9 +1363,18 @@ impl Session {
                         c,
                         Command::CreatePage { .. } | Command::DuplicatePage { .. }
                     );
-                    Arc::make_mut(&mut draft.version.doc)
-                        .apply(c, previous.rev + 1, &mut created)
-                        .map_err(|e| e.at(i))?;
+                    let doc = Arc::make_mut(&mut draft.version.doc);
+                    if let Command::PasteNodes { .. } = &c {
+                        let Some(PreparedFile::Clipboard(queue, _)) = &mut prepared else {
+                            return Err(DispatchError::invalid("fragment", "missing preparation").at(i));
+                        };
+                        detached_count += queue.pop_front().unwrap()
+                            .insert(doc, &c, &mut draft.state, &mut draft.last_paste, previous.rev + 1, &mut created)
+                            .map_err(|e| e.at(i))?;
+                    } else {
+                        draft.last_paste = None;
+                        doc.apply(c, previous.rev + 1, &mut created).map_err(|e| e.at(i))?;
+                    }
                     if creates_page {
                         hint_page = created.get(first_created).cloned();
                     }
@@ -1350,14 +1399,14 @@ impl Session {
             draft.version.doc.validate().map_err(|e| e.at(count - 1))?;
             // Validate against the staged blob. Install only after all fallible
             // dispatch checks, before scene construction and publication.
-            let pending = match &prepared {
-                Some(PreparedFile::Image(image)) => Some(&image.hash),
-                _ => None,
+            let images = match prepared {
+                Some(PreparedFile::Image(image)) => vec![image],
+                Some(PreparedFile::Clipboard(_, images)) => images,
+                _ => vec![],
             };
-            self.images
-                .validate(&draft.version.doc, pending)
-                .map_err(|e| e.at(count - 1))?;
-            if let Some(PreparedFile::Image(image)) = prepared {
+            let hashes = images.iter().map(|image| &image.hash).collect();
+            self.images.validate(&draft.version.doc, &hashes).map_err(|e| e.at(count - 1))?;
+            for image in images {
                 self.images.install(image);
             }
             draft.prune();
@@ -1416,6 +1465,7 @@ impl Session {
             return Ok(DispatchOk {
                 seq: previous.seq,
                 rev: previous.rev,
+                detached_count,
                 created_ids: created,
                 changed_ids: ids,
             });
@@ -1477,6 +1527,7 @@ impl Session {
         Ok(DispatchOk {
             seq,
             rev,
+            detached_count,
             created_ids: created,
             changed_ids: ids,
         })

@@ -952,3 +952,90 @@ test("Pages show the blocking instance and gate cross-page Go to Main", async ()
   await app.waitFor("Main Component");
   expect(app.accessibility("label:Page 1")?.selected).toBe(true);
 });
+
+test("clipboard canvas shortcuts copy tagged JSON, paste, cut and undo", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
+  app.onDialog(d => { throw new Error(JSON.stringify(d)); });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "rectangle", x: 20, name: "Sample" } },
+    { type: "set_selection", ids: ["box"] });
+  await app.waitFor("label:Sample");
+  await app.waitFor("label:X");
+  await app.keyboard.press("cmd+c");
+  await app.waitUntil(() => !!app.clipboard()?.startsWith("KYAN/1 "));
+  expect(JSON.parse(app.clipboard()!.slice(7)).roots).toEqual(["box"]);
+  await app.keyboard.press("cmd+v");
+  await app.waitUntil(() => app.value("label:X") === "36");
+  await app.keyboard.press("cmd+x");
+  await app.waitUntil(() => !Kyanbasu.node("n1"));
+  expect(!!node()).toBe(true);
+  dispatch({ type: "undo" });
+  expect(node("n1").x).toBe(36);
+});
+
+test("clipboard plain text creates auto width text and stale cuts preserve nodes", async () => {
+  const app = await open("./tests/MenuProbe.tsx", { platform: "macos", width: 1280, height: 900, clipboard: "Hello clipboard" });
+  app.onDialog(() => "OK");
+  dispatch({ type: "new_document" });
+  await app.waitFor("editable 0");
+  expect(app.clipboard()).toBe("Hello clipboard");
+  // nsh headless cannot answer file or image reads. Supply empty representations.
+  await app.press("label:Paste text only");
+  await app.waitFor("editable 1");
+  await app.press("label:Refused cut");
+  await app.waitUntil(() => app.dialogs().some(d => d.message?.includes("Clipboard write failed") === true));
+  await app.waitFor("editable 1");
+  await app.rightClick("id:probe");
+  await app.chooseMenuItem("Edit > Copy");
+  await app.waitUntil(() => !!app.clipboard()?.startsWith("KYAN/1 "));
+  const text = JSON.parse(app.clipboard()!.slice(7)).nodes[0];
+  expect(text.kind).toBe("text");
+  expect(text.content).toBe("Hello clipboard");
+  expect(text.sizing).toBe("auto_width");
+  const { rev } = Kyanbasu.copyNodes([text.id]) as { rev: string };
+  dispatch({ type: "set_selection", ids: [] });
+  let rejected = false;
+  try { Kyanbasu.finishCut([text.id], rev); } catch { rejected = true; }
+  expect(rejected).toBe(true);
+  expect(node(text.id).content).toBe("Hello clipboard");
+});
+
+test("clipboard viewer disables every canvas action", async () => {
+  const app = await open("./tests/MenuProbe.tsx", { platform: "macos" });
+  app.onDialog(d => { throw new Error(JSON.stringify(d)); });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "rectangle" } },
+    { type: "set_selection", ids: ["box"] });
+  await app.waitFor("editable 1");
+  expect(Kyanbasu.testAcquire("clipboard")).toBe(true);
+  await app.waitFor("viewer 1");
+  await app.rightClick("id:probe");
+  for (const action of ["Cut", "Copy", "Paste", "Duplicate"])
+    expect(app.menu()!.find(item => item.label === "Edit > " + action)?.disabled).toBe(true);
+  await app.closeMenu();
+  Kyanbasu.stop();
+  await app.waitFor("editable 1");
+});
+
+test("clipboard focus routes Edit to native Inspector and inline inputs", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900, clipboard: "original" });
+  app.onDialog(d => { throw new Error(JSON.stringify(d)); });
+  dispatch({ type: "new_document" });
+  dispatch({ type: "create_node", id: "box", node: { kind: "text", name: "Focus sample", content: "hello" } },
+    { type: "set_selection", ids: ["box"] });
+  await app.waitFor("label:Focus sample");
+  await app.waitFor("label:X");
+  await app.type("label:X", "5");
+  await app.keyboard.press("cmd+c");
+  expect(!!app.clipboard()?.startsWith("KYAN/1 ")).toBe(false);
+  await app.press("label:Select");
+  dispatch({ type: "begin_text_edit", id: "box" });
+  await app.waitFor("id:inline-sink");
+  await app.type("id:inline-sink", "typed");
+  await app.keyboard.press("cmd+c");
+  expect(!!app.clipboard()?.startsWith("KYAN/1 ")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.layout("id:inline-sink"));
+  await app.keyboard.press("cmd+c");
+  await app.waitUntil(() => !!app.clipboard()?.startsWith("KYAN/1 "));
+});

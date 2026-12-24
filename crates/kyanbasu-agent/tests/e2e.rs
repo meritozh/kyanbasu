@@ -121,7 +121,7 @@ fn card() -> Value {
 async fn exercise(path: &Path, session: &Session) {
     let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
     let tools = service.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 18);
     let import = tools.iter().find(|t| t.name == "import_image").unwrap();
     for key in ["data", "path", "name", "parent", "page", "x", "y"] {
         assert!(import.input_schema["properties"][key].is_object());
@@ -518,6 +518,14 @@ async fn exercise(path: &Path, session: &Session) {
         {"type":"create_component","id":"master","ids":["tile"],"description":"Tile"},
         {"type":"create_instance","component":"master","id":"copy","x":10,"y":30}
     ]})).await;
+    let copied = ok(&client, "copy_nodes", json!({"ids":["tile"]})).await;
+    assert!(copied["fragment"].as_str().unwrap().starts_with("KYAN/1 "));
+    let pasted = ok(&client, "dispatch", json!({"commands":[
+        {"type":"paste_nodes","fragment":copied["fragment"],"at":{"x":40,"y":42}}
+    ]})).await;
+    let pasted_id = &pasted["created_ids"][0];
+    assert_eq!(ok(&client,"get_node",json!({"id":pasted_id})).await["x"],40.);
+    ok(&client,"dispatch",json!({"commands":[{"type":"delete_nodes","ids":[pasted_id]}]})).await;
     let copies = ok(&client, "query_nodes", json!({"kind":"instance"})).await;
     let copy = &copies["nodes"][0];
     assert_eq!(copy["component"], "master");

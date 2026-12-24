@@ -56,6 +56,16 @@ struct DocumentTree {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct CopyRequest {
+    ids: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Copied {
+    fragment: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct NodeRequest {
     id: String,
 }
@@ -326,6 +336,15 @@ impl Agent {
     fn query_nodes(&self, Parameters(filter): Parameters<NodeFilter>) -> CallToolResult {
         match self.connection.session.query_pages(filter) {
             Ok(nodes) => CallToolResult::structured(json!(Nodes { nodes })),
+            Err(err) => tool_error(json!(err)),
+        }
+    }
+
+    /// Copy a selection to a portable KYAN/1 fragment without touching the system clipboard.
+    #[tool(output_schema = schema_for_output::<Copied>())]
+    fn copy_nodes(&self, Parameters(p): Parameters<CopyRequest>) -> CallToolResult {
+        match self.connection.session.copy_nodes(&p.ids) {
+            Ok(fragment) => CallToolResult::structured(json!(Copied { fragment })),
             Err(err) => tool_error(json!(err)),
         }
     }

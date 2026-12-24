@@ -215,9 +215,18 @@ One `NodeInfo`. An unknown ID returns a `not_found` error. Both read tools retur
 `kind:"group"` with `children` in paint order. Use the derived world `bounds` for geometry.
 The stored group box can lag child edits until the batch or gesture commits.
 
+### `copy_nodes { ids }`
+
+Read-only. Returns `{ fragment }` without accessing the OS clipboard or requiring control.
+The string starts with `KYAN/1 ` followed by JSON containing `format: "kyanbasu.fragment"`,
+`version: 1`, `source_doc`, world-space `origin`, painter-ordered `roots`, flat `nodes` and
+an `images` map from SHA-256 identifiers to base64 PNG/JPEG bytes. Selected descendants
+of another selected node appear only once. The full UTF-8 string is limited to 8 MiB
+and the fragment to 10,000 nodes. Pass the string unchanged to `paste_nodes`.
+
 ### `dispatch { commands, expected_rev?, label? }`
 
-Apply a batch atomically. Returns `DispatchOk {rev, seq, created_ids, changed_ids}`. `expected_rev` rejects the batch
+Apply a batch atomically. Returns `DispatchOk {rev, seq, created_ids, changed_ids, detached_count}`. `expected_rev` rejects the batch
 with `stale_revision` if the document revision differs; it applies to any batch. See [Commands](#commands) and
 [Errors](#errors).
 
@@ -247,7 +256,16 @@ with `stale_revision` if the document revision differs; it applies to any batch.
 No parameters. Return `DispatchOk`. Fail with a `validation` error (`path: "history"`) when the stack is empty.
 Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v6 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1.
 
-For `create_node`, `create_instance`, `move_nodes` and `import_image`, an omitted parent targets the specified page or the active page. A parent implies its own page. An explicit conflicting page fails validation. Instance links stay live across pages. Use `dispatch` for page commands, including from `--cli call dispatch`.
+**`paste_nodes { fragment, page?, parent?, at?, offset? }`** requires control. It allocates
+fresh IDs, selects the pasted roots on the destination page and supports undo. Supply
+`at: {x, y}` to place the group’s top-left world bound, or `offset: {x, y}` to translate
+from its original position. With neither, same-page copies advance by 16 points per
+axis per paste. Other pages and documents use the viewport center. Instances reconnect
+to a copied main or an existing same-document main. Otherwise they become editable
+frames with resolved appearance. The batch result counts these in `detached_count`.
+Invalid trees, depth above 48, malformed data or image hash mismatches reject the batch.
+
+For `create_node`, `create_instance`, `move_nodes`, `paste_nodes` and `import_image`, an omitted parent targets the specified page or the active page. A parent implies its own page. An explicit conflicting page fails validation. Instance links stay live across pages. Use `dispatch` for page commands, including from `--cli call dispatch`.
 
 ### `get_editor_state`
 

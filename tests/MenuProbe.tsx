@@ -1,9 +1,9 @@
 // Headless nsh exposes menu entries through context menus only. Build the
 // application menu in the mounted engine so it reads the live editor signals.
-import { mount, signal, Text, View } from "nsh";
+import { Clipboard, mount, signal, Text, View } from "nsh";
 import { Menu, Window } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
-import { canEdit, inlineInput, nodes, selection } from "../src/store/editor";
+import { copyCanvas, pasteCanvas, canEdit, inlineInput, nodes, selection } from "../src/store/editor";
 import { applicationMenu } from "../src/store/menu";
 import { inlineEvents } from "../src/store/inline";
 import { Action } from "../src/ui/Controls";
@@ -16,6 +16,12 @@ function Probe() {
   return (
     <View testID="probe" class="flex-1" onContextMenu={() => void Menu.popup(applicationMenu(selection))}>
       <Text>{(canEdit() ? "editable " : "viewer ") + selection().length}</Text>
+      <Action label="Paste text only" onPress={() => void pasteCanvas({
+        readText: () => Clipboard.readText(), readFiles: async () => [], readImage: async () => null,
+      })} />
+      <Action label="Refused cut" onPress={() => void copyCanvas(true, {
+        writeText: async () => "failed", readText: async () => "",
+      })} />
       <Text>{nodes()[0]?.fills[0]?.type ?? ""}</Text>
       <Text>{inlineInput().id ? `range ${inlineInput().start}-${inlineInput().end}` : ""}</Text>
       <If when={!!inlineInput().id}>

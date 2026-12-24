@@ -1,3 +1,4 @@
+import { inputFocus } from "../store/focus";
 import { linkedSignal, Text, View, type JSX } from "nsh";
 import { AlertDialog, Button, Input, Slider, Tooltip } from "nsh/base";
 import { Icon, type IconName } from "./Icon";
@@ -76,6 +77,7 @@ export function Field(props: {
   readonly: boolean;
   multiline?: boolean;
 }) {
+  const focus = inputFocus();
   const draft = linkedSignal<string | undefined>(() => {
     // Discard any uncommitted value on a change of controller.
     void props.readonly;
@@ -101,12 +103,12 @@ export function Field(props: {
         value={draft() ?? (props.value === undefined ? "" : String(props.value))}
         placeholder={props.value === undefined ? "Mixed" : ""}
         multiline={props.multiline}
-        onChange={({ value }) => draft.set(value)}
+        onChange={({ value }) => { focus.focus(); draft.set(value); }}
         onKeyPress={({ key }) => {
           if (key === "Escape") draft.set(undefined);
         }}
         onSubmit={commit}
-        onBlur={commit}
+        onFocus={focus.focus} onBlur={() => { focus.blur(); commit(); }}
       />
     </View>
   );

@@ -1,3 +1,4 @@
+import { inputFocus } from "./src/store/focus";
 import { cleanup, keymap, mount, View, type ViewRef } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Canvas, Kyanbasu } from "kyanbasu-native";
@@ -12,6 +13,7 @@ import { canEdit, inlineInput } from "./src/store/editor";
 
 function InlineSink(props: { id: string; restore: () => void }) {
   // Keep late blur callbacks bound to the node that owned this input.
+  const focus = inputFocus();
   const id = props.id;
   const send = (event: object) => Kyanbasu.textInput(id, event);
   const events = inlineEvents(send);
@@ -31,7 +33,7 @@ function InlineSink(props: { id: string; restore: () => void }) {
       }}
       onSelectionChange={e => events.select(e.start, e.end)}
       onCompositionChange={e => events.compose(e.text)}
-      onBlur={() => { events.cancel(); send({ commit: true }); }} />
+      onFocus={focus.focus} onBlur={() => { focus.blur(); events.cancel(); send({ commit: true }); }} />
   );
 }
 

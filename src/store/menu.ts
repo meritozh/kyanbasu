@@ -1,3 +1,4 @@
+import { textInputFocused } from "./focus";
 import { cancelInlineSelection } from "./inline";
 import { effect } from "nsh";
 import { Menu, type MenuItem, pickSavePath } from "nsh/desktop";
@@ -5,7 +6,7 @@ import { Kyanbasu } from "kyanbasu-native";
 import {
   createComponent, createInstance, detachInstance, eligibleComponent, goToMain, instanceTargets,
   resetOverrides, selectedInstances, selectedMain, canGoToMain,
-  chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineInput, docMeta, history, selection } from "./editor";
+  copyCanvas, pasteCanvas, chooseImage, applyPath, canApplyPath, pathActions, arrange, canEdit, canGroup, canUngroup, dispatch, inlineInput, docMeta, history, selection } from "./editor";
 import { discardChanges, report } from "../ui/Controls";
 
 export function saveOptions(name: string) {
@@ -40,6 +41,15 @@ export function installMenu() {
 }
 
 export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
+  const disabled = !canEdit() || !selectedIds().length;
+  const clipboard: MenuItem[] = textInputFocused() || inlineInput().id ? [
+    { role: "cut" }, { role: "copy" }, { role: "paste" },
+  ] : [
+    { label: "Cut", shortcut: "cmd+x", disabled, onSelect: () => copyCanvas(true) },
+    { label: "Copy", shortcut: "cmd+c", disabled, onSelect: () => copyCanvas(false) },
+    { label: "Paste", shortcut: "cmd+v", disabled: !canEdit(), onSelect: () => pasteCanvas() },
+    { label: "Duplicate", shortcut: "cmd+d", disabled, onSelect: () => transform("duplicate_nodes", {}) },
+  ];
   const transform = (type: string, extra: Record<string, unknown>) => {
     if (canEdit()) dispatch({ type, ids: selectedIds(), ...extra });
   };
@@ -71,9 +81,7 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
             onSelect: () => dispatch({ type: "redo" }),
           },
           { type: "separator" },
-          { role: "cut" },
-          { role: "copy" },
-          { role: "paste" },
+          ...clipboard,
           inlineInput().id ? {
             label: "Select All", shortcut: "cmd+a", disabled: !canEdit(),
             onSelect: () => {

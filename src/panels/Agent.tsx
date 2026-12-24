@@ -1,3 +1,4 @@
+import { inputFocus } from "../store/focus";
 import { List, signal, Text, View } from "nsh";
 import { Input, Select, TextView } from "nsh/base";
 import { Kyanbasu } from "kyanbasu-native";
@@ -80,6 +81,7 @@ function TranscriptRow(props: { item: Item }) {
 }
 
 export function Agent() {
+  const focus = inputFocus();
   const canSend = () => ready() && canEdit() && !!draft().trim();
   function send() {
     if (!canSend()) return;
@@ -128,13 +130,14 @@ export function Agent() {
       </List>
       <View class="m-3 p-2 gap-2 rounded-lg bg-background border border-border focus-within:outline-1 focus-within:outline-ring">
         <Input
+          onFocus={focus.focus} onBlur={focus.blur}
           accessibilityLabel="Message"
           placeholder="Describe a change…"
           multiline
           submitBehavior="submit"
           class="h-16 text-sm text-foreground"
           value={draft()}
-          onChange={({ value }) => draft.set(value)}
+          onChange={({ value }) => { focus.focus(); draft.set(value); }}
           onSubmit={send}
         />
         <View class="flex-row items-center justify-end gap-2">
