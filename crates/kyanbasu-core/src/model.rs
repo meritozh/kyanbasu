@@ -27,6 +27,16 @@ pub struct Blur {
 }
 
 pub type NodeId = String;
+pub type PageId = String;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub id: PageId,
+    pub name: String,
+    pub roots: Vec<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+}
 pub type NodeStore = HashMap<NodeId, Arc<Node>>;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Document {
@@ -36,7 +46,7 @@ pub struct Document {
     pub id: String,
     pub name: String,
     pub next_id: u64,
-    pub roots: Vec<NodeId>,
+    pub pages: Vec<Arc<Page>>,
     pub nodes: NodeStore,
     // Persist tombstones so that client ids cannot alias deleted nodes after reopen.
     pub(crate) retired: BTreeSet<NodeId>,
@@ -49,7 +59,12 @@ impl Default for Document {
             id: uuid::Uuid::new_v4().to_string(),
             name: crate::default_document_name().into(),
             next_id: 1,
-            roots: vec![],
+            pages: vec![Arc::new(Page {
+                id: "p1".into(),
+                name: "Page 1".into(),
+                roots: vec![],
+                background: None,
+            })],
             nodes: HashMap::new(),
             retired: BTreeSet::new(),
         }
@@ -824,7 +839,7 @@ pub(crate) fn normalize_rotation(value: f64) -> ResultOf<f64> {
     }
     Ok(value)
 }
-fn color(s: &str) -> bool {
+pub(crate) fn color(s: &str) -> bool {
     s.len() == 9 && s.starts_with('#') && s.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
 }
 impl Paint {

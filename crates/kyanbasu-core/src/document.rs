@@ -32,7 +32,25 @@ impl Document {
             "retired",
         )?;
         let mut seen = HashSet::new();
-        let mut pending: Vec<_> = self.roots.iter().map(|id| (id, None, 1)).collect();
+        require(!self.pages.is_empty(), "page")?;
+        let mut pages = HashSet::new();
+        for p in &self.pages {
+            require(
+                valid_id(&p.id)
+                    && pages.insert(&p.id)
+                    && !self.nodes.contains_key(&p.id)
+                    && !self.retired.contains(&p.id),
+                "page",
+            )?;
+            require(p.name == pages::page_name(&p.name)?, "name")?;
+            require(p.background.as_deref().is_none_or(model::color), "color")?;
+        }
+        let mut pending: Vec<_> = self
+            .pages
+            .iter()
+            .flat_map(|p| &p.roots)
+            .map(|id| (id, None, 1))
+            .collect();
         while let Some((id, parent, depth)) = pending.pop() {
             require(depth <= MAX_DEPTH, "depth")?;
             require(seen.insert(id), "duplicate or cyclic child")?;
@@ -73,7 +91,18 @@ impl Document {
         Ok(())
     }
     pub(crate) fn allocate(&mut self, id: Option<NodeId>) -> ResultOf<NodeId> {
-        let used = |id: &str| self.nodes.contains_key(id) || self.retired.contains(id);
+        self.allocate_prefixed(id, "n")
+    }
+    pub(crate) fn allocate_prefixed(
+        &mut self,
+        id: Option<NodeId>,
+        prefix: &str,
+    ) -> ResultOf<NodeId> {
+        let used = |id: &str| {
+            self.pages.iter().any(|p| p.id == id)
+                || self.nodes.contains_key(id)
+                || self.retired.contains(id)
+        };
         if let Some(id) = id {
             require(valid_id(&id), "id")?;
             if used(&id) {
@@ -85,7 +114,7 @@ impl Document {
             return Ok(id);
         }
         loop {
-            let id = format!("n{}", self.next_id);
+            let id = format!("{prefix}{}", self.next_id);
             self.next_id = self
                 .next_id
                 .checked_add(1)
@@ -130,11 +159,16 @@ impl Document {
         n.rev = rev;
         n
     }
-    pub(crate) fn siblings(&mut self, parent: Option<&str>, rev: u64) -> &mut Vec<NodeId> {
+    pub(crate) fn siblings(
+        &mut self,
+        page: usize,
+        parent: Option<&str>,
+        rev: u64,
+    ) -> &mut Vec<NodeId> {
         if let Some(id) = parent {
             self.edit(id, rev).props.kind.children_mut().expect("validated container")
         } else {
-            &mut self.roots
+            &mut Arc::make_mut(&mut self.pages[page]).roots
         }
     }
     // Normalize a selection containing both a frame and its descendants.
@@ -160,7 +194,7 @@ impl Document {
     fn painter_order(&self, ids: &[NodeId]) -> ResultOf<Vec<NodeId>> {
         let mut wanted: HashSet<_> = self.top_level(ids)?.into_iter().collect();
         let mut ordered = Vec::with_capacity(wanted.len());
-        let mut stack: Vec<_> = self.roots.iter().rev().collect();
+        let mut stack: Vec<_> = self.pages.iter().flat_map(|p| &p.roots).rev().collect();
         while let Some(id) = stack.pop() {
             if wanted.remove(id) {
                 ordered.push(id.clone());
@@ -265,7 +299,12 @@ impl Document {
             let children = self.nodes[&id].kind.children().to_vec();
             if children.is_empty() {
                 let parent = self.nodes[&id].parent.clone();
-                self.siblings(parent.as_deref(), self.nodes[&id].rev).retain(|x| x != &id);
+                self.siblings(
+                    self.containing_page(&id),
+                    parent.as_deref(),
+                    self.nodes[&id].rev,
+                )
+                .retain(|x| x != &id);
                 self.nodes.remove(&id);
                 self.retired.insert(id);
                 changed = true;
@@ -338,11 +377,23 @@ impl Document {
         let parents: HashSet<_> = ids.iter().map(|id| self.nodes[id].parent.clone()).collect();
         let removed: HashSet<_> = ids.iter().collect();
         for parent in parents {
-            self.siblings(parent.as_deref(), rev)
-                .retain(|id| !removed.contains(id));
+            if let Some(parent) = parent {
+                self.edit(&parent, rev)
+                    .props
+                    .kind
+                    .children_mut()
+                    .unwrap()
+                    .retain(|id| !removed.contains(id));
+            } else {
+                for page in &mut self.pages {
+                    if page.roots.iter().any(|id| removed.contains(id)) {
+                        Arc::make_mut(page).roots.retain(|id| !removed.contains(id));
+                    }
+                }
+            }
         }
     }
-    fn duplicate(
+    pub(crate) fn duplicate(
         &mut self,
         old: &str,
         parent: Option<NodeId>,
@@ -424,6 +475,7 @@ impl Document {
                 });
             }
             Command::CreateInstance {
+                page,
                 component,
                 parent,
                 index,
@@ -432,17 +484,20 @@ impl Document {
                 id,
                 name,
             } => {
-                self.create_instance(component, parent, index, x, y, id, name, rev, created)?;
+                let page = self.destination(parent.as_deref(), page.as_deref())?;
+                self.create_instance(page, component, parent, index, x, y, id, name, rev, created)?;
             }
             Command::DetachInstance { ids } => self.detach_instances(ids, rev)?,
             Command::ResetOverrides { ids, fields } => self.reset_instances(ids, fields, rev)?,
 
             Command::CreateNode {
+                page,
                 id,
                 parent,
                 index,
                 mut node,
             } => {
+                let page = self.destination(parent.as_deref(), page.as_deref())?;
                 let (_, depth) = self.target(parent.as_deref())?;
                 require(depth < MAX_DEPTH, "depth")?;
                 require(node.kind.children().is_empty(), "children")?;
@@ -452,7 +507,7 @@ impl Document {
                 node.normalize_rotation()?;
                 node.validate()?;
                 let id = self.allocate(id)?;
-                let list = self.siblings(parent.as_deref(), rev);
+                let list = self.siblings(page, parent.as_deref(), rev);
                 let i = index.unwrap_or(list.len());
                 require(i <= list.len(), "index")?;
                 list.insert(i, id.clone());
@@ -522,6 +577,7 @@ impl Document {
                 let ids = self.painter_order(&ids)?;
                 require(ids.len() >= 2, "boolean")?;
                 let front = ids.last().unwrap();
+                let page = self.containing_page(front);
                 let parent = self.nodes[front].parent.clone();
                 let inverse = self.target(parent.as_deref())?.0.inverse()
                     .ok_or_else(|| DispatchError::invalid("boolean", "invalid parent transform"))?;
@@ -543,8 +599,21 @@ impl Document {
                 node.y = 0.;
                 node.rotation = 0.;
                 // Insert before the front operand, then retire all selected subtrees.
-                let index = self.siblings(parent.as_deref(), rev).iter().position(|x| x == front);
-                self.apply(Command::CreateNode { id, parent, index, node }, rev, created)?;
+                let index = self
+                    .siblings(page, parent.as_deref(), rev)
+                    .iter()
+                    .position(|x| x == front);
+                self.apply(
+                    Command::CreateNode {
+                        page: Some(self.pages[page].id.clone()),
+                        id,
+                        parent,
+                        index,
+                        node,
+                    },
+                    rev,
+                    created,
+                )?;
                 self.apply(Command::DeleteNodes { ids }, rev, created)?;
             }
             Command::DeleteNodes { ids } => {
@@ -559,19 +628,22 @@ impl Document {
             }
             Command::DuplicateNodes { ids } => {
                 for old in self.top_level(&ids)? {
+                    let page = self.containing_page(&old);
                     let parent = self.nodes[&old].parent.clone();
                     let id = self.duplicate(&old, parent.clone(), rev, created)?;
-                    let list = self.siblings(parent.as_deref(), rev);
+                    let list = self.siblings(page, parent.as_deref(), rev);
                     let i = list.iter().position(|k| k == &old).unwrap();
                     list.insert(i + 1, id);
                 }
             }
             Command::MoveNodes {
+                page,
                 ids,
                 parent,
                 index,
                 preserve_world,
             } => {
+                let page = self.destination(parent.as_deref(), page.as_deref())?;
                 let (dest, depth) = self.target(parent.as_deref())?;
                 let ids = self.top_level(&ids)?;
                 let mut stack: Vec<_> = ids.iter().map(|id| (id, depth + 1)).collect();
@@ -607,7 +679,7 @@ impl Document {
                     }
                     n.parent = parent.clone();
                 }
-                let list = self.siblings(parent.as_deref(), rev);
+                let list = self.siblings(page, parent.as_deref(), rev);
                 let i = index.unwrap_or(list.len());
                 require(i <= list.len(), "index")?;
                 list.splice(i..i, ids);
@@ -644,8 +716,9 @@ impl Document {
             Command::GroupNodes { ids, id, name } => {
                 let members = self.painter_order(&ids)?;
                 let front = members.last().expect("nonempty selection");
+                let page = self.containing_page(front);
                 let parent = self.nodes[front].parent.clone();
-                let list = self.siblings(parent.as_deref(), rev);
+                let list = self.siblings(page, parent.as_deref(), rev);
                 let index = list.iter().position(|x| x == front).unwrap();
                 let gid = self.allocate(id)?;
                 let g = Node { id: gid.clone(), parent: parent.clone(), rev, props: NodeInit { kind: NodeKind::Group { children: vec![] }, name: name.unwrap_or_else(|| "Group".into()), x: 0., y: 0., width: 0.01, height: 0.01, rotation: 0., corner_radius: [0.;4], opacity: 1., visible: true, locked: false, fills: vec![], stroke: None, shadow: None, layer_blur: None, background_blur: None, ..Default::default() } };
@@ -653,8 +726,9 @@ impl Document {
                 // Moving the members out then shifts that slot by exactly the right amount.
                 self.nodes.insert(gid.clone(), Arc::new(g));
                 created.push(gid.clone());
-                self.siblings(parent.as_deref(), rev).insert(index, gid.clone());
+                self.siblings(page, parent.as_deref(), rev).insert(index, gid.clone());
                 self.apply(Command::MoveNodes {
+                    page: None,
                     ids: members,
                     parent: Some(gid),
                     index: None,
@@ -667,8 +741,13 @@ impl Document {
                     require(matches!(self.nodes[&gid].kind, NodeKind::Group { .. }), "ids")?;
                     self.ancestry(Some(&gid))?;
                     let g = self.nodes[&gid].clone();
+                    let page = self.containing_page(&gid);
                     let parent = g.parent.clone();
-                    let index = self.siblings(parent.as_deref(), rev).iter().position(|x| x == &gid).unwrap();
+                    let index = self
+                        .siblings(page, parent.as_deref(), rev)
+                        .iter()
+                        .position(|x| x == &gid)
+                        .unwrap();
                     let children = g.kind.children().to_vec();
                     let gt = Affine::translate(g.x + g.width/2., g.y + g.height/2.).mul(Affine::rotate_deg(g.rotation)).mul(Affine::translate(-g.width/2., -g.height/2.));
                     for child in &children {
@@ -677,8 +756,8 @@ impl Document {
                         let wt = gt.mul(ct); let centre=wt.apply(Point{x:c.width/2.,y:c.height/2.});
                         let n = self.edit(child, rev); n.parent=parent.clone(); n.props.x=centre.x-c.width/2.; n.props.y=centre.y-c.height/2.; n.props.rotation=normalize_rotation(wt.rotation_deg())?; n.props.opacity=(n.opacity*g.opacity).clamp(0.,1.); n.props.visible &= g.visible;
                     }
-                    self.siblings(parent.as_deref(), rev).retain(|x| x != &gid);
-                    let list=self.siblings(parent.as_deref(), rev); list.splice(index..index, children.iter().cloned());
+                    self.siblings(page, parent.as_deref(), rev).retain(|x| x != &gid);
+                    let list=self.siblings(page, parent.as_deref(), rev); list.splice(index..index, children.iter().cloned());
                     self.nodes.remove(&gid); self.retired.insert(gid);
                 }
             }
@@ -722,6 +801,61 @@ impl Document {
                     n.props.y += v.y;
                     next += size + gap;
                 }
+            }
+            Command::CreatePage {
+                id,
+                name,
+                index,
+                background,
+            } => {
+                let index = index.unwrap_or(self.pages.len());
+                require(index <= self.pages.len(), "index")?;
+                let id = self.allocate_prefixed(id, "p")?;
+                let name = pages::page_name(
+                    &name.unwrap_or_else(|| format!("Page {}", self.pages.len() + 1)),
+                )?;
+                require(background.as_deref().is_none_or(model::color), "color")?;
+                created.push(id.clone());
+                self.pages.insert(
+                    index,
+                    Arc::new(Page {
+                        id,
+                        name,
+                        background,
+                        roots: vec![],
+                    }),
+                );
+            }
+            Command::RenamePage { id, name } => {
+                let i = self.page_index(&id)?;
+                Arc::make_mut(&mut self.pages[i]).name = pages::page_name(&name)?;
+            }
+            Command::SetPageBackground { id, color } => {
+                let i = self.page_index(&id)?;
+                require(color.as_deref().is_none_or(model::color), "color")?;
+                Arc::make_mut(&mut self.pages[i]).background = color;
+            }
+            Command::ReorderPage { id, index } => {
+                let i = self.page_index(&id)?;
+                require(index < self.pages.len(), "index")?;
+                let page = self.pages.remove(i);
+                self.pages.insert(index, page);
+            }
+            Command::DuplicatePage { id, new_id, name } => {
+                self.duplicate_page(&id, new_id, name, rev, created)?
+            }
+            Command::DeletePage { id } => {
+                let i = self.page_index(&id)?;
+                require(self.pages.len() > 1, "page")?;
+                self.guard_delete(&self.pages[i].roots)?;
+                let page = self.pages.remove(i);
+                for root in &page.roots {
+                    for key in self.subtree(root) {
+                        self.nodes.remove(&key);
+                        self.retired.insert(key);
+                    }
+                }
+                self.retired.insert(id);
             }
             Command::SetDocumentName { name } => self.name = name,
             _ => unreachable!("not a document command"),

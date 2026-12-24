@@ -29,6 +29,7 @@ pub(crate) struct DirtySet {
 pub(crate) struct DocIndex {
     pub source_to_copies: HashMap<NodeId, Vec<NodeId>>,
     pub component_to_instances: HashMap<NodeId, Vec<NodeId>>,
+    pub node_to_page: HashMap<NodeId, PageId>,
     pub root_flags: HashMap<NodeId, RootFlags>,
 }
 
@@ -49,32 +50,35 @@ impl RootFlags {
 impl DocIndex {
     pub fn build(doc: &Document) -> Self {
         let mut index = Self::default();
-        for root in &doc.roots {
-            let mut flags = RootFlags::default();
-            for id in doc.subtree(root) {
-                let n = &doc.nodes[&id];
-                if let Some(src) = &n.source {
-                    index
-                        .source_to_copies
-                        .entry(src.clone())
-                        .or_default()
-                        .push(id.clone());
+        for page in &doc.pages {
+            for root in &page.roots {
+                let mut flags = RootFlags::default();
+                for id in doc.subtree(root) {
+                    index.node_to_page.insert(id.clone(), page.id.clone());
+                    let n = &doc.nodes[&id];
+                    if let Some(src) = &n.source {
+                        index
+                            .source_to_copies
+                            .entry(src.clone())
+                            .or_default()
+                            .push(id.clone());
+                    }
+                    if let NodeKind::Instance { component, .. } = &n.kind {
+                        index
+                            .component_to_instances
+                            .entry(component.clone())
+                            .or_default()
+                            .push(id);
+                    }
+                    flags.has_layout |= n.layout().is_some();
+                    flags.has_group |= matches!(n.kind, NodeKind::Group { .. });
+                    flags.has_path |= matches!(n.kind, NodeKind::Path { .. });
+                    if let NodeKind::Text { sizing, .. } = n.kind {
+                        flags.has_auto_text |= layout::text_axes(n, sizing).contains(&true);
+                    }
                 }
-                if let NodeKind::Instance { component, .. } = &n.kind {
-                    index
-                        .component_to_instances
-                        .entry(component.clone())
-                        .or_default()
-                        .push(id);
-                }
-                flags.has_layout |= n.layout().is_some();
-                flags.has_group |= matches!(n.kind, NodeKind::Group { .. });
-                flags.has_path |= matches!(n.kind, NodeKind::Path { .. });
-                if let NodeKind::Text { sizing, .. } = n.kind {
-                    flags.has_auto_text |= layout::text_axes(n, sizing).contains(&true);
-                }
+                index.root_flags.insert(root.clone(), flags);
             }
-            index.root_flags.insert(root.clone(), flags);
         }
         index
     }

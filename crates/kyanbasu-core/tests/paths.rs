@@ -18,7 +18,7 @@ fn roundtrip(s: &Session) {
     let before = s.snapshot();
     send(s, json!({"type":"save","path":path}));
     let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(file["version"], 5);
+    assert_eq!(file["version"], 6);
     send(s, json!({"type":"open","path":path}));
     assert_eq!(before.document, s.snapshot().document);
 }
@@ -31,7 +31,7 @@ fn m1a_fixture_migrates_and_preserves_rotations_groups_and_tombstones() {
     assert_eq!(file["version"], 2);
     send(&s, json!({"type":"open","path":path}));
     let doc = &s.snapshot().document;
-    assert_eq!(doc.version, 5);
+    assert_eq!(doc.version, 6);
     assert_eq!(
         serde_json::to_value(doc).unwrap()["retired"],
         file["document"]["retired"]
@@ -387,7 +387,7 @@ fn flatten_preserves_transform_style_and_order() {
     );
     let before = s.snapshot();
     send(&s, json!({"type":"flatten_nodes","ids":["b","p"]}));
-    assert_eq!(s.snapshot().document.roots, before.document.roots);
+    assert_eq!(s.snapshot().document.pages[0].roots, before.document.pages[0].roots);
     for id in ["p", "b"] {
         let n = s.node(id).unwrap();
         let old = before.node(id).unwrap();

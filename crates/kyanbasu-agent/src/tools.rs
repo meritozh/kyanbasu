@@ -23,13 +23,31 @@ use tokio::sync::Mutex;
 
 #[derive(Deserialize, JsonSchema)]
 struct DocumentRequest {
+    page: Option<String>,
     depth: Option<usize>,
 }
 
 // document_tree returns JSON with nested children instead of the flat node store.
 #[derive(JsonSchema)]
 #[allow(dead_code)]
+struct PageList {
+    active_page: String,
+    pages: Vec<PageSummary>,
+}
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct PageSummary {
+    id: String,
+    name: String,
+    background: Option<String>,
+    root_count: usize,
+    node_count: usize,
+}
+#[derive(JsonSchema)]
+#[allow(dead_code)]
 struct DocumentTree {
+    active_page: String,
+    pages: Vec<PageSummary>,
     id: String,
     name: String,
     version: u32,
@@ -90,6 +108,7 @@ struct Input {
 
 #[derive(Deserialize, JsonSchema)]
 struct Export {
+    page: Option<String>,
     region: Region,
     /// Pixels per point.
     scale: f64,
@@ -286,18 +305,29 @@ impl Agent {
         self.run(|c| c.session.release(&c.client)).await
     }
 
+    /// List pages in document order without switching the editor.
+    #[tool(output_schema = schema_for_output::<PageList>())]
+    fn list_pages(&self) -> CallToolResult {
+        CallToolResult::structured(self.connection.session.snapshot().list_pages())
+    }
+
     /// Read the document tree and current revision. Depth 1 returns root nodes.
     #[tool(output_schema = schema_for_output::<DocumentTree>())]
     fn get_document(&self, Parameters(p): Parameters<DocumentRequest>) -> CallToolResult {
-        CallToolResult::structured(self.connection.session.document_tree(p.depth))
+        let snapshot = self.connection.session.snapshot();
+        match snapshot.page_tree(p.page.as_deref(), p.depth) {
+            Ok(tree) => CallToolResult::structured(tree),
+            Err(err) => tool_error(json!(err)),
+        }
     }
 
     /// Search in document order with world-space bounds and text metrics.
-    #[tool]
-    fn query_nodes(&self, Parameters(filter): Parameters<NodeFilter>) -> Json<Nodes> {
-        Json(Nodes {
-            nodes: self.connection.session.query_nodes(filter),
-        })
+    #[tool(output_schema = schema_for_output::<Nodes>())]
+    fn query_nodes(&self, Parameters(filter): Parameters<NodeFilter>) -> CallToolResult {
+        match self.connection.session.query_pages(filter) {
+            Ok(nodes) => CallToolResult::structured(json!(Nodes { nodes })),
+            Err(err) => tool_error(json!(err)),
+        }
     }
 
     /// Inspect a node by stable ID, including world bounds and text metrics.
@@ -427,8 +457,11 @@ impl Agent {
             }
         }
         let mut exporter = self.exporter.clone().lock_owned().await;
-        let snapshot = session.snapshot();
         tokio::task::spawn_blocking(move || {
+            let snapshot = match session.page_snapshot(p.page.as_deref()) {
+                Ok(snapshot) => snapshot,
+                Err(err) => return tool_error(json!(err)),
+            };
             let image = match exporter.render_png(&snapshot, p.region, p.scale, p.background) {
                 Ok(image) => image,
                 Err(err) => return failure("export", err),

@@ -374,7 +374,7 @@ impl EditorState {
             let ids = if let Some(parent) = parent {
                 doc.get(&parent)?.kind.children().to_vec()
             } else {
-                doc.roots.clone()
+                doc.page(&self.active_page)?.roots.clone()
             };
             let ids = ids.into_iter().filter(|id| selectable(doc, id)).collect();
             out.push(select(ids));
@@ -743,13 +743,13 @@ impl Drag {
                         let world = scene.transform(&frame.id)?;
                         *insertion_bar = Some((world.apply(a), world.apply(b)));
                         if end && frame.kind.children()[index] != target.id {
-                            out.push(Command::MoveNodes { ids: vec![target.id.clone()], parent: Some(frame.id.clone()), index: Some(index), preserve_world: true });
+                            out.push(Command::MoveNodes { page: None, ids: vec![target.id.clone()], parent: Some(frame.id.clone()), index: Some(index), preserve_world: true });
                         }
                     } else {
                         *insertion_bar = None;
                         if end {
                             let centre = target.transform.apply(Point { x: target.size.0 / 2., y: target.size.1 / 2. });
-                            out.push(Command::MoveNodes { ids: vec![target.id.clone()], parent: None, index: None, preserve_world: true });
+                            out.push(Command::MoveNodes { page: None, ids: vec![target.id.clone()], parent: None, index: None, preserve_world: true });
                             out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch {
                                 x: Some(centre.x + x - target.size.0 / 2.), y: Some(centre.y + y - target.size.1 / 2.), ..Default::default()
                             } });
@@ -1040,6 +1040,7 @@ fn create(
     };
     let id = uuid::Uuid::new_v4().to_string();
     out.push(Command::CreateNode {
+        page: None,
         id: Some(id.clone()),
         parent,
         index: None,

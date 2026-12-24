@@ -198,18 +198,24 @@ async fn cli_acquires_only_for_writes_and_never_retries_stop() {
         .await
         .unwrap();
     assert_eq!(read.structured_content.unwrap()["control"]["type"], "user");
+    let pages = cli_call(&client, CallToolRequestParams::new("list_pages"))
+        .await
+        .unwrap();
+    assert_eq!(pages.structured_content.unwrap()["active_page"], "p1");
+    assert_eq!(session.editor_state().control, Controller::User);
     let image = CallToolRequestParams::new("import_image").with_arguments(
         serde_json::from_value(json!({"path":concat!(env!("CARGO_MANIFEST_DIR"), "/../kyanbasu-core/tests/fixtures/red.jpg")})).unwrap(),
     );
     let imported = cli_call(&client, image).await.unwrap();
     assert_eq!(imported.structured_content.unwrap()["width"], 2);
     let request = CallToolRequestParams::new("dispatch").with_arguments(
-        serde_json::from_value(json!({"commands":[{"type":"set_tool","tool":"rectangle"}]}))
+        serde_json::from_value(json!({"commands":[{"type":"create_page","id":"cli"},{"type":"set_active_page","id":"cli"},{"type":"set_tool","tool":"rectangle"}]}))
             .unwrap(),
     );
     let write = cli_call(&client, request.clone()).await.unwrap();
     assert_ne!(write.is_error, Some(true));
     assert_eq!(session.editor_state().tool, Tool::Rectangle);
+    assert_eq!(session.editor_state().active_page, "cli");
     assert_eq!(session.revoke().unwrap().id, "mcp-cli");
     let stopped = cli_call(&client, request).await.unwrap();
     assert_eq!(stopped.is_error, Some(true));

@@ -8,6 +8,7 @@ use std::{
 
 fn create(id: &str, parent: Option<&str>, node: NodeInit) -> Command {
     Command::CreateNode {
+        page: None,
         id: Some(id.into()),
         parent: parent.map(String::from),
         index: None,
@@ -1041,4 +1042,34 @@ fn insertion_bar_follows_rotated_flow_and_stays_thin() {
             assert_eq!(accent(92.), 0);
         }
     }
+}
+
+#[test]
+fn inactive_page_viewport_has_its_own_background() {
+    let s = fixture();
+    let Some(mut export) = exporter(&s) else {
+        return;
+    };
+    s.dispatch(
+        Origin::Ui,
+        vec![Command::CreatePage {
+            id: Some("green".into()),
+            name: None,
+            index: None,
+            background: Some("#00ff00ff".into()),
+        }],
+        None,
+    )
+    .unwrap();
+    let page = s.page_snapshot(Some("green")).unwrap();
+    let image = export
+        .render_png(&page, Region::Viewport, 1., None)
+        .unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(image.bytes))
+        .read_info()
+        .unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut buf).unwrap();
+    assert!(buf.chunks_exact(4).all(|pixel| pixel == [0, 255, 0, 255]));
+    assert_eq!(s.editor_state().active_page, "p1");
 }

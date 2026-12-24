@@ -85,6 +85,9 @@ pub struct GestureInfo {
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
 pub struct EditorState {
+    pub active_page: PageId,
+    #[serde(skip)]
+    pub page_views: std::collections::BTreeMap<PageId, PageView>,
     /// Transient camera feedback, independent of the controller's edit gesture.
     #[serde(skip)]
     pub zoom_activity: Option<ZoomActivity>,
@@ -99,6 +102,32 @@ pub struct EditorState {
     pub text_edit: Option<TextEdit>,
     pub input: InputState,
     pub cursor: CursorKind,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageView {
+    pub camera: Camera,
+    pub selection: Vec<NodeId>,
+    pub expanded: BTreeSet<NodeId>,
+}
+
+impl EditorState {
+    pub(crate) fn switch_page(&mut self, doc: &Document, id: &str) {
+        if self.active_page != id {
+            let mut view = self.page_views.remove(id).unwrap_or_default();
+            std::mem::swap(&mut view.camera, &mut self.camera);
+            std::mem::swap(&mut view.selection, &mut self.selection);
+            std::mem::swap(&mut view.expanded, &mut self.expanded);
+            self.page_views.insert(
+                std::mem::replace(&mut self.active_page, id.to_owned()),
+                view,
+            );
+            self.selection.retain(|key| doc.node_page(key) == Some(id));
+            self.expanded.retain(|key| doc.node_page(key) == Some(id));
+        }
+        self.hover = None;
+        self.input = Default::default();
+        self.zoom_activity = None;
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ZoomActivity {
@@ -124,6 +153,7 @@ pub struct LayerRow {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct NodeInfo {
+    pub page_id: PageId,
     #[serde(flatten)]
     pub node: Arc<Node>,
     pub bounds: Rect,
@@ -134,6 +164,7 @@ pub struct NodeInfo {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct NodeFilter {
+    pub page: Option<PageId>,
     pub ids: Option<Vec<NodeId>>,
     pub kind: Option<Kind>,
     pub name_contains: Option<String>,
@@ -188,6 +219,7 @@ struct Geometry {
 }
 #[derive(Default)]
 pub(crate) struct Scene {
+    page: Option<Arc<Page>>,
     images: Arc<HashMap<String, Arc<ImageData>>>,
     list: Arc<Vec<DisplayItem>>,
     geometry: Arc<HashMap<NodeId, Geometry>>,
@@ -236,17 +268,36 @@ fn effect_bounds(n: &Node, transform: Affine, r: Rect) -> Rect {
     expand(r, (offset.x.abs() + pad).max(0.), (offset.y.abs() + pad).max(0.))
 }
 
+impl Document {
+    // Pin inactive page images too, so later projections can survive save-time GC.
+    pub(crate) fn pin_images(&self, store: &ImageStore) -> Arc<HashMap<String, Arc<ImageData>>> {
+        Arc::new(
+            self.nodes
+                .values()
+                .flat_map(|n| n.image_refs())
+                .filter_map(|hash| store.get(hash).map(|data| (hash.clone(), data)))
+                .collect(),
+        )
+    }
+}
+
 impl Scene {
     pub fn build(
         doc: &Document,
+        page: &Arc<Page>,
         text: &mut Option<TextService>,
         fonts: &FontRegistry,
-        store: &ImageStore,
+        images: Arc<HashMap<String, Arc<ImageData>>>,
     ) -> Self {
-        let mut list = Vec::with_capacity(doc.nodes.len());
-        let mut geometry = HashMap::with_capacity(doc.nodes.len());
+        let capacity = if doc.pages.len() == 1 {
+            doc.nodes.len()
+        } else {
+            page.roots.len()
+        };
+        let mut list = Vec::with_capacity(capacity);
+        let mut geometry = HashMap::with_capacity(capacity);
         let mut clips = Vec::new();
-        let parents = doc.nodes.iter().map(|(id, n)| (id.clone(), (n.parent.clone(), matches!(n.kind, NodeKind::Group { .. })))).collect();
+        let mut parents = HashMap::with_capacity(capacity);
         let root = Ancestors {
             transform: Affine::IDENTITY,
             clip: None,
@@ -256,9 +307,13 @@ impl Scene {
             locked: false,
         };
         let mut containers = Vec::new();
-        let mut stack: Vec<_> = doc.roots.iter().rev().map(|id| (id, root)).collect();
+        let mut stack: Vec<_> = page.roots.iter().rev().map(|id| (id, root)).collect();
         while let Some((id, a)) = stack.pop() {
             let n = &doc.nodes[id];
+            parents.insert(
+                id.clone(),
+                (n.parent.clone(), matches!(n.kind, NodeKind::Group { .. })),
+            );
             let opacity = n.opacity * a.opacity;
             let visible = n.visible && a.visible;
             let locked = n.locked || a.locked;
@@ -407,12 +462,8 @@ impl Scene {
             g.visual_bounds = layer_bounds(n, g.visual_bounds);
         }
         Self {
-            images: Arc::new(
-                list.iter()
-                    .flat_map(|item| item.node.image_refs())
-                    .filter_map(|hash| store.get(hash).map(|data| (hash.clone(), data)))
-                    .collect(),
-            ),
+            page: Some(page.clone()),
+            images,
             list: Arc::new(list),
             geometry: Arc::new(geometry),
             clips: Arc::new(clips),
@@ -597,7 +648,13 @@ impl Scene {
             seq,
             camera: state.camera,
             viewport: state.viewport,
-            background: [245, 245, 245, 255],
+            background: self
+                .page
+                .as_ref()
+                .and_then(|p| p.background.as_ref())
+                .and_then(|s| u32::from_str_radix(&s[1..], 16).ok())
+                .map(u32::to_be_bytes)
+                .unwrap_or([245, 245, 245, 255]),
             document,
             overlay,
             state,
@@ -618,6 +675,10 @@ impl RenderSnapshot {
 
     pub(crate) fn scene(&self) -> Scene {
         Scene {
+            page: Some(
+                self.document.pages[self.document.page_index(&self.state.active_page).unwrap()]
+                    .clone(),
+            ),
             images: self.images.clone(),
             list: self.display_list.clone(),
             geometry: self.geometry.clone(),
@@ -628,6 +689,7 @@ impl RenderSnapshot {
     pub fn node(&self, id: &str) -> Option<NodeInfo> {
         let g = self.geometry.get(id)?;
         Some(NodeInfo {
+            page_id: self.state.active_page.clone(),
             node: self.document.nodes[id].clone(),
             bounds: g.aabb,
             world_transform: g.transform.coefficients(),
@@ -644,12 +706,44 @@ impl RenderSnapshot {
             text_metrics: g.text.clone(),
         })
     }
+    pub fn active_page(&self) -> &Page {
+        self.document
+            .page(&self.state.active_page)
+            .expect("active page")
+    }
+    pub fn list_pages(&self) -> serde_json::Value {
+        let pages: Vec<_> = self.document.pages.iter().map(|p| {
+            let count: usize = p.roots.iter().map(|id| self.document.subtree(id).len()).sum();
+            serde_json::json!({"id":p.id,"name":p.name,"background":p.background,"root_count":p.roots.len(),"node_count":count})
+        }).collect();
+        serde_json::json!({"active_page":self.state.active_page,"pages":pages})
+    }
     pub fn document_tree(&self, depth: Option<usize>) -> serde_json::Value {
-        serde_json::json!({"id":self.document.id,"name":self.document.name,"version":self.document.version,"rev":self.rev,"children":self.document.nested(&self.document.roots,depth.unwrap_or(usize::MAX))})
+        self.page_tree(None, depth).expect("active page")
+    }
+
+    pub fn page_tree(
+        &self,
+        page: Option<&str>,
+        depth: Option<usize>,
+    ) -> ResultOf<serde_json::Value> {
+        let page = self
+            .document
+            .page(page.unwrap_or(&self.state.active_page))?;
+        let mut tree = self.list_pages();
+        tree["id"] = self.document.id.clone().into();
+        tree["name"] = self.document.name.clone().into();
+        tree["version"] = self.document.version.into();
+        tree["rev"] = self.rev.into();
+        tree["children"] = self
+            .document
+            .nested(&page.roots, depth.unwrap_or(usize::MAX))
+            .into();
+        Ok(tree)
     }
     pub fn query_nodes(&self, f: NodeFilter) -> Vec<NodeInfo> {
         let ids = f.ids.as_ref().map(|v| v.iter().collect::<HashSet<_>>());
-        let mut pending: Vec<_> = self.document.roots.iter().rev().collect();
+        let mut pending: Vec<_> = self.active_page().roots.iter().rev().collect();
         let mut result = vec![];
         while result.len() < f.limit.unwrap_or(usize::MAX) {
             let Some(id) = pending.pop() else { break };
@@ -679,7 +773,7 @@ impl RenderSnapshot {
         result
     }
     pub fn layer_rows(&self) -> Vec<LayerRow> {
-        let mut pending: Vec<_> = self.document.roots.iter().map(|id| (id, 0)).collect();
+        let mut pending: Vec<_> = self.active_page().roots.iter().map(|id| (id, 0)).collect();
         let mut rows = vec![];
         let selected: HashSet<_> = self.state.selection.iter().collect();
         while let Some((id, depth)) = pending.pop() {
@@ -807,7 +901,7 @@ impl Scene {
                 hits.push(id.clone());
             }
         };
-        for id in &doc.roots {
+        for id in self.page.iter().flat_map(|p| &p.roots) {
             let r = self.geometry[id].aabb;
             if let NodeKind::Frame { children, .. } = &doc.nodes[id].kind
                 && !(marquee.contains(Point { x: r.x, y: r.y })
@@ -981,6 +1075,7 @@ fn rebuild_10k() {
         Origin::Ui,
         (0..10000)
             .map(|i| Command::CreateNode {
+                page: None,
                 id: None,
                 parent: None,
                 index: None,
@@ -999,7 +1094,13 @@ fn rebuild_10k() {
     let mut samples = vec![];
     for _ in 0..51 {
         let start = Instant::now();
-        let scene = black_box(Scene::build(doc, &mut text, &fonts, &ImageStore::default()));
+        let scene = black_box(Scene::build(
+            doc,
+            &doc.pages[0],
+            &mut text,
+            &fonts,
+            doc.pin_images(&ImageStore::default()),
+        ));
         samples.push(start.elapsed());
         assert_eq!(scene.list.len(), 10000);
     }
@@ -1019,6 +1120,7 @@ fn components_10k() {
     let mut cmds = vec![];
     for i in 0..99 {
         cmds.push(Command::CreateNode {
+            page: None,
             id: Some(format!("box{i}")),
             parent: None,
             index: None,
@@ -1033,6 +1135,7 @@ fn components_10k() {
     });
     for i in 0..99 {
         cmds.push(Command::CreateInstance {
+            page: None,
             component: "main".into(),
             parent: None,
             index: None,
@@ -1052,7 +1155,13 @@ fn components_10k() {
     let (fonts, images) = (s.fonts(), s.images());
     for i in 1..=51 {
         let start = Instant::now();
-        let scene = black_box(Scene::build(&doc, &mut text, &fonts, &images));
+        let scene = black_box(Scene::build(
+            &doc,
+            &doc.pages[0],
+            &mut text,
+            &fonts,
+            doc.pin_images(&images),
+        ));
         builds.push(start.elapsed());
         assert_eq!(scene.list.len(), 10000);
         let cmd = Command::UpdateNode {

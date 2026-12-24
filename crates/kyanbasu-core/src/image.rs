@@ -10,6 +10,7 @@ use zune_jpeg::{
 pub const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct ImportImage {
+    pub page: Option<PageId>,
     /// Standard base64 PNG or JPEG. Supply exactly one of data or path.
     pub data: Option<String>,
     /// Local file on the app host. Unavailable to panel agents.

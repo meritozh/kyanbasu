@@ -27,7 +27,7 @@ fn v3_ring_survives_migration_and_roundtrip() {
     assert_eq!(old["version"], 3);
     run(&s, json!({"type":"open","path":path})).unwrap();
     let before = s.snapshot();
-    assert_eq!(before.document.version, 5);
+    assert_eq!(before.document.version, 6);
     let ring = &before.document.nodes["ring"];
     assert!(matches!(
         ring.kind,
@@ -40,11 +40,14 @@ fn v3_ring_survives_migration_and_roundtrip() {
     assert_eq!(ring.stroke.as_ref().unwrap().dash, [5., 3.]);
     assert!(ring.layer_blur.is_none() && ring.background_blur.is_none());
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v5.kyan");
+    let path = dir.path().join("v6.kyan");
     run(&s, json!({"type":"save","path":path})).unwrap();
     let new: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert!(new.get("images").is_none());
-    assert_eq!(new["document"], old["document"]);
+    assert_eq!(
+        new["document"]["pages"][0]["children"],
+        old["document"]["children"]
+    );
     run(&s, json!({"type":"open","path":path})).unwrap();
     assert_eq!(before.document, s.snapshot().document);
 }
@@ -326,7 +329,10 @@ fn m1d_v5_opens_and_roundtrips_node_by_node() {
     run(&s, json!({"type":"save","path":saved})).unwrap();
     let written: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
     assert_eq!(written["images"], frozen["images"]);
-    assert_eq!(written["document"], frozen["document"]);
+    assert_eq!(
+        written["document"]["pages"][0]["children"],
+        frozen["document"]["children"]
+    );
     let reopened = Session::new();
     run(&reopened, json!({"type":"open","path":saved})).unwrap();
     let after = reopened.snapshot();
@@ -388,7 +394,7 @@ fn stop_and_save_between_decode_and_commit_cannot_publish_or_prune_a_pending_blo
 #[test]
 fn image_tickets_reject_new_open_control_round_trip_and_invalid_parent_without_leaks() {
     let s = Session::new();
-    for case in ["new", "open", "transfer", "parent"] {
+    for case in ["new", "open", "transfer", "page", "parent"] {
         let input = ImportImage {
             parent: (case == "parent").then(|| "missing".into()),
             ..Default::default()
@@ -406,6 +412,10 @@ fn image_tickets_reject_new_open_control_round_trip_and_invalid_parent_without_l
                     json!({"type":"open","path":"tests/fixtures/m1b-v3.kyan"}),
                 )
                 .unwrap();
+            }
+            "page" => {
+                run(&s, json!({"type":"create_page","id":"target"})).unwrap();
+                run(&s, json!({"type":"set_active_page","id":"target"})).unwrap();
             }
             "transfer" => {
                 s.acquire(image_agent()).unwrap();
@@ -456,4 +466,22 @@ fn replacement_rechecks_the_selection_and_fill_revision() {
         );
         assert!(s.images().get(&hash).is_none());
     }
+}
+
+#[test]
+fn import_on_inactive_page_keeps_selection_and_projects_the_image() {
+    let s = Session::new();
+    run(&s, json!({"type":"create_page","id":"images"})).unwrap();
+    let input = ImportImage {
+        page: Some("images".into()),
+        ..Default::default()
+    };
+    let ticket = s.image_ticket(Origin::Ui, input, None).unwrap();
+    let prepared = ImageStore::prepare(png(7)).unwrap();
+    let imported = s.commit_prepared_image(ticket, prepared).unwrap();
+    assert!(s.editor_state().selection.is_empty());
+    assert!(s.snapshot().display_list.is_empty());
+    let page = s.page_snapshot(Some("images")).unwrap();
+    assert_eq!(page.display_list[0].node.id, imported.node_id);
+    assert_eq!(page.images[&imported.image].width, 7);
 }

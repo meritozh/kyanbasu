@@ -101,8 +101,8 @@ impl Document {
                     return Err(DispatchError::invalid(
                         "component",
                         format!(
-                            "detach or delete instance {} before deleting {component}",
-                            n.id
+                            "detach or delete instance {} on page {} before deleting {component}",
+                            n.id, self.node_page(&n.id).unwrap_or_default()
                         ),
                     ));
                 }
@@ -200,6 +200,7 @@ impl Document {
     }
     pub(crate) fn create_instance(
         &mut self,
+        page: usize,
         component: NodeId,
         parent: Option<NodeId>,
         index: Option<usize>,
@@ -247,7 +248,7 @@ impl Document {
             overrides,
         };
         let id = self.allocate(id)?;
-        let list = self.siblings(parent.as_deref(), rev);
+        let list = self.siblings(page, parent.as_deref(), rev);
         let i = index.unwrap_or(list.len());
         require(i <= list.len(), "index")?;
         list.insert(i, id.clone());

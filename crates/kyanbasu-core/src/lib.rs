@@ -21,6 +21,7 @@ mod inline;
 pub use inline::*;
 mod layout;
 mod model;
+mod pages;
 mod paint_edit;
 mod path;
 mod session;

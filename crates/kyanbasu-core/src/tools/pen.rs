@@ -125,6 +125,7 @@ impl EditorState {
                 curve.line_to(kp(inv.apply(p)))
             }
             out.push(Command::CreateNode {
+                page: None,
                 id: Some(pen.id.clone()),
                 parent: pen.parent.clone(),
                 index: None,

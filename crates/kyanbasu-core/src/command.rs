@@ -1,4 +1,4 @@
-use crate::{NodeId, NodeInit, NodePatch, PaintEdit, Point};
+use crate::{NodeId, NodeInit, NodePatch, PageId, PaintEdit, Point};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -157,6 +157,35 @@ pub enum BooleanOp { Union, Subtract, Intersect, Exclude }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    SetActivePage {
+        id: PageId,
+    },
+    CreatePage {
+        id: Option<PageId>,
+        name: Option<String>,
+        index: Option<usize>,
+        background: Option<String>,
+    },
+    RenamePage {
+        id: PageId,
+        name: String,
+    },
+    ReorderPage {
+        id: PageId,
+        index: usize,
+    },
+    DuplicatePage {
+        id: PageId,
+        new_id: Option<PageId>,
+        name: Option<String>,
+    },
+    DeletePage {
+        id: PageId,
+    },
+    SetPageBackground {
+        id: PageId,
+        color: Option<String>,
+    },
     CreateComponent {
         ids: Vec<NodeId>,
         id: Option<NodeId>,
@@ -164,6 +193,7 @@ pub enum Command {
         description: Option<String>,
     },
     CreateInstance {
+        page: Option<PageId>,
         component: NodeId,
         parent: Option<NodeId>,
         index: Option<usize>,
@@ -184,6 +214,7 @@ pub enum Command {
     #[schemars(skip)]
     SetControl(Controller),
     CreateNode {
+        page: Option<PageId>,
         id: Option<NodeId>,
         parent: Option<NodeId>,
         index: Option<usize>,
@@ -209,9 +240,11 @@ pub enum Command {
         edit: PaintEdit,
     },
     MoveNodes {
+        page: Option<PageId>,
         ids: Vec<NodeId>,
         parent: Option<NodeId>,
         index: Option<usize>,
+        #[serde(default = "preserve_world_default")]
         preserve_world: bool,
     },
     RotateNodes {
@@ -279,6 +312,10 @@ pub enum Command {
         path: Option<PathBuf>,
     },
 }
+fn preserve_world_default() -> bool {
+    true
+}
+
 impl Command {
     pub(crate) fn standalone(&self) -> bool {
         matches!(
@@ -287,7 +324,14 @@ impl Command {
         )
     }
     pub(crate) fn editor_only(&self) -> bool {
-        self.changes_view() || matches!(self, Self::SetTool { .. } | Self::SetTextSelection { .. } | Self::SetComposition { .. })
+        self.changes_view()
+            || matches!(
+                self,
+                Self::SetActivePage { .. }
+                    | Self::SetTool { .. }
+                    | Self::SetTextSelection { .. }
+                    | Self::SetComposition { .. }
+            )
     }
     pub(crate) fn view_only(&self) -> bool {
         self.changes_view() || matches!(self, Self::Save { .. })

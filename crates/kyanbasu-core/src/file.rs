@@ -11,7 +11,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub const CURRENT_VERSION: u32 = 5;
+pub const CURRENT_VERSION: u32 = 6;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +30,15 @@ struct Tree {
     next_id: u64,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     retired: BTreeSet<NodeId>,
+    pages: Vec<FilePage>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePage {
+    id: PageId,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background: Option<String>,
     children: Vec<Value>,
 }
 
@@ -59,6 +68,50 @@ fn v4_to_v5(value: &mut Value) -> ResultOf<()> {
     value["version"] = Value::from(5);
     Ok(())
 }
+fn v5_to_v6(value: &mut Value) -> ResultOf<()> {
+    let doc = value
+        .get_mut("document")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| DispatchError::invalid("document", "expected object"))?;
+    require(!doc.contains_key("pages"), "pages")?;
+    let children = doc
+        .remove("children")
+        .ok_or_else(|| DispatchError::invalid("children", "missing"))?;
+    let mut used: BTreeSet<_> = doc
+        .get("retired")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut stack = vec![&children];
+    while let Some(list) = stack.pop() {
+        for node in list.as_array().into_iter().flatten() {
+            if let Some(id) = node["id"].as_str() {
+                used.insert(id);
+            }
+            if let Some(kids) = node.get("children") {
+                stack.push(kids);
+            }
+        }
+    }
+    let mut n = 1;
+    while used.contains(format!("p{n}").as_str()) {
+        n += 1;
+    }
+    let next = doc
+        .get("next_id")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    require(next > 0, "next_id")?;
+    doc.insert("next_id".into(), Value::from(next.max(n + 1)));
+    doc.insert(
+        "pages".into(),
+        serde_json::json!([{"id":format!("p{n}"),"name":"Page 1","children":children}]),
+    );
+    value["version"] = Value::from(6);
+    Ok(())
+}
 fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
     let mut version = from;
     while version < CURRENT_VERSION {
@@ -67,6 +120,7 @@ fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
             2 => v2_to_v3(value)?,
             3 => v3_to_v4(value)?,
             4 => v4_to_v5(value)?,
+            5 => v5_to_v6(value)?,
             _ => return Err(DispatchError::invalid("version", "unsupported migration")),
         }
         version += 1;
@@ -111,7 +165,16 @@ impl Document {
                 name: self.name.clone(),
                 next_id: self.next_id,
                 retired: self.retired.clone(),
-                children: self.nested(&self.roots, usize::MAX),
+                pages: self
+                    .pages
+                    .iter()
+                    .map(|p| FilePage {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        background: p.background.clone(),
+                        children: self.nested(&p.roots, usize::MAX),
+                    })
+                    .collect(),
             },
         };
         let mut temp =
@@ -146,7 +209,7 @@ impl Document {
             name,
             next_id,
             retired,
-            children,
+            pages,
         } = data.document;
         let mut doc = Self {
             derived: Default::default(),
@@ -156,11 +219,20 @@ impl Document {
             next_id,
             retired,
             nodes: NodeStore::new(),
-            roots: vec![],
+            pages: vec![],
         };
-        for child in children {
-            let id = doc.import(child, None)?;
-            doc.roots.push(id);
+        for p in pages {
+            let roots = p
+                .children
+                .into_iter()
+                .map(|child| doc.import(child, None))
+                .collect::<ResultOf<_>>()?;
+            doc.pages.push(Arc::new(Page {
+                id: p.id,
+                name: p.name,
+                background: p.background,
+                roots,
+            }));
         }
         doc.derived.dirty.full = true;
         doc.invalidate_index();

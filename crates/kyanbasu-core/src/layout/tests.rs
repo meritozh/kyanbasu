@@ -38,13 +38,13 @@ fn setup(frame: Value, children: Vec<(&str, Value)>) -> Session {
 fn migrations() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("saved.kyan");
-    for (i, name) in ["m0-v1", "m1a-v2", "m1b-v3", "m1c-v4"].iter().enumerate() {
+    for (i, name) in ["m0-v1", "m1a-v2", "m1b-v3", "m1c-v4", "m1d-v5"].iter().enumerate() {
         let path = std::path::PathBuf::from(format!("tests/fixtures/{name}.kyan"));
         let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(file["version"], i + 1);
         let s = Session::new();
         apply(&s, Command::Open { path });
-        assert_eq!(s.snapshot().document.version, 5);
+        assert_eq!(s.snapshot().document.version, 6);
         let before = s.snapshot();
         apply(
             &s,
@@ -53,7 +53,7 @@ fn migrations() {
             },
         );
         let saved: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
-        assert_eq!(saved["version"], 5);
+        assert_eq!(saved["version"], 6);
         if i == 3 {
             assert_eq!(saved["images"], file["images"]);
             assert_eq!(saved["images"].as_object().unwrap().len(), 2);
@@ -271,7 +271,7 @@ fn group_fit_preserves_allocated_width_and_path_intrinsics() {
 }
 
 #[test]
-fn centered_constrained_path_roundtrips_in_v5() {
+fn centered_constrained_path_roundtrips_in_v6() {
     let s = setup(
         json!({"kind":"frame","layout":{"primary_align":"center","counter_align":"center"}}),
         vec![(

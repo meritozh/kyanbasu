@@ -387,6 +387,7 @@ fn batched_agent_input_uses_the_draft_and_rolls_back_atomically() {
     let input = |event| Command::Input { event };
     let mut batch = vec![
         Command::CreateNode {
+            page: None,
             id: Some("a".into()),
             parent: None,
             index: None,
@@ -620,8 +621,8 @@ fn lost_pointer_up_restarts_on_the_restored_scene() {
 #[test]
 fn marquee_selects_without_undo_and_cancel_restores_press_selection() {
     let s = Session::with_initial_commands(vec![
-        Command::CreateNode { id: Some("left".into()), parent: None, index: None, node: NodeInit { x: 10., y: 10., width: 20., height: 20., ..Default::default() } },
-        Command::CreateNode { id: Some("right".into()), parent: None, index: None, node: NodeInit { x: 100., y: 100., width: 20., height: 20., ..Default::default() } },
+        Command::CreateNode { page: None, id: Some("left".into()), parent: None, index: None, node: NodeInit { x: 10., y: 10., width: 20., height: 20., ..Default::default() } },
+        Command::CreateNode { page: None, id: Some("right".into()), parent: None, index: None, node: NodeInit { x: 100., y: 100., width: 20., height: 20., ..Default::default() } },
     ]).unwrap();
     send(&s, PointerDown { x: 0., y: 0., clicks: 1, modifiers: Modifiers::default() });
     assert_eq!(s.editor_state().gesture.as_ref().unwrap().label, "Select");
@@ -638,8 +639,8 @@ fn marquee_selects_without_undo_and_cancel_restores_press_selection() {
 #[test]
 fn cmd_a_selects_visible_unlocked_siblings_and_alt_aligns() {
     let s = Session::with_initial_commands(vec![
-        Command::CreateNode { id: Some("a".into()), parent: None, index: None, node: NodeInit { x: 10., ..Default::default() } },
-        Command::CreateNode { id: Some("b".into()), parent: None, index: None, node: NodeInit { x: 100., ..Default::default() } },
+        Command::CreateNode { page: None, id: Some("a".into()), parent: None, index: None, node: NodeInit { x: 10., ..Default::default() } },
+        Command::CreateNode { page: None, id: Some("b".into()), parent: None, index: None, node: NodeInit { x: 100., ..Default::default() } },
     ]).unwrap();
     send(&s, Key { key: "a".into(), down: true, modifiers: Modifiers { meta: true, ..Default::default() } });
     assert_eq!(s.editor_state().selection, vec!["a", "b"]);
@@ -1047,7 +1048,7 @@ fn pen_symmetric_alt_and_unblocked_acquire() {
         place(&s, 220., 50.);
         place(&s, 240., 50.);
         assert_eq!(svg(&s, &id), before);
-        assert_eq!(s.snapshot().document.roots.len(), 1);
+        assert_eq!(s.snapshot().document.pages[0].roots.len(), 1);
         assert!(s.snapshot().overlay.anchors.is_empty());
     }
 }

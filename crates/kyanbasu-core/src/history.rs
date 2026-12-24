@@ -18,7 +18,8 @@ pub(crate) struct Entry {
     pub origin: Origin,
     pub pen: Option<Box<[Option<tools::Pen>; 2]>>,
     swaps: Vec<Swap>,
-    roots: Option<[Vec<NodeId>; 2]>,
+    pages: Option<[Vec<Arc<Page>>; 2]>,
+    pub hint_page: Option<PageId>,
     names: [String; 2],
     tokens: [u64; 2],
 }
@@ -68,8 +69,12 @@ impl Entry {
                 after: new.nodes.get(&id).cloned(),
             })
             .collect();
-        let roots = (old.roots != new.roots).then(|| [old.roots.clone(), new.roots.clone()]);
-        if pen.is_none() && swaps.is_empty() && roots.is_none() && old.name == new.name {
+        let pages = (old.pages != new.pages).then(|| [old.pages.clone(), new.pages.clone()]);
+        let hint_page = swaps
+            .iter()
+            .find_map(|s| new.node_page(&s.id).or_else(|| old.node_page(&s.id)))
+            .map(str::to_owned);
+        if pen.is_none() && swaps.is_empty() && pages.is_none() && old.name == new.name {
             return None;
         }
         Some(Self {
@@ -78,7 +83,8 @@ impl Entry {
             origin,
             pen,
             swaps,
-            roots,
+            pages,
+            hint_page,
             names: [old.name.clone(), new.name.clone()],
             tokens: [a.token, b.token],
         })
@@ -102,8 +108,14 @@ impl Entry {
                 d.retired.insert(s.id.clone());
             }
         }
-        if let Some(roots) = &self.roots {
-            d.roots.clone_from(&roots[i]);
+        if let Some(pages) = &self.pages {
+            for page in &pages[1 - i] {
+                d.retired.insert(page.id.clone());
+            }
+            for page in &pages[i] {
+                d.retired.remove(&page.id);
+            }
+            d.pages.clone_from(&pages[i]);
         }
         d.name.clone_from(&self.names[i]);
         v.token = self.tokens[i];

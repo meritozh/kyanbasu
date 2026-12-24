@@ -121,9 +121,9 @@ fn card() -> Value {
 async fn exercise(path: &Path, session: &Session) {
     let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
     let tools = service.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 16);
+    assert_eq!(tools.len(), 17);
     let import = tools.iter().find(|t| t.name == "import_image").unwrap();
-    for key in ["data", "path", "name", "parent", "x", "y"] {
+    for key in ["data", "path", "name", "parent", "page", "x", "y"] {
         assert!(import.input_schema["properties"][key].is_object());
     }
     let schemas = tools
@@ -531,6 +531,43 @@ async fn exercise(path: &Path, session: &Session) {
         {"type":"delete_nodes","ids":["copy","master"]}
     ]})).await;
 
+    let active = ok(&client, "list_pages", json!({})).await["active_page"].clone();
+    ok(&client,"dispatch",json!({"commands":[
+        {"type":"create_page","id":"other"},
+        {"type":"create_node","page":"other","id":"remote","node":{"kind":"rectangle","width":21,"height":17}}
+    ]})).await;
+    assert_eq!(
+        ok(&client, "get_node", json!({"id":"remote"})).await["page_id"],
+        "other"
+    );
+    assert_eq!(
+        ok(&client, "get_document", json!({"page":"other"})).await["children"][0]["id"],
+        "remote"
+    );
+    assert_eq!(
+        ok(&client, "list_pages", json!({})).await["pages"][1]["node_count"],
+        1
+    );
+    for (page, count) in [(Value::Null, 0), (json!("*"), 1), (json!("other"), 1)] {
+        let found = ok(
+            &client,
+            "query_nodes",
+            json!({"page":page,"ids":["remote"]}),
+        )
+        .await;
+        assert_eq!(found["nodes"].as_array().unwrap().len(), count);
+    }
+    let result = ok(
+        &client,
+        "export_png",
+        json!({"page":"other","region":{"type":"node","id":"remote"},"scale":1}),
+    )
+    .await;
+    assert_eq!(result["width"], 21);
+    assert_eq!(
+        ok(&client, "get_editor_state", json!({})).await["active_page"],
+        active
+    );
     image_roundtrip(&client, path.with_extension("images.kyan")).await;
 
     let (stdin, input) = duplex(256);
@@ -781,7 +818,7 @@ async fn image_roundtrip(client: &Client<'_>, file: PathBuf) {
         .dispatch(Origin::Ui, vec![Command::Open { path: file }], None)
         .unwrap();
     let snapshot = fresh.snapshot();
-    assert_eq!(snapshot.document.version, 5);
+    assert_eq!(snapshot.document.version, 6);
     let mut exporter = Offscreen::new(fresh.fonts());
     for (id, original) in exports {
         let reopened = exporter

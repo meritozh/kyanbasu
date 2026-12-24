@@ -62,6 +62,7 @@ pub struct ImageTicket {
     origin: Origin,
     input: ImportImage,
     replace: Option<(Vec<NodeId>, usize)>,
+    expected_page: PageId,
     expected_generation: u64,
     control_epoch: u64,
     expected_rev: u64,
@@ -205,6 +206,7 @@ struct Draft {
 }
 impl Draft {
     fn new(doc: Document, generation: u64) -> Self {
+        let active_page = doc.pages[0].id.clone();
         let meta = DocMeta {
             id: doc.id.clone(),
             name: doc.name.clone(),
@@ -218,7 +220,10 @@ impl Draft {
                 token: 0,
             },
             gesture_start: None,
-            state: EditorState::default(),
+            state: EditorState {
+                active_page,
+                ..Default::default()
+            },
             meta,
             saved: 0,
             next_token: 1,
@@ -237,14 +242,15 @@ impl Draft {
     }
 
     fn prune(&mut self) {
-        let nodes = &self.version.doc.nodes;
-        self.state.selection.retain(|id| nodes.contains_key(id));
-        self.state.expanded.retain(|id| nodes.contains_key(id));
+        let doc = &self.version.doc;
+        let here = |id: &NodeId| doc.node_page(id) == Some(self.state.active_page.as_str());
+        self.state.selection.retain(here);
+        self.state.expanded.retain(here);
         if self
             .state
             .hover
             .as_ref()
-            .is_some_and(|id| !nodes.contains_key(id))
+            .is_some_and(|id| !here(id))
         {
             self.state.hover = None;
         }
@@ -253,8 +259,17 @@ impl Draft {
         let doc = &self.version.doc;
         let state = &mut self.state;
         match c {
+            Command::SetActivePage { id } => {
+                doc.page(&id)?;
+                state.switch_page(doc, &id);
+            }
             Command::SetSelection { ids, mode } => {
                 doc.check_ids(&ids)?;
+                require(
+                    ids.iter()
+                        .all(|id| doc.node_page(id) == Some(&state.active_page)),
+                    "page",
+                )?;
                 let mut selected: HashSet<_> = state.selection.iter().cloned().collect();
                 if mode == SelectionMode::Replace {
                     state.selection = ids;
@@ -275,6 +290,11 @@ impl Draft {
                 if let Some(id) = &id {
                     doc.get(id)?;
                 }
+                require(
+                    id.as_ref()
+                        .is_none_or(|key| doc.node_page(key) == Some(&state.active_page)),
+                    "page",
+                )?;
                 state.hover = id;
             }
             Command::SetTool { tool } => {
@@ -298,7 +318,10 @@ impl Draft {
                 if let Some(ids) = &ids {
                     doc.check_ids(ids)?;
                 }
-                if let Some(r) = session.scene(doc).bounds(ids.as_deref()) {
+                if let Some(r) = session
+                    .scene(doc, &state.active_page)
+                    .bounds(ids.as_deref())
+                {
                     require(
                         state.viewport.width > 0. && state.viewport.height > 0.,
                         "viewport",
@@ -316,6 +339,7 @@ impl Draft {
                             ),
                         "frame",
                     )?;
+                    require(doc.node_page(&id) == Some(&state.active_page), "page")?;
                     if expanded {
                         state.expanded.insert(id);
                     } else {
@@ -383,7 +407,7 @@ impl Session {
         editor.current.meta.dirty = false;
         let previous = session.published.load();
         let history = History::default();
-        let snapshot = session.scene(&editor.current.version.doc).snapshot(
+        let snapshot = session.scene(&editor.current.version.doc, &editor.current.state.active_page).snapshot(
             previous.rev,
             previous.seq,
             editor.current.version.doc.clone(),
@@ -430,12 +454,23 @@ impl Session {
             },
         }
     }
-    fn scene(&self, doc: &Arc<Document>) -> Scene {
+    fn scene(&self, doc: &Arc<Document>, page: &str) -> Scene {
         let previous = self.published.load();
-        if Arc::ptr_eq(&previous.document, doc) {
+        if Arc::ptr_eq(&previous.document, doc) && previous.state.active_page == page {
             previous.scene()
         } else {
-            Scene::build(doc, &mut self.text.lock(), &self.fonts, &self.images)
+            let images = if Arc::ptr_eq(&previous.document, doc) {
+                previous.images.clone()
+            } else {
+                doc.pin_images(&self.images)
+            };
+            Scene::build(
+                doc,
+                &doc.pages[doc.page_index(page).unwrap()],
+                &mut self.text.lock(),
+                &self.fonts,
+                images,
+            )
         }
     }
     pub fn image_ticket(
@@ -470,6 +505,7 @@ impl Session {
             origin,
             input,
             replace,
+            expected_page: current.state.active_page.clone(),
             expected_generation: current.meta.generation,
             control_epoch: editor.control_epoch,
             expected_rev: self.published.load().rev,
@@ -491,6 +527,7 @@ impl Session {
             origin,
             input,
             replace,
+            expected_page,
             expected_generation,
             control_epoch,
             expected_rev,
@@ -509,7 +546,8 @@ impl Session {
                 editor.check_agent(client)?;
             }
             let stale = || DispatchError::new(ErrorKind::StaleRevision, "image target changed");
-            if editor.current.meta.generation != expected_generation
+            if editor.current.state.active_page != expected_page
+                || editor.current.meta.generation != expected_generation
                 || editor.control_epoch != control_epoch
             {
                 return Err(stale());
@@ -548,8 +586,14 @@ impl Session {
                 }
                 Some(ids[0].clone())
             } else {
-                let id = matches!(origin, Origin::Ui).then(|| uuid::Uuid::new_v4().to_string());
+                let target_page = input.page.as_deref().or_else(|| {
+                    editor.current.version.doc.node_page(input.parent.as_deref()?)
+                });
+                let select = matches!(origin, Origin::Ui)
+                    && target_page.is_none_or(|page| page == expected_page);
+                let id = select.then(|| uuid::Uuid::new_v4().to_string());
                 cmds.push(Command::CreateNode {
+                    page: input.page,
                     id: id.clone(),
                     parent: input.parent,
                     index: None,
@@ -876,6 +920,7 @@ impl Session {
         let mut entries = vec![];
         let mut absorb_creation = false;
         let mut creation = None;
+        let mut hint_page = None;
         let mut pen_entry = None;
         let mut created = vec![];
         let mut rebuild = false;
@@ -913,6 +958,7 @@ impl Session {
             if let Some(g) = &draft.state.gesture {
                 let owner = g.origin == origin;
                 match &cmd {
+                    Command::SetActivePage { .. } => return Err(busy(g).at(i)),
                     Command::Input { .. } if viewer => {}
                     // Retry a lost pointer-up against the restored scene.
                     Command::Input {
@@ -948,7 +994,7 @@ impl Session {
                 }
                 // Input is lowered first. Viewer navigation cannot end an agent edit.
                 let finish = !same
-                    && !cmd.editor_only()
+                    && (!cmd.editor_only() || matches!(cmd, Command::SetActivePage { .. }))
                     && !matches!(cmd, Command::Input { .. })
                     && !(matches!(cmd, Command::Save { .. }) && (composing || viewer));
                 if finish {
@@ -991,6 +1037,7 @@ impl Session {
                     }
                     let doc = &draft.version.doc;
                     doc.ancestry(Some(&id)).map_err(|e| e.at(i))?;
+                    require(doc.node_page(&id) == Some(&draft.state.active_page), "page")?;
                     let caret = doc.content(&id).map_err(|e| e.at(i))?.chars().count();
                     let mut start = draft.version.clone();
                     if created_empty {
@@ -1059,7 +1106,7 @@ impl Session {
                 Command::Input { event } => {
                     draft.prune();
                     let doc = &draft.version.doc;
-                    let scene = self.scene(doc);
+                    let scene = self.scene(doc, &draft.state.active_page);
                     let placing = !viewer
                         && draft.state.input.placing()
                         && matches!(event, InputEvent::PointerUp { .. });
@@ -1117,6 +1164,10 @@ impl Session {
                             entry.restore(&mut draft.version, false);
                             rebuild = true;
                         }
+                        if draft.version.doc.page(&draft.state.active_page).is_err() {
+                            let doc = &draft.version.doc;
+                            draft.state.switch_page(doc, &doc.pages[0].id);
+                        }
                         draft.version.token = start.token;
                     } else {
                         entries.extend(entry);
@@ -1143,7 +1194,18 @@ impl Session {
                     }
                     let entry =
                         target.ok_or_else(|| DispatchError::invalid("history", "empty history"))?;
+                    let old_index = draft.version.doc.page_index(&draft.state.active_page)?;
                     entry.restore(&mut draft.version, redo);
+                    let doc = &draft.version.doc;
+                    if let Some(id) = entry.hint_page.as_ref().filter(|id| doc.page(id).is_ok()) {
+                        if id != &draft.state.active_page {
+                            draft.state.switch_page(doc, id);
+                        }
+                    } else if doc.page(&draft.state.active_page).is_err() {
+                        draft
+                            .state
+                            .switch_page(doc, &doc.pages[old_index.min(doc.pages.len() - 1)].id);
+                    }
                     draft.state.input.end_path();
                     if let Some(pen) = &entry.pen
                         && draft.state.tool == Tool::Pen
@@ -1204,7 +1266,7 @@ impl Session {
                 }
                 Command::SetDocumentName { name } if name == draft.version.doc.name => {}
                 c if c.editor_only() => draft.edit_view(c, self).map_err(|e| e.at(i))?,
-                c => {
+                mut c => {
                     // A detach freezes the result of earlier edits in this batch.
                     if needs_fit && draft.state.gesture.is_none() && matches!(c, Command::DetachInstance { .. }) {
                         normalize(&mut draft).map_err(|e| e.at(i))?;
@@ -1214,9 +1276,65 @@ impl Session {
                     if let Some(edit) = &mut draft.state.text_edit {
                         edit.update(&draft.version.doc, &c).map_err(|e| e.at(i))?;
                     }
+                    let doc = &draft.version.doc;
+                    let mut deleting = None;
+                    hint_page = match &mut c {
+                        Command::CreateNode { page, parent, .. }
+                        | Command::CreateInstance { page, parent, .. }
+                        | Command::MoveNodes { page, parent, .. } => {
+                            if page.is_none() && parent.is_none() {
+                                *page = Some(draft.state.active_page.clone());
+                            }
+                            page.clone()
+                                .or_else(|| doc.node_page(parent.as_deref()?).map(str::to_owned))
+                        }
+                        Command::DeletePage { id } => {
+                            if *id == draft.state.active_page {
+                                deleting = Some(doc.page_index(id)?);
+                            }
+                            Some(id.clone())
+                        }
+                        Command::RenamePage { id, .. }
+                        | Command::ReorderPage { id, .. }
+                        | Command::SetPageBackground { id, .. } => Some(id.clone()),
+                        Command::UpdateNode { id, .. }
+                        | Command::EditText { id, .. }
+                        | Command::EditPaint { id, .. }
+                        | Command::EditPath { id, .. } => doc.node_page(id).map(str::to_owned),
+                        Command::DeleteNodes { ids }
+                        | Command::RotateNodes { ids, .. }
+                        | Command::AlignNodes { ids, .. }
+                        | Command::DistributeNodes { ids, .. }
+                        | Command::BooleanNodes { ids, .. }
+                        | Command::FlattenNodes { ids }
+                        | Command::ResetOverrides { ids, .. }
+                        | Command::DetachInstance { ids }
+                        | Command::DuplicateNodes { ids }
+                        | Command::GroupNodes { ids, .. }
+                        | Command::UngroupNodes { ids }
+                        | Command::CreateComponent { ids, .. } => ids
+                            .first()
+                            .and_then(|id| doc.node_page(id))
+                            .map(str::to_owned),
+                        _ => None,
+                    };
+                    let first_created = created.len();
+                    let creates_page = matches!(
+                        c,
+                        Command::CreatePage { .. } | Command::DuplicatePage { .. }
+                    );
                     Arc::make_mut(&mut draft.version.doc)
                         .apply(c, previous.rev + 1, &mut created)
                         .map_err(|e| e.at(i))?;
+                    if creates_page {
+                        hint_page = created.get(first_created).cloned();
+                    }
+                    if let Some(i) = deleting {
+                        let doc = &draft.version.doc;
+                        draft
+                            .state
+                            .switch_page(doc, &doc.pages[i.min(doc.pages.len() - 1)].id);
+                    }
                     creation = if fresh { created.last().cloned() } else { None };
                     draft.version.token = draft.next_token;
                     draft.next_token += 1;
@@ -1262,6 +1380,7 @@ impl Session {
                 pen_entry.map(|before| Box::new([before, draft.state.input.pen.clone()])),
             ) {
                 entry.creation = creation;
+                entry.hint_page = hint_page.or(entry.hint_page);
                 entries.push(entry);
             }
         }
@@ -1309,7 +1428,7 @@ impl Session {
         }
         let history =
             editor.commit_history(reset, history_op, entries, draft.state.gesture.is_none());
-        let mut snapshot = self.scene(doc).snapshot(
+        let mut snapshot = self.scene(doc, &draft.state.active_page).snapshot(
             rev,
             seq,
             doc.clone(),
@@ -1367,10 +1486,69 @@ impl Session {
         self.published.load().document_tree(depth)
     }
     pub fn query_nodes(&self, filter: NodeFilter) -> Vec<NodeInfo> {
-        self.published.load().query_nodes(filter)
+        self.query_pages(filter).unwrap_or_default()
+    }
+    pub fn query_pages(&self, filter: NodeFilter) -> ResultOf<Vec<NodeInfo>> {
+        let snapshot = self.snapshot();
+        if filter.page.as_deref() != Some("*") {
+            return Ok(self
+                .project(&snapshot, filter.page.as_deref())?
+                .query_nodes(filter));
+        }
+        let mut nodes = vec![];
+        let mut filter = filter;
+        for page in &snapshot.document.pages {
+            if filter.limit == Some(0) {
+                break;
+            }
+            let found = self
+                .project(&snapshot, Some(&page.id))?
+                .query_nodes(filter.clone());
+            if let Some(limit) = &mut filter.limit {
+                *limit -= found.len();
+            }
+            nodes.extend(found);
+        }
+        Ok(nodes)
+    }
+    pub fn page_snapshot(&self, page: Option<&str>) -> ResultOf<Arc<RenderSnapshot>> {
+        self.project(&self.snapshot(), page)
+    }
+    fn project(
+        &self,
+        snapshot: &Arc<RenderSnapshot>,
+        page: Option<&str>,
+    ) -> ResultOf<Arc<RenderSnapshot>> {
+        let Some(id) = page.filter(|id| *id != snapshot.state.active_page) else {
+            return Ok(snapshot.clone());
+        };
+        let doc = &snapshot.document;
+        let page = &doc.pages[doc.page_index(id)?];
+        let mut state = snapshot.state.clone();
+        state.switch_page(doc, id);
+        state.text_edit = None;
+        state.gesture = None;
+        let scene = Scene::build(
+            doc,
+            page,
+            &mut self.text.lock(),
+            &self.fonts,
+            snapshot.images.clone(),
+        );
+        Ok(Arc::new(scene.snapshot(
+            snapshot.rev,
+            snapshot.seq,
+            doc.clone(),
+            state,
+            snapshot.meta.clone(),
+            snapshot.history.clone(),
+        )))
     }
     pub fn node(&self, id: &str) -> Option<NodeInfo> {
-        self.published.load().node(id)
+        let snapshot = self.snapshot();
+        self.project(&snapshot, Some(snapshot.document.node_page(id)?))
+            .ok()?
+            .node(id)
     }
     pub fn editor_state(&self) -> EditorState {
         self.published.load().state.clone()

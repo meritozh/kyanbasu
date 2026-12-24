@@ -43,6 +43,7 @@ fn session() -> &'static Arc<Session> {
 
 fn demo() -> Vec<Command> {
     let create = |id: &str, parent: Option<&str>, node| Command::CreateNode {
+        page: None,
         id: Some(id.into()),
         parent: parent.map(String::from),
         index: None,

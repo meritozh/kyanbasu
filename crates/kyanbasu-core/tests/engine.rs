@@ -15,6 +15,7 @@ fn batch(s: &Session, v: Value) -> DispatchOk {
 }
 fn rect(id: Option<&str>) -> Command {
     Command::CreateNode {
+        page: None,
         id: id.map(str::to_owned),
         parent: None,
         index: None,
@@ -46,7 +47,23 @@ fn select(id: &str) -> Command {
 fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
     let s = Session::new();
     for (id, x) in [("a", 10.), ("b", 60.), ("c", 110.)] {
-        apply(&s, Command::CreateNode { id: Some(id.into()), parent: None, index: None, node: NodeInit { x, y: 20., width: 20., height: 10., rotation: 15., ..Default::default() } });
+        apply(
+            &s,
+            Command::CreateNode {
+                page: None,
+                id: Some(id.into()),
+                parent: None,
+                index: None,
+                node: NodeInit {
+                    x,
+                    y: 20.,
+                    width: 20.,
+                    height: 10.,
+                    rotation: 15.,
+                    ..Default::default()
+                },
+            },
+        );
     }
     let a = s.node("a").unwrap().corners;
     apply(&s, Command::GroupNodes { ids: vec!["a".into(), "b".into()], id: Some("g".into()), name: None });
@@ -65,6 +82,14 @@ fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
 #[test]
 fn document_commands_keep_the_default_exclusive_control_gate() {
     for c in [
+        cmd(json!({"type":"set_active_page","id":"p1"})),
+        cmd(json!({"type":"create_page"})),
+        cmd(json!({"type":"rename_page","id":"p1","name":"X"})),
+        cmd(json!({"type":"reorder_page","id":"p1","index":0})),
+        cmd(json!({"type":"duplicate_page","id":"p1"})),
+        cmd(json!({"type":"delete_page","id":"p1"})),
+        cmd(json!({"type":"set_page_background","id":"p1"})),
+        cmd(json!({"type":"move_nodes","ids":["a"],"page":"p1"})),
         cmd(json!({"type":"create_component","ids":["a"]})),
         cmd(json!({"type":"create_instance","component":"a","x":0,"y":0})),
         cmd(json!({"type":"detach_instance","ids":["a"]})),
@@ -240,8 +265,8 @@ proptest! {
             let command = match op {
                 0 => rect(None),
                 1 => Command::SetDocumentName { name: format!("{x}-{}", versions.len()) },
-                2 if snap.document.roots.len() > 1 => Command::DeleteNodes {
-                    ids: vec![snap.document.roots.last().unwrap().clone()]
+                2 if snap.document.pages[0].roots.len() > 1 => Command::DeleteNodes {
+                    ids: vec![snap.document.pages[0].roots.last().unwrap().clone()]
                 },
                 _ => edit("a", x as f64 / 7.),
             };
@@ -255,7 +280,7 @@ proptest! {
             let now = s.snapshot();
             // Allocated ids stay reserved even when undo removes their nodes.
             prop_assert_eq!(&now.document.nodes, &expected.document.nodes);
-            prop_assert_eq!(&now.document.roots, &expected.document.roots);
+            prop_assert_eq!(&now.document.pages[0].roots, &expected.document.pages[0].roots);
             prop_assert_eq!(&now.document.name, &expected.document.name);
         }
     }
@@ -282,6 +307,7 @@ proptest! {
                         Some("left")
                     };
                     apply(&s, Command::MoveNodes {
+                        page: None,
                         ids: vec!["moving".into()],
                         parent: parent.map(str::to_owned),
                         index: None,
@@ -323,13 +349,13 @@ proptest! {
             apply(&s, Command::Undo);
             let now = s.snapshot();
             prop_assert_eq!(&now.document.nodes, &expected.document.nodes);
-            prop_assert_eq!(&now.document.roots, &expected.document.roots);
+            prop_assert_eq!(&now.document.pages[0].roots, &expected.document.pages[0].roots);
         }
         for expected in versions.iter().skip(1) {
             apply(&s, Command::Redo);
             let now = s.snapshot();
             prop_assert_eq!(&now.document.nodes, &expected.document.nodes);
-            prop_assert_eq!(&now.document.roots, &expected.document.roots);
+            prop_assert_eq!(&now.document.pages[0].roots, &expected.document.pages[0].roots);
         }
     }
 }
@@ -374,7 +400,7 @@ fn tree_move_duplicate_delete() {
         cmd(json!({"type":"move_nodes","ids":["a"],"index":0,"preserve_world":true})),
     );
     assert_eq!(s.node("a").unwrap().node.x, 124.);
-    assert_eq!(s.snapshot().document.roots, ["a", "f"]);
+    assert_eq!(s.snapshot().document.pages[0].roots, ["a", "f"]);
     apply(
         &s,
         Command::DeleteNodes {
@@ -472,7 +498,10 @@ fn file_roundtrip_and_staging() {
     assert!(!s.doc_meta().dirty);
     let bytes = fs::read(&path).unwrap();
     let mut json: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["document"]["children"][0]["children"][0]["id"], "box");
+    assert_eq!(
+        json["document"]["pages"][0]["children"][0]["children"][0]["id"],
+        "box"
+    );
     apply(
         &s,
         cmd(json!({"type":"update_node","id":"box","patch":{"shadow":null}})),
@@ -487,7 +516,7 @@ fn file_roundtrip_and_staging() {
     for bad in [
         json!({"format":"kyanbasu","version":99,"document":json["document"]}),
         {
-            json["document"]["children"][0]["children"][0]["width"] = json!(0);
+            json["document"]["pages"][0]["children"][0]["children"][0]["width"] = json!(0);
             json
         },
     ] {
@@ -517,18 +546,18 @@ fn m0_v1_fixture_opens_node_by_node() {
     s.dispatch(Origin::Ui, vec![Command::Open { path: path.clone() }], None)
         .unwrap();
     let snapshot = s.snapshot();
-    assert_eq!(snapshot.document.version, 5);
+    assert_eq!(snapshot.document.version, 6);
     let dir = tempfile::tempdir().unwrap();
     let migrated = dir.path().join("v5.kyan");
     apply(&s, Command::Save { path: Some(migrated.clone()) });
     let bytes = fs::read(&migrated).unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 5);
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 6);
     apply(&s, Command::Open { path: migrated.clone() });
     assert_eq!(snapshot.document, s.snapshot().document);
     apply(&s, Command::Save { path: None });
     assert_eq!(bytes, fs::read(migrated).unwrap());
     assert_eq!(
-        snapshot.document.roots,
+        snapshot.document.pages[0].roots,
         [
             "clip-frame",
             "gradient-box",
@@ -780,7 +809,7 @@ fn m0_v1_fixture_opens_node_by_node() {
     );
     let fixture: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(fixture["document"]["retired"], json!(["retired"]));
-    assert_eq!(snapshot.document.roots.len(), 8);
+    assert_eq!(snapshot.document.pages[0].roots.len(), 8);
     assert_eq!(snapshot.document.nodes.len(), 10);
 }
 
@@ -933,9 +962,11 @@ fn validation_and_ownership() {
     );
     apply(&s, edit("a", 1.));
     let mut d = (*s.snapshot().document).clone();
-    d.roots.push("a".into());
+    std::sync::Arc::make_mut(&mut d.pages[0])
+        .roots
+        .push("a".into());
     assert!(d.validate().is_err());
-    d.roots.clear();
+    std::sync::Arc::make_mut(&mut d.pages[0]).roots.clear();
     assert!(d.validate().is_err());
     assert!(
         serde_json::from_value::<NodeInit>(json!({"kind":"rectangle","children":["orphan"]}))
@@ -2160,4 +2191,191 @@ fn hug_text_measures_intrinsically_during_gesture_and_wraps_at_max() {
     let metrics = wrapped.text_metrics.unwrap();
     assert!(metrics.lines.len() > 1);
     assert_eq!(wrapped.node.height, metrics.height as f64);
+}
+
+#[test]
+fn pages_views_history_and_destinations() {
+    let s = Session::new();
+    let reject = |v, path: &str| {
+        let before = s.snapshot();
+        let e = s.dispatch(Origin::Ui, vec![cmd(v)], None).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Validation { path: path.into() });
+        assert_eq!(before.seq, s.snapshot().seq);
+    };
+    reject(json!({"type":"delete_page","id":"p1"}), "page");
+    batch(
+        &s,
+        json!([
+            {"type":"create_node","id":"f","node":{"kind":"frame"}},
+            {"type":"create_node","id":"leaf","parent":"f","node":{"kind":"rectangle"}},
+            {"type":"set_selection","ids":["leaf"]},
+            {"type":"set_layer_expanded","ids":["f"],"expanded":true},
+            {"type":"set_camera","x":40,"y":30,"zoom":2},
+            {"type":"create_page","id":"b","index":0}
+        ]),
+    );
+    assert_eq!(s.editor_state().active_page, "p1");
+    reject(json!({"type":"rename_page","id":"b","name":"   "}), "name");
+    reject(
+        json!({"type":"set_page_background","id":"b","color":"red"}),
+        "color",
+    );
+    reject(
+        json!({"type":"create_node","page":"b","parent":"f","node":{"kind":"rectangle"}}),
+        "page",
+    );
+    reject(json!({"type":"reorder_page","id":"b","index":2}), "index");
+    batch(
+        &s,
+        json!([
+            {"type":"rename_page","id":"b","name":"  Other "},
+            {"type":"reorder_page","id":"b","index":1},
+            {"type":"set_page_background","id":"b","color":"#123456ff"}
+        ]),
+    );
+    let before = s.snapshot();
+    let switch = |id: &str| cmd(json!({"type":"set_active_page","id":id}));
+    let ok = apply(&s, switch("b"));
+    assert_eq!(before.rev, ok.rev);
+    assert!(ok.seq > before.seq);
+    assert_eq!(s.snapshot().active_page().name, "Other");
+    assert_eq!(s.snapshot().background, [18, 52, 86, 255]);
+    assert!(s.snapshot().display_list.is_empty());
+    assert!(s.editor_state().selection.is_empty());
+    assert_eq!(s.node("leaf").unwrap().page_id, "p1");
+    apply(&s, begin());
+    assert!(matches!(
+        s.dispatch(Origin::Ui, vec![switch("p1")], None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Busy { .. }
+    ));
+    apply(&s, Command::CancelGesture);
+    apply(&s, rect(Some("other")));
+    apply(&s, switch("p1"));
+    assert_eq!(s.editor_state().selection, ["leaf"]);
+    assert!(s.editor_state().expanded.contains("f"));
+    assert_eq!(s.editor_state().camera.zoom, 2.);
+    apply(&s, Command::Undo);
+    assert_eq!(s.editor_state().active_page, "b");
+    assert!(s.node("other").is_none());
+    apply(&s, switch("p1"));
+    apply(&s, Command::Redo);
+    assert_eq!(s.editor_state().active_page, "b");
+    batch(
+        &s,
+        json!([{"type":"move_nodes","ids":["other"],"page":"p1","parent":null}]),
+    );
+    assert_eq!(s.node("other").unwrap().page_id, "p1");
+    let page = s.snapshot().document.pages[1].clone();
+    batch(&s, json!([{"type":"delete_page","id":"b"}]));
+    assert_eq!(s.editor_state().active_page, "p1");
+    apply(&s, Command::Undo);
+    assert_eq!(s.editor_state().active_page, "b");
+    assert!(Arc::ptr_eq(&page, &s.snapshot().document.pages[1]));
+    apply(&s, Command::Redo);
+    assert_eq!(s.editor_state().active_page, "p1");
+    assert_eq!(
+        s.dispatch(Origin::Ui, vec![rect(Some("b"))], None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::DuplicateId
+    );
+}
+
+#[test]
+fn cross_page_main_guard_and_duplicate_links() {
+    let s = Session::new();
+    batch(
+        &s,
+        json!([
+            {"type":"create_page","id":"b"},
+            {"type":"create_node","id":"main","node":{"kind":"frame"}},
+            {"type":"create_node","id":"tile","parent":"main","node":{"kind":"rectangle","width":11}},
+            {"type":"create_component","ids":["main"]},
+            {"type":"create_instance","id":"local","component":"main","x":0,"y":0},
+            {"type":"create_instance","id":"remote","page":"b","component":"main","x":0,"y":0}
+        ]),
+    );
+    batch(
+        &s,
+        json!([
+            {"type":"duplicate_page","id":"p1","new_id":"internal"},
+            {"type":"duplicate_page","id":"b","new_id":"external"}
+        ]),
+    );
+    let snap = s.snapshot();
+    let internal = &snap.document.page("internal").unwrap().roots;
+    let external = &snap.document.page("external").unwrap().roots;
+    let component = |id: &str| {
+        let NodeKind::Instance { component, .. } = &snap.document.nodes[id].kind else {
+            panic!()
+        };
+        component.clone()
+    };
+    assert_eq!(component(&internal[1]), internal[0]);
+    assert_eq!(component(&external[0]), "main");
+    batch(
+        &s,
+        json!([{"type":"update_node","id":"tile","patch":{"width":37}}]),
+    );
+    for (id, width) in [
+        ("remote", 37.),
+        (external[0].as_str(), 37.),
+        (internal[1].as_str(), 11.),
+    ] {
+        let child = &s.snapshot().document.nodes[id].kind.children()[0].clone();
+        assert_eq!(s.node(child).unwrap().node.width, width);
+    }
+    batch(&s, json!([{"type":"delete_page","id":"external"}]));
+    let err = s
+        .dispatch(
+            Origin::Ui,
+            vec![cmd(json!({"type":"delete_page","id":"p1"}))],
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.kind,
+        ErrorKind::Validation {
+            path: "component".into()
+        }
+    );
+    assert!(err.message.contains("remote on page b"));
+    batch(
+        &s,
+        json!([
+            {"type":"delete_page","id":"b"},
+            {"type":"delete_page","id":"p1"}
+        ]),
+    );
+    assert_eq!(s.editor_state().active_page, "internal");
+    s.snapshot().document.validate().unwrap();
+}
+
+#[test]
+fn page_migration_skips_nested_and_retired_ids_and_validates_partition() {
+    let s = Session::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.kyan");
+    let mut legacy: Value = serde_json::from_slice(include_bytes!("fixtures/m0-v1.kyan")).unwrap();
+    legacy["document"]["children"][0]["children"][0]["id"] = json!("p1");
+    legacy["document"]["retired"] = json!(["p2"]);
+    fs::write(&path, legacy.to_string()).unwrap();
+    apply(&s, Command::Open { path });
+    let mut doc = (*s.snapshot().document).clone();
+    assert_eq!(doc.pages[0].id, "p3");
+    assert_eq!(doc.next_id, 4);
+    let mut page = (*doc.pages[0]).clone();
+    page.id = "unique".into();
+    doc.pages.push(Arc::new(page));
+    assert!(doc.validate().is_err());
+    Arc::make_mut(&mut doc.pages[1]).roots.clear();
+    doc.validate().unwrap();
+    for id in ["p1", "p2", "p3", "bad id"] {
+        Arc::make_mut(&mut doc.pages[1]).id = id.into();
+        assert!(doc.validate().is_err());
+    }
+    doc.pages.clear();
+    assert!(doc.validate().is_err());
 }

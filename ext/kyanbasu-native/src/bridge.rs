@@ -112,12 +112,12 @@ fn publish<T: Default + PartialEq + 'static>(next: T) {
 // Selection has its own signal. Geometry and paint edits must not allocate a
 // fresh tree (or even serialize rows) for each pointer move.
 fn tree_changed(old: &RenderSnapshot, new: &RenderSnapshot) -> bool {
-    if old.state.expanded != new.state.expanded {
+    if old.state.active_page != new.state.active_page || old.state.expanded != new.state.expanded {
         return true;
     }
     let (a, b) = (&old.document, &new.document);
     !Arc::ptr_eq(a, b)
-        && (a.roots != b.roots
+        && (a.pages != b.pages
             || a.nodes.len() != b.nodes.len()
             || b.nodes.iter().any(|(id, n)| {
                 a.nodes.get(id).is_none_or(|o| {
@@ -134,12 +134,12 @@ fn tree_changed(old: &RenderSnapshot, new: &RenderSnapshot) -> bool {
 
 fn layers(s: &RenderSnapshot) -> Vec<Layer> {
     // layer_rows traverses each sibling list in reverse paint order.
-    let mut remaining = vec![s.document.roots.len()];
+    let mut remaining = vec![s.active_page().roots.len()];
     s.layer_rows()
         .into_iter()
         .map(|r| {
             let n = &s.document.nodes[&r.id];
-            let count = n.parent.as_ref().map_or(s.document.roots.len(), |p| {
+            let count = n.parent.as_ref().map_or(s.active_page().roots.len(), |p| {
                 s.document.nodes[p].kind.children().len()
             });
             remaining.truncate(r.depth + 1);

@@ -282,3 +282,29 @@ fn instance_inline_override() {
         matches!(&s.node(&id).unwrap().node.kind, NodeKind::Text{content,..} if content=="main")
     );
 }
+
+#[test]
+fn switch_commits_idle_text_and_refuses_composition() {
+    let s = Session::new();
+    send(&s, create("abc"));
+    send(
+        &s,
+        serde_json::from_value(json!({"type":"create_page","id":"b"})).unwrap(),
+    );
+    send(&s, begin());
+    send(&s, mark());
+    let switch = Command::SetActivePage { id: "b".into() };
+    assert!(matches!(
+        s.dispatch(Origin::Ui, vec![switch.clone()], None)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Busy { .. }
+    ));
+    send(&s, edit(0, 1, "A"));
+    send(&s, switch);
+    assert!(s.editor_state().text_edit.is_none());
+    assert_eq!(content(&s), "Abc");
+    send(&s, Command::Undo);
+    assert_eq!(s.editor_state().active_page, "p1");
+    assert_eq!(content(&s), "abc");
+}

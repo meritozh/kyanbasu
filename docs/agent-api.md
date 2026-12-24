@@ -180,20 +180,25 @@ For a panel agent (`kind: "acp"`), `begin_work` only checks whether the current 
 Outside a turn it returns `not_in_control`. Neither `end_work` nor disconnecting a single bridge ends
 the turn. Closing the panel session releases control and closes all its bridges.
 
-### `get_document { depth? }`
+### `list_pages {}`
 
-Document tree with nested `children`. `depth: 1` returns root nodes only.
+Returns `{active_page, pages: [{id, name, background, root_count, node_count}]}` in page order.
+Page and node IDs share one namespace. Reads on other pages leave the active page and its camera unchanged.
+
+### `get_document { depth?, page? }`
+
+Document tree with nested `children` for the requested page (default active), plus the same page list and live `active_page` as `list_pages`. `depth: 1` returns root nodes only.
 
 ```json
 {"depth": 1}
 ```
 ```json
-{"id":"<uuid>","name":"Untitled","version":5,"rev":4,"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
+{"id":"<uuid>","name":"Untitled","version":6,"rev":4,"active_page":"p1","pages":[{"id":"p1","name":"Page 1","background":null,"root_count":1,"node_count":1}],"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
 ```
 
-### `query_nodes { ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit? }`
+### `query_nodes { page?, ids?, kind?, name_contains?, text_contains?, parent?, intersects?, limit? }`
 
-Search in document order. All filters are ANDed. `kind` is `frame | instance | group | rectangle | ellipse | path | text`. `intersects` is a world
+Search the active page by default, one named page by ID, or all pages in document order with `"page":"*"`. The limit applies across pages. All filters are ANDed. `kind` is `frame | instance | group | rectangle | ellipse | path | text`. `intersects` is a world
 `{x,y,width,height}`. Returns `{"nodes":[NodeInfo]}`, where `NodeInfo` is the node's fields plus `bounds` (world rect)
 and `text_metrics` (null for non-text; `{width, height, lines:[{baseline, height, advance, offset}]}` for text). It also
 contains `world_transform`, `world_rotation`, and `corners` in clockwise TL, TR, BR, BL order.
@@ -203,6 +208,8 @@ contains `world_transform`, `world_rotation`, and `corners` in clockwise TL, TR,
 ```
 
 ### `get_node { id }`
+
+Node IDs resolve across the document. Both `get_node` and `query_nodes` include `page_id` in each result. Geometry uses the owning page.
 
 One `NodeInfo`. An unknown ID returns a `not_found` error. Both read tools return groups as
 `kind:"group"` with `children` in paint order. Use the derived world `bounds` for geometry.
@@ -238,11 +245,13 @@ with `stale_revision` if the document revision differs; it applies to any batch.
 ### `undo`, `redo`
 
 No parameters. Return `DispatchOk`. Fail with a `validation` error (`path: "history"`) when the stack is empty.
-Undo and redo apply to the shared history, including edits the user made.
+Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v6 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1.
+
+For `create_node`, `create_instance`, `move_nodes` and `import_image`, an omitted parent targets the specified page or the active page. A parent implies its own page. An explicit conflicting page fails validation. Instance links stay live across pages. Use `dispatch` for page commands, including from `--cli call dispatch`.
 
 ### `get_editor_state`
 
-`{rev, seq, control, selection, hover, expanded, tool, camera, viewport, gesture, text_edit, input, cursor, history, meta}`.
+`{rev, seq, active_page, control, selection, hover, expanded, tool, camera, viewport, gesture, text_edit, input, cursor, history, meta}`.
 
 - `camera`: `{x, y, zoom}`; `viewport`: `{width, height}` in points (0 until the canvas has laid out).
 - `text_edit` is `null` or `{node, origin, anchor, caret, composition, created_empty}`.
@@ -307,7 +316,7 @@ For a selected card, a rotate drag starts in the top-left corner zone and can us
 
 Prefer `dispatch` for deterministic edits. Use `simulate_input` to test what a user's gesture does.
 
-### `import_image { data?, path?, name?, parent?, x?, y? }`
+### `import_image { data?, path?, name?, parent?, page?, x?, y? }`
 
 Call `begin_work` first. Supply exactly one of standard base64 `data` (without a data URL prefix)
 or a local `path` on the app host. Use absolute paths with the CLI. Panel agents can send data.
@@ -319,11 +328,11 @@ Kyanbasu --cli call import_image '{"path":"/Users/me/photo.jpg","name":"Photo","
 
 The result is `{image, width, height, node_id}`. Import creates one undoable rectangle with
 one point per pixel and a single image fill. Coordinates default to (0, 0) relative to the
-parent or document root. Each v5 `.kyan` JSON file embeds only the original PNG or JPEG bytes
+parent or page root. Each v6 `.kyan` JSON file embeds only the original PNG or JPEG bytes
 referenced by the saved document as base64 in an `images` table keyed by `sha256:<hex>`.
 Repeated paints share the same entry, while deleted images remain in memory only while
 undo/redo or an active edit references them. Opening the document needs no access to the
-original paths. Older v1–v4 files migrate on open.
+original paths. Older v1–v5 files migrate on open.
 
 Validation paths include `image` for neither or both sources (or an unknown/malformed hash),
 `image.format` for unsupported formats, `image.size` above 32 MiB of file bytes, `image.data`
@@ -342,7 +351,9 @@ To reuse the image, substitute the returned hash and node ID in this subsequent 
 ]}
 ```
 
-### `export_png { region, scale, background?, path? }`
+### `export_png { region, scale, page?, background?, path? }`
+
+The default target is the active page. Pass the owning `page` for a node on another page. Viewport exports use the target page camera and background unless overridden. Crops retain their transparent default.
 
 Renders on a private offscreen GPU device; editor overlays are not drawn.
 
@@ -374,11 +385,18 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 
 | Command | Parameters |
 |---|---|
-| `create_node` | `id?`, `parent?` (frame or group, omit for a root), `index?`, `node` (below) |
+| `set_active_page` | `id`. Controller only. Saves and restores camera, selection and expanded layers for this session. Commits idle text, rejects gestures and IME composition with `busy`. No undo entry. |
+| `create_page` | `id?`, `name?`, `index?` (default end), `background?`. Returns the page ID in `created_ids`. Switch explicitly. |
+| `rename_page` | `id`, `name` (1–128 characters after trimming) |
+| `reorder_page` | `id`, `index` (zero-based after removal) |
+| `duplicate_page` | `id`, `new_id?`, `name?`. Inserts after source. Returns the page ID first, then cloned node IDs. Internal main links follow their clones. External links stay live. |
+| `delete_page` | `id`. Retires page and node IDs. Rejects the last page (`page`) and mains used on surviving pages (`component`). Deleting the active page selects its next neighbor, or the previous one at the end. |
+| `set_page_background` | `id`, `color?` as `#rrggbbaa`. Omit or pass null to restore `#f5f5f5ff`. |
+| `create_node` | `id?`, `page?`, `parent?` (frame or group, omit for a root), `index?`, `node` (below) |
 | `delete_nodes` | `ids` |
 | `update_node` | `id`, `patch` (below) |
 | `edit_paint` | `id`, `edit` (one operation below) |
-| `move_nodes` | `ids`, `parent?`, `index?`, `preserve_world` (reparent and reorder, preserving rotated world geometry) |
+| `move_nodes` | `ids`, `parent?`, `page?`, `index?`, `preserve_world?` (default true) (reparent and reorder, preserving rotated world geometry) |
 | `rotate_nodes` | `ids`, `by`, `pivot?` (clockwise degrees in y-down space; default is the union world AABB centre) |
 | `edit_text` | `id`, `start`, `end`, `text` |
 | `begin_text_edit` | `id`, optional `created_empty` (default false) |
@@ -391,7 +409,7 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `align_nodes` | `ids`, `align`, `to?` (`selection` or `parent`) |
 | `distribute_nodes` | `ids`, `axis` (`horizontal` or `vertical`), `spacing?` |
 | `create_component` | `ids`, `id?`, `name?`, `description?` |
-| `create_instance` | `component`, `parent?`, `index?`, `x`, `y`, `id?`, `name?` |
+| `create_instance` | `component`, `page?`, `parent?`, `index?`, `x`, `y`, `id?`, `name?` |
 | `detach_instance` | `ids` of instance roots |
 | `reset_overrides` | `ids` of instances or descendants, `fields?` |
 | `duplicate_nodes` | `ids` |
