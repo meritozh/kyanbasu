@@ -121,7 +121,7 @@ fn card() -> Value {
 async fn exercise(path: &Path, session: &Session) {
     let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
     let tools = service.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 24);
     let import = tools.iter().find(|t| t.name == "import_image").unwrap();
     for key in ["data", "path", "name", "parent", "page", "x", "y"] {
         assert!(import.input_schema["properties"][key].is_object());
@@ -151,6 +151,8 @@ async fn exercise(path: &Path, session: &Session) {
     let dispatch = tools.iter().find(|t| t.name == "dispatch").unwrap();
     let schema = serde_json::to_string(&dispatch.input_schema).unwrap();
     for command in [
+        "create_variable_collection", "update_variable_collection", "delete_variable_collection",
+        "upsert_variable", "delete_variable", "set_mode_override", "bind_variable", "unbind_variable",
         "set_export_presets", "set_layout_grids", "set_page_guides", "set_view_options",
         "bring_to_front", "bring_forward", "send_backward", "send_to_back",
         "create_component", "create_instance", "detach_instance", "reset_overrides",
@@ -633,6 +635,24 @@ async fn exercise(path: &Path, session: &Session) {
         ok(&other, "get_node", json!({"id":"dot"})).await["bounds"]["x"],
         82.
     );
+    assert_eq!(ok(&other, "get_variables", json!({})).await, json!({"collections":[],"variables":{}}));
+    let collection = json!({"id":"theme","name":"Theme","modes":[
+        {"id":"light","name":"Light"},{"id":"dark","name":"Dark"}
+    ],"default_mode":"light"});
+    let variable = json!({"id":"alpha","name":"Opacity","collection":"theme","kind":"number",
+        "values":{"light":{"number":1.0},"dark":{"number":0.5}}});
+    ok(&client, "dispatch", json!({"commands":[
+        {"type":"create_variable_collection","collection":collection},
+        {"type":"upsert_variable","variable":variable},
+        {"type":"set_mode_override","target":{"page":"other"},"collection":"theme","mode":"dark"},
+        {"type":"bind_variable","ids":["remote"],"target":"opacity","variable":"alpha"}
+    ]})).await;
+    assert_eq!(ok(&other, "get_variables", json!({})).await,
+        json!({"collections":[collection],"variables":{"alpha":variable}}));
+    assert_eq!(ok(&other, "list_pages", json!({})).await["pages"][1]["mode_overrides"]["theme"], "dark");
+    let remote = ok(&other, "get_node", json!({"id":"remote"})).await;
+    assert_eq!(remote["opacity"], 0.5);
+    assert_eq!(remote["bindings"]["opacity"], "alpha");
     // A second client can preview an inactive page without taking control.
     let before = ok(&other, "get_editor_state", json!({})).await;
     assert_eq!(before["view_options"]["show_rulers"], true);
@@ -663,6 +683,7 @@ async fn exercise(path: &Path, session: &Session) {
         "page":"missing","ids":["remote"],"delta":{"x":0,"y":0}
     })).await;
     for command in [
+        json!({"type":"delete_variable","id":"alpha"}),
         json!({"type":"format_text","id":"ime","start":0,"end":1,"style":{"underline":true}}),
         json!({"type":"set_layout_grids","id":"card","grids":[]}),
         json!({"type":"set_page_guides","id":"other","guides":[]}),
@@ -779,7 +800,7 @@ async fn exercise(path: &Path, session: &Session) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(session.editor_state().control, Controller::User);
-    private_listener(path, session, &client).await;
+    Box::pin(private_listener(path, session, &client)).await;
 }
 
 async fn private_listener(main: &Path, session: &Session, external: &Client<'_>) {
@@ -974,7 +995,7 @@ async fn image_roundtrip(client: &Client<'_>, file: PathBuf) {
         .dispatch(Origin::Ui, vec![Command::Open { path: file }], None)
         .unwrap();
     let snapshot = fresh.snapshot();
-    assert_eq!(snapshot.document.version, 8);
+    assert_eq!(snapshot.document.version, 9);
     assert_eq!(snapshot.list_pages()["pages"][1]["guides"][0]["position"], 100.);
     assert_eq!(snapshot.document.nodes["card"].layout_grids.len(), 1);
     let mut exporter = Offscreen::new(fresh.fonts());

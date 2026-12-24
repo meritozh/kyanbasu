@@ -205,10 +205,12 @@ pub struct RenderSnapshot {
     pub clips: Arc<Vec<Clip>>,
     pub overlay: Overlay,
     geometry: Arc<HashMap<NodeId, Geometry>>,
-    parents: Arc<HashMap<NodeId, (Option<NodeId>, bool)>>,
 }
 #[derive(Clone, Debug)]
 struct Geometry {
+    // Reuse the pinned node for group hit promotion without copying IDs
+    // into a second per-scene parent map.
+    node: Arc<Node>,
     rect: Rect,
     transform: Affine,
     size: (f64, f64),
@@ -227,7 +229,6 @@ pub(crate) struct Scene {
     list: Arc<Vec<DisplayItem>>,
     geometry: Arc<HashMap<NodeId, Geometry>>,
     clips: Arc<Vec<Clip>>,
-    parents: Arc<HashMap<NodeId, (Option<NodeId>, bool)>>,
 }
 #[derive(Clone, Copy)]
 struct Ancestors {
@@ -309,7 +310,6 @@ impl Scene {
         let mut list = Vec::with_capacity(capacity);
         let mut geometry = HashMap::with_capacity(capacity);
         let mut clips = Vec::new();
-        let mut parents = HashMap::with_capacity(capacity);
         let root = Ancestors {
             transform: Affine::IDENTITY,
             clip: None,
@@ -322,10 +322,6 @@ impl Scene {
         let mut stack: Vec<_> = page.roots.iter().rev().map(|id| (id, root)).collect();
         while let Some((id, a)) = stack.pop() {
             let n = &doc.nodes[id];
-            parents.insert(
-                id.clone(),
-                (n.parent.clone(), matches!(n.kind, NodeKind::Group { .. })),
-            );
             let opacity = n.opacity * a.opacity;
             let visible = n.visible && a.visible;
             let locked = n.locked || a.locked;
@@ -398,6 +394,7 @@ impl Scene {
             geometry.insert(
                 id.clone(),
                 Geometry {
+                    node: n.clone(),
                     rect,
                     transform,
                     size: (width, height),
@@ -479,7 +476,6 @@ impl Scene {
             list: Arc::new(list),
             geometry: Arc::new(geometry),
             clips: Arc::new(clips),
-            parents: Arc::new(parents),
         }
     }
     pub fn bounds(&self, ids: Option<&[NodeId]>) -> Option<Rect> {
@@ -680,7 +676,6 @@ impl Scene {
             display_list: self.list.clone(),
             clips: self.clips.clone(),
             geometry: self.geometry.clone(),
-            parents: self.parents.clone(),
         }
     }
 }
@@ -699,7 +694,6 @@ impl RenderSnapshot {
             list: self.display_list.clone(),
             geometry: self.geometry.clone(),
             clips: self.clips.clone(),
-            parents: self.parents.clone(),
         }
     }
     pub fn node(&self, id: &str) -> Option<NodeInfo> {
@@ -730,7 +724,7 @@ impl RenderSnapshot {
     pub fn list_pages(&self) -> serde_json::Value {
         let pages: Vec<_> = self.document.pages.iter().map(|p| {
             let count: usize = p.roots.iter().map(|id| self.document.subtree(id).len()).sum();
-            serde_json::json!({"id":p.id,"name":p.name,"guides":p.guides,"background":p.background,"root_count":p.roots.len(),"node_count":count})
+            serde_json::json!({"id":p.id,"name":p.name,"guides":p.guides,"mode_overrides":p.mode_overrides,"background":p.background,"root_count":p.roots.len(),"node_count":count})
         }).collect();
         serde_json::json!({"active_page":self.state.active_page,"pages":pages})
     }
@@ -859,17 +853,17 @@ impl Scene {
         let mut groups = Vec::new();
         let mut current = Some(&hit.id);
         while let Some(id) = current {
-            let Some((parent, group)) = self.parents.get(id) else { break };
-            if *group { groups.push(id); }
-            current = parent.as_ref();
+            let Some(g) = self.geometry.get(id) else { break };
+            if matches!(g.node.kind, NodeKind::Group { .. }) { groups.push(id); }
+            current = g.node.parent.as_ref();
         }
         if groups.is_empty() { return hit; }
         let mut entered = std::collections::HashSet::new();
         for id in &state.selection {
-            let mut current = self.parents.get(id).and_then(|(parent, _)| parent.as_ref());
+            let mut current = self.geometry.get(id).and_then(|g| g.node.parent.as_ref());
             while let Some(key) = current {
                 if !entered.insert(key) { break; }
-                current = self.parents.get(key).and_then(|(parent, _)| parent.as_ref());
+                current = self.geometry.get(key).and_then(|g| g.node.parent.as_ref());
             }
         }
         if let Some(id) = groups.into_iter().rev().filter(|id| !entered.contains(*id)).nth(double as usize) {

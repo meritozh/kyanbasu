@@ -67,5 +67,9 @@ Headless baseline (`94e0a94..1dfca23`, `nsh 0.10.1`, `rustc 1.100.1`, `lockdiff.
 
 ## M2d — Variables and component sets, schema v9
 
-Headless baseline pending.
-- [ ] Verify variable bindings and modes, component properties and variants, then repeat cross-phase open/save and agent-control checks.
+M2d-0 covers the schema and variable engine. Run these checks after the desktop controls land.
+- [ ] Open a disposable copy of `m2c-v8.kyan`, save as v9 and reopen. Inspect rich emoji spans, SVG clips, images, guides and cross-page instances.
+- [ ] Bind color, number, string and boolean tokens through aliases. Switch Light/Dark on a page, a nested frame and a cross-page instance. Clear each override and check inherited values, text reflow and layout.
+- [ ] Try a cycle and a rich-text content binding. Check rejection leaves the canvas unchanged. Edit one bound field directly, delete an in-use token and collection, then undo and redo. Check retained values and restored links after reopening.
+- [ ] With an external or ACP controller active, verify variable mutations are disabled while read-only inspection remains available. Stop and verify editing resumes.
+- [ ] Verify component properties and variants, then repeat cross-phase open/save and agent-control checks.

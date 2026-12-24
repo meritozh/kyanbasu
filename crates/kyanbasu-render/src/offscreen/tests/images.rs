@@ -124,6 +124,7 @@ fn rotated_stroke_shadow_and_clipped_even_odd_path() {
                 None,
                 NodeInit {
                     kind: NodeKind::Frame {
+                        component_set: None,
                         component: None,
                         layout: None,
                         children: vec![],

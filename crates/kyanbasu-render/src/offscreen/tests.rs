@@ -104,6 +104,7 @@ fn fixture() -> Arc<Session> {
             None,
             NodeInit {
                 kind: NodeKind::Frame {
+                    component_set: None,
                     component: None,
                     layout: None,
                     children: vec![],
@@ -529,6 +530,7 @@ fn clip_chain_reads_every_frame_and_clips_rotated_frames() {
             None,
             NodeInit {
                 kind: NodeKind::Frame {
+                    component_set: None,
                     component: None,
                     layout: None,
                     children: vec![],
@@ -679,6 +681,7 @@ fn rounded_rotated_frame_clips_child_at_corner() {
                     None,
                     NodeInit {
                         kind: NodeKind::Frame {
+                            component_set: None,
                             component: None,
                             layout: None,
                             children: vec![],
@@ -1008,6 +1011,7 @@ fn insertion_bar_follows_rotated_flow_and_stays_thin() {
                     height: 200.,
                     rotation,
                     kind: NodeKind::Frame {
+                        component_set: None,
                         component: None,
                         children: vec![],
                         clip_content: true,

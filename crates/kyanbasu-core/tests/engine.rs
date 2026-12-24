@@ -82,7 +82,17 @@ fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
 
 #[test]
 fn document_commands_keep_the_default_exclusive_control_gate() {
+    let collection = json!({"id":"theme","name":"Theme","default_mode":"light","modes":[{"id":"light","name":"Light"}]});
     for c in [
+        cmd(json!({"type":"create_variable_collection","collection":collection})),
+        cmd(json!({"type":"update_variable_collection","collection":collection})),
+        cmd(json!({"type":"delete_variable_collection","id":"theme"})),
+        cmd(json!({"type":"upsert_variable","variable":{"id":"alpha","name":"Opacity","collection":"theme",
+            "kind":"number","values":{"light":{"number":0.5}}}})),
+        cmd(json!({"type":"delete_variable","id":"alpha"})),
+        cmd(json!({"type":"set_mode_override","target":{"page":"p1"},"collection":"theme","mode":"light"})),
+        cmd(json!({"type":"bind_variable","ids":["a"],"target":"opacity","variable":"alpha"})),
+        cmd(json!({"type":"unbind_variable","ids":["a"],"target":"opacity"})),
         cmd(json!({"type":"set_export_presets","id":"a","presets":[]})),
         cmd(json!({"type":"set_effects","id":"a","effects":[]})),
         cmd(json!({"type":"bring_to_front","ids":["a"]})),
@@ -556,12 +566,12 @@ fn m0_v1_fixture_opens_node_by_node() {
     s.dispatch(Origin::Ui, vec![Command::Open { path: path.clone() }], None)
         .unwrap();
     let snapshot = s.snapshot();
-    assert_eq!(snapshot.document.version, 8);
+    assert_eq!(snapshot.document.version, 9);
     let dir = tempfile::tempdir().unwrap();
     let migrated = dir.path().join("v7.kyan");
     apply(&s, Command::Save { path: Some(migrated.clone()) });
     let bytes = fs::read(&migrated).unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 8);
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["version"], 9);
     apply(&s, Command::Open { path: migrated.clone() });
     assert_eq!(snapshot.document, s.snapshot().document);
     apply(&s, Command::Save { path: None });
@@ -603,6 +613,7 @@ fn m0_v1_fixture_opens_node_by_node() {
         NodeInit {
             blend_mode: BlendMode::PassThrough,
             kind: NodeKind::Frame {
+                component_set: None,
                 component: None,
                 layout: None,
                 children: vec!["overflow-child".into()],
@@ -787,6 +798,7 @@ fn m0_v1_fixture_opens_node_by_node() {
         NodeInit {
             blend_mode: BlendMode::PassThrough,
             kind: NodeKind::Frame {
+                component_set: None,
                 component: None,
                 layout: None,
                 children: vec!["nested-child".into()],

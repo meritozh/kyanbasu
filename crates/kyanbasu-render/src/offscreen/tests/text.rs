@@ -94,6 +94,7 @@ fn ink_bounds_japanese_painter_order_and_frame_scissor() {
                         width: 60.,
                         height: 50.,
                         kind: NodeKind::Frame {
+                            component_set: None,
                             component: None,
                             layout: None,
                             children: vec![],
@@ -350,6 +351,7 @@ fn glyphs_obey_rotated_clip_with_oversized_corner_radius() {
                         corner_radius: [100.; 4],
                         fills: vec![],
                         kind: NodeKind::Frame {
+                            component_set: None,
                             component: None,
                             layout: None,
                             clip_content: true,

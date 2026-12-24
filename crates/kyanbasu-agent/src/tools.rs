@@ -4,7 +4,7 @@ use base64::prelude::*;
 use kyanbasu_core::{
     AgentKind, AgentRef, Changes, Command, Controller, DispatchError, DispatchOk, DocMeta,
     EditorState, ErrorKind, History, Hit, InputEvent, NodeFilter, NodeInfo, Origin, Point, Session,
-    Handle, ImportImage, ImportedImage, RulerGuide, SnapResult, Space, NodeKind, Paint, TextSpan, TextSpanStyle,
+    Handle, ImportImage, ImportedImage, RulerGuide, SnapResult, Space, NodeKind, Paint, TextSpan, TextSpanStyle, VariableStore,
 };
 use kyanbasu_render::{Offscreen, Region};
 use rmcp::{
@@ -43,6 +43,7 @@ struct PageSummary {
     name: String,
     background: Option<String>,
     guides: Vec<RulerGuide>,
+    mode_overrides: std::collections::BTreeMap<String, String>,
     root_count: usize,
     node_count: usize,
 }
@@ -356,6 +357,12 @@ impl Agent {
     #[tool(output_schema = schema_for_output::<PageList>())]
     fn list_pages(&self) -> CallToolResult {
         CallToolResult::structured(self.connection.session.snapshot().list_pages())
+    }
+
+    /// Read all variable collections, modes and authored values without taking control.
+    #[tool(output_schema = schema_for_output::<VariableStore>())]
+    fn get_variables(&self) -> CallToolResult {
+        CallToolResult::structured(json!(self.connection.session.snapshot().document.variables))
     }
 
     /// Read the document tree and current revision. Depth 1 returns root nodes.

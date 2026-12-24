@@ -67,7 +67,7 @@ fn v3_ring_survives_migration_and_roundtrip() {
     assert_eq!(old["version"], 3);
     run(&s, json!({"type":"open","path":path})).unwrap();
     let before = s.snapshot();
-    assert_eq!(before.document.version, 8);
+    assert_eq!(before.document.version, 9);
     let ring = &before.document.nodes["ring"];
     assert!(matches!(
         ring.kind,

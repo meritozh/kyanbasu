@@ -23,7 +23,13 @@ fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Field
         };
     }
     macro_rules! common { ($($k:ident:$f:ident),*)=>{$(field!($k,&local.$f,&mut base.$f);)*} }
-    common!(Name:name,X:x,Y:y,Width:width,Height:height,Rotation:rotation,
+    if let Some(mask) = mask {
+        base.bindings.retain(|target, _| !mask.contains(&target.field()));
+        base.bindings.extend(local.bindings.iter()
+            .filter(|(target, _)| mask.contains(&target.field()))
+            .map(|(target, id)| (target.clone(), id.clone())));
+    }
+    common!(ModeOverrides:mode_overrides,Name:name,X:x,Y:y,Width:width,Height:height,Rotation:rotation,
     Opacity:opacity,Visible:visible,Locked:locked,Fills:fills,Stroke:stroke,Effects:effects,ExportPresets:export_presets,
     FlipX:flip_x,FlipY:flip_y,Constraints:constraints,BlendMode:blend_mode,LayoutGrids:layout_grids,LayoutSizing:layout_sizing,
     LayoutPositioning:layout_positioning,MinWidth:min_width,MinHeight:min_height,MaxWidth:max_width,MaxHeight:max_height);
@@ -84,7 +90,7 @@ fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Field
 impl Document {
     // The outermost materialization owns edits. A repeated inner instance has
     // distinct real ids in the enclosing main, even for the same inner source.
-    fn owner(&self, id: &str) -> Option<NodeId> {
+    pub(crate) fn owner(&self, id: &str) -> Option<NodeId> {
         let mut n = self.nodes.get(id)?;
         while n.source.is_some() {
             n = self.nodes.get(n.parent.as_ref()?)?;
@@ -253,6 +259,7 @@ impl Document {
         props.x = x;
         props.y = y;
         props.kind = NodeKind::Instance {
+            prop_values: Default::default(),
             component,
             children: vec![],
             layout: props.layout(),
@@ -345,6 +352,7 @@ impl Document {
                 children: children.clone(),
                 layout: *layout,
                 clip_content: *clip_content,
+                component_set: None,
                 component: None,
             };
             let mut pending = children.clone();
@@ -676,7 +684,7 @@ impl Document {
 
     pub(crate) fn sync_instances(&mut self, measure: &mut dyn Measure) -> ResultOf<bool> {
         let order = self.instance_order()?;
-        if order.is_empty() {
+        if order.is_empty() && self.variables.variables.is_empty() {
             return Ok(false);
         }
         // Layout may resolve copied intrinsic sizes back to their previous
@@ -691,6 +699,7 @@ impl Document {
             if let NodeKind::Instance { component, .. } = &self.nodes[&id].kind
                 && unsettled.contains(component)
             {
+                self.resolve_bindings(&mut originals, &mut captured)?;
                 self.settle(measure);
                 leaves.clear();
                 unsettled.clear();
@@ -770,6 +779,7 @@ impl Document {
                         retained.retain(|s, _| links.contains_key(s));
                     }
                     props.kind = NodeKind::Instance {
+                        prop_values: Default::default(),
                         component: component.clone(),
                         children: source.kind.children().to_vec(),
                         clip_content: matches!(
@@ -858,7 +868,8 @@ impl Document {
                 }
             }
         }
-        if pending || structural {
+        let resolved = self.resolve_bindings(&mut originals, &mut captured)?;
+        if pending || structural || resolved {
             self.settle(measure);
         }
         Ok(self.restore_originals(originals) || structural)

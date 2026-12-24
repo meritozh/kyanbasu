@@ -88,6 +88,7 @@ fn opacity_isolates_frame_and_group() {
                 None,
                 NodeInit {
                     kind: NodeKind::Frame {
+                        component_set: None,
                         component: None,
                         layout: None,
                         children: vec![],
@@ -405,6 +406,7 @@ fn oversized_glass_keeps_native_mask_across_tile_boundary() {
 fn nested_layer_blur_respects_ancestor_clip() {
     let frame = NodeInit {
         kind: NodeKind::Frame {
+            component_set: None,
             component: None,
             layout: None,
             children: vec![],
@@ -507,6 +509,7 @@ fn cropped_layers_match_full_resolution_reference() {
                 None,
                 NodeInit {
                     kind: NodeKind::Frame {
+                        component_set: None,
                         component: None,
                         layout: None,
                         children: vec![],

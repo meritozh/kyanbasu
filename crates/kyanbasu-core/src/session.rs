@@ -1374,7 +1374,9 @@ impl Session {
                 c if c.editor_only() => draft.edit_view(c, self).map_err(|e| e.at(i))?,
                 mut c => {
                     // A detach freezes the result of earlier edits in this batch.
-                    if needs_fit && draft.state.gesture.is_none() && matches!(c, Command::DetachInstance { .. }) {
+                    if needs_fit && draft.state.gesture.is_none() && matches!(c,
+                        Command::DetachInstance { .. } | Command::UnbindVariable { .. }
+                        | Command::DeleteVariable { .. } | Command::DeleteVariableCollection { .. }) {
                         normalize(&mut draft).map_err(|e| e.at(i))?;
                     }
                     let fresh = matches!(&c, Command::CreateNode { node, .. } if matches!(&node.kind, NodeKind::Text { content, .. } if content.is_empty()))
@@ -1410,7 +1412,11 @@ impl Session {
                         | Command::SetEffects { id, .. }
                         | Command::EditPaint { id, .. }
                         | Command::EditPath { id, .. } => doc.node_page(id).map(str::to_owned),
-                        Command::DeleteNodes { ids }
+                        Command::SetModeOverride { target: ModeTarget::Page(id), .. } => Some(id.clone()),
+                        Command::SetModeOverride { target: ModeTarget::Node(id), .. } => doc.node_page(id).map(str::to_owned),
+                        Command::BindVariable { ids, .. }
+                        | Command::UnbindVariable { ids, .. }
+                        | Command::DeleteNodes { ids }
                         | Command::FlipNodes { ids, .. }
                         | Command::SetConstraints { ids, .. }
                         | Command::RotateNodes { ids, .. }

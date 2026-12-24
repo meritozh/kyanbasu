@@ -31,7 +31,13 @@ impl Document {
                 .all(|id| valid_id(id) && !self.nodes.contains_key(id)),
             "retired",
         )?;
+        self.variables.validate()?;
         self.validate_tree()?;
+        // Clipboard fragments have a tree but no variable store. Validate
+        // references against the actual document after insertion.
+        for node in self.nodes.values() {
+            self.validate_variable_refs(node)?;
+        }
         self.instance_order().map(|_| ())
     }
     pub(crate) fn validate_tree(&self) -> ResultOf<()> {
@@ -46,6 +52,7 @@ impl Document {
                     && !self.retired.contains(&p.id),
                 "page",
             )?;
+            self.variables.check_modes(&p.mode_overrides)?;
             require(p.name == pages::page_name(&p.name)?, "name")?;
             let mut guides = HashSet::new();
             require(p.guides.iter().all(|g| valid_id(&g.id) && guides.insert(&g.id) && g.position.is_finite()), "guides")?;
@@ -225,7 +232,7 @@ impl Document {
             self.invalidate_index();
             self.derived.dirty.full = true;
         }
-        if !self.derived.dirty.structural
+        if self.variables.variables.is_empty() && !self.derived.dirty.structural
             && let Some(index) = self.derived.index.get().cloned()
             && let Some(changed) = self.sync_leaves(&index, measure)
         {
@@ -433,12 +440,31 @@ impl Document {
         pending: Option<&TextSpanStyle>,
     ) -> ResultOf<()> {
         let tracked = self.before_command(&cmd)?;
+        let bound = match &cmd {
+            Command::UpdateNode { id, .. } | Command::EditText { id, .. }
+            | Command::SetEffects { id, .. } | Command::EditPaint { id, .. } =>
+                self.nodes.get(id).filter(|n| !n.bindings.is_empty()).cloned(),
+            _ => None,
+        };
         if !matches!(cmd, Command::UpdateNode { .. } | Command::SetLayoutGrids { .. } | Command::SetPageGuides { .. } | Command::SetExportPresets { .. } | Command::SetEffects { .. } | Command::EditPaint { .. }
             | Command::FormatText { .. } | Command::EditText { .. } | Command::EditPath { .. } | Command::RotateNodes { .. }
             | Command::FlipNodes { .. } | Command::SetConstraints { .. } | Command::AlignNodes { .. } | Command::DistributeNodes { .. } | Command::SetDocumentName { .. }) {
             self.invalidate_index();
         }
         match cmd {
+            Command::CreateVariableCollection { collection } => self.put_collection(collection, true)?,
+            Command::UpdateVariableCollection { collection } => self.put_collection(collection, false)?,
+            Command::DeleteVariableCollection { id } => self.remove_variables(id, true, rev)?,
+            Command::DeleteVariable { id } => self.remove_variables(id, false, rev)?,
+            Command::UpsertVariable { variable } => {
+                Arc::make_mut(&mut self.variables).variables.insert(variable.id.clone(), variable);
+                self.variables.validate()?;
+            }
+            Command::SetModeOverride { target, collection, mode } =>
+                self.set_mode(target, collection, mode, rev)?,
+            Command::BindVariable { ids, target, variable } =>
+                self.bind(&ids, target, Some(variable), rev)?,
+            Command::UnbindVariable { ids, target } => self.bind(&ids, target, None, rev)?,
             Command::CreateComponent {
                 ids,
                 id,
@@ -466,6 +492,7 @@ impl Document {
                     require(self.nodes.contains_key(&key), "ids")?;
                     let n = self.edit(&key, rev);
                     n.props.kind = NodeKind::Frame {
+                        component_set: None,
                         component: None,
                         children: n.kind.children().to_vec(),
                         clip_content: false,
@@ -927,6 +954,7 @@ impl Document {
                     Arc::new(Page {
                         id,
                         name,
+                        mode_overrides: Default::default(),
                         guides: vec![],
                         background,
                         roots: vec![],
@@ -979,6 +1007,14 @@ impl Document {
             }
             Command::SetDocumentName { name } => self.name = name,
             _ => unreachable!("not a document command"),
+        }
+        if let Some(old) = bound {
+            for target in old.bindings.keys() {
+                if target.changed(&old.props, &self.nodes[&old.id].props) {
+                    self.edit(&old.id, rev).props.bindings.remove(target);
+                    self.invalidate_index();
+                }
+            }
         }
         self.track_fields(tracked, rev);
         Ok(())

@@ -18,6 +18,7 @@ pub(crate) struct Entry {
     pub origin: Origin,
     pub pen: Option<Box<[Option<tools::Pen>; 2]>>,
     swaps: Vec<Swap>,
+    variables: Option<[Arc<VariableStore>; 2]>,
     pages: Option<[Vec<Arc<Page>>; 2]>,
     pub hint_page: Option<PageId>,
     names: [String; 2],
@@ -69,12 +70,14 @@ impl Entry {
                 after: new.nodes.get(&id).cloned(),
             })
             .collect();
+        let variables = (!Arc::ptr_eq(&old.variables, &new.variables) && old.variables != new.variables)
+            .then(|| [old.variables.clone(), new.variables.clone()]);
         let pages = (old.pages != new.pages).then(|| [old.pages.clone(), new.pages.clone()]);
         let hint_page = swaps
             .iter()
             .find_map(|s| new.node_page(&s.id).or_else(|| old.node_page(&s.id)))
             .map(str::to_owned);
-        if pen.is_none() && swaps.is_empty() && pages.is_none() && old.name == new.name {
+        if pen.is_none() && swaps.is_empty() && variables.is_none() && pages.is_none() && old.name == new.name {
             return None;
         }
         Some(Self {
@@ -83,6 +86,7 @@ impl Entry {
             origin,
             pen,
             swaps,
+            variables,
             pages,
             hint_page,
             names: [old.name.clone(), new.name.clone()],
@@ -107,6 +111,9 @@ impl Entry {
                 d.nodes.remove(&s.id);
                 d.retired.insert(s.id.clone());
             }
+        }
+        if let Some(variables) = &self.variables {
+            d.variables = variables[i].clone();
         }
         if let Some(pages) = &self.pages {
             for page in &pages[1 - i] {

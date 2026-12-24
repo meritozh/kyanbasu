@@ -1,9 +1,9 @@
 # Kyanbasu agent API
 
-The running app serves 23 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
+The running app serves 24 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/{batch,tools}.rs`,
-`crates/kyanbasu-core/src/{clipboard,command,components,constraints,document_index,image,inline,layout,model,pages,rich,session,snap,snapshot,svg,text,v7}`, `crates/kyanbasu-render/src/svg.rs`. The tool list and the example flows below are
+`crates/kyanbasu-core/src/{clipboard,command,components,constraints,document_index,image,inline,layout,model,pages,rich,session,snap,snapshot,svg,text,v7,variables}`, `crates/kyanbasu-render/src/svg.rs`. The tool list and the example flows below are
 exercised by `crates/kyanbasu-agent/tests/e2e.rs`.
 
 ## Connect
@@ -183,8 +183,49 @@ the turn. Closing the panel session releases control and closes all its bridges.
 
 ### `list_pages {}`
 
-Returns `{active_page, pages: [{id, name, background, guides, root_count, node_count}]}` in page order.
+Returns `{active_page, pages: [{id, name, background, guides, mode_overrides, root_count, node_count}]}` in page order.
 Page and node IDs share one namespace. Reads on other pages leave the active page and its camera unchanged.
+
+### `get_variables {}`
+
+Returns the document's `{collections, variables}` without taking control. Collections and their
+modes are ordered arrays. The `variables` object maps IDs to authored definitions, including
+aliases. Read `get_node` for a node's `bindings`, local `mode_overrides` and resolved properties.
+
+Use one `dispatch` batch to create a collection, define a number, choose a mode on an existing
+page and bind a node on that page. This example sets the node's opacity to 0.5.
+
+```json
+{"commands":[
+  {"type":"create_variable_collection","collection":{"id":"theme","name":"Theme",
+    "modes":[{"id":"light","name":"Light"},{"id":"dark","name":"Dark"}],"default_mode":"light"}},
+  {"type":"upsert_variable","variable":{"id":"alpha","name":"Opacity","collection":"theme",
+    "kind":"number","values":{"light":{"number":1},"dark":{"number":0.5}}}},
+  {"type":"set_mode_override","target":{"page":"other"},"collection":"theme","mode":"dark"},
+  {"type":"bind_variable","ids":["remote"],"target":"opacity","variable":"alpha"}
+]}
+```
+
+- `update_variable_collection` takes the same `collection` object as creation. Provide at least
+  one mode and choose its default from that list. Added modes copy the old default value.
+  Clear overrides of removed modes in the same batch.
+- Each variable has one `kind` and a `values` entry for every mode ID. Use `{"color":"#223344ff"}`,
+  `{"number":12}`, `{"string":"Hello"}`, `{"boolean":true}` or `{"alias":"other_id"}` for a
+  variable of the same kind. Alias cycles and chains over 16 hops fail validation.
+- For frame or instance scope use `"target":{"node":"frame_id"}` in `set_mode_override`.
+  Omit `mode` to clear the override. The closest override wins, followed by the page and then
+  the collection default.
+- Color targets for solid fills, solid strokes and shadows are `fill_color:0`, `stroke_color` and `effect_color:effect_id`. Number targets
+  are `width`, `height`, `min_width`, `max_width`, `min_height`, `max_height`, `corner_radius:0`,
+  `opacity`, `stroke_width`, `font_size`, `line_height`, `letter_spacing`, `layout_gap`,
+  `layout_counter_gap` and `layout_padding:0`. Replace the sample indices with zero-based
+  positions. Bind a boolean to `visible` or a string to `text_content` on text with no spans.
+  Unbind `text_content` before adding spans with `format_text`.
+- `unbind_variable` takes `ids` and `target`. Direct property edits remove the affected
+  binding. `delete_variable` and `delete_variable_collection` each take an `id` and detach
+  affected bindings, preserving resolved values. This includes indirect consumers through
+  aliases. Surviving aliases that pointed at a deleted token become literals in each mode,
+  using collection defaults for other collections. Undo restores the definitions and links.
 
 ### `get_document { depth?, page? }`
 
@@ -194,7 +235,7 @@ Document tree with nested `children` for the requested page (default active), pl
 {"depth": 1}
 ```
 ```json
-{"id":"<uuid>","name":"Untitled","version":8,"rev":4,"active_page":"p1","pages":[{"id":"p1","name":"Page 1","background":null,"guides":[],"root_count":1,"node_count":1}],"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
+{"id":"<uuid>","name":"Untitled","version":9,"rev":4,"active_page":"p1","pages":[{"id":"p1","name":"Page 1","background":null,"guides":[],"mode_overrides":{},"root_count":1,"node_count":1}],"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
 ```
 
 ### `query_snap { page?, ids, delta, handle?, zoom? }`
@@ -276,7 +317,7 @@ with `stale_revision` if the document revision differs; it applies to any batch.
 ### `undo`, `redo`
 
 No parameters. Return `DispatchOk`. Fail with a `validation` error (`path: "history"`) when the stack is empty.
-Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v8 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1. Version 6 retains its pages. The v7 migration adds empty page `guides` and frame `layout_grids`, clears both flip flags, and sets both constraints to `start`. Background blur, shadow and layer blur migrate in that order with IDs `legacy_bg_blur`, `legacy_shadow` and `legacy_layer_blur`. Instance overrides of any of these fields become one `effects` override. The v8 migration initializes empty `export_presets` on every node and empty `spans` plus `italic: false`, `underline: false` and `strikethrough: false` on text nodes. Newer files are rejected.
+Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v9 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1. Version 6 retains its pages. The v7 migration adds empty page `guides` and frame `layout_grids`, clears both flip flags, and sets both constraints to `start`. Background blur, shadow and layer blur migrate in that order with IDs `legacy_bg_blur`, `legacy_shadow` and `legacy_layer_blur`. Instance overrides of any of these fields become one `effects` override. The v8 migration initializes empty `export_presets` on every node and empty `spans` plus `italic: false`, `underline: false` and `strikethrough: false` on text nodes. The v9 migration starts with empty variable collections, bindings and mode overrides. Newer files are rejected.
 
 ### `get_editor_state`
 
@@ -407,7 +448,7 @@ Kyanbasu --cli call import_image '{"path":"/Users/me/photo.jpg","name":"Photo","
 
 The result is `{image, width, height, node_id}`. Import creates one undoable rectangle with
 one point per pixel and a single image fill. Coordinates default to (0, 0) relative to the
-parent or page root. Each v8 `.kyan` JSON file embeds only the original PNG or JPEG bytes
+parent or page root. Each v9 `.kyan` JSON file embeds only the original PNG or JPEG bytes
 referenced by the saved document as base64 in an `images` table keyed by `sha256:<hex>`.
 Repeated paints share the same entry, while deleted images remain in memory only while
 undo/redo or an active edit references them. Opening the document needs no access to the

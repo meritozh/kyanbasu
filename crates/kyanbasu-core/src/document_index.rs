@@ -27,6 +27,7 @@ pub(crate) struct DirtySet {
 
 #[derive(Debug, Default)]
 pub(crate) struct DocIndex {
+    pub bound_nodes: Vec<NodeId>,
     pub source_to_copies: HashMap<NodeId, Vec<NodeId>>,
     pub component_to_instances: HashMap<NodeId, Vec<NodeId>>,
     pub node_to_page: HashMap<NodeId, PageId>,
@@ -57,6 +58,9 @@ impl DocIndex {
                 for id in doc.subtree(root) {
                     index.node_to_page.insert(id.clone(), page.id.clone());
                     let n = &doc.nodes[&id];
+                    if !n.bindings.is_empty() {
+                        index.bound_nodes.push(id.clone());
+                    }
                     if let Some(src) = &n.source {
                         index
                             .source_to_copies

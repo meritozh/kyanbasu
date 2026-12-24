@@ -11,7 +11,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub const CURRENT_VERSION: u32 = 8;
+pub const CURRENT_VERSION: u32 = 9;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +25,7 @@ struct FileData {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tree {
+    variables: Arc<VariableStore>,
     id: String,
     name: String,
     next_id: u64,
@@ -35,6 +36,7 @@ struct Tree {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FilePage {
+    mode_overrides: BTreeMap<CollectionId, ModeId>,
     id: PageId,
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,6 +221,36 @@ fn v7_to_v8(value: &mut Value) -> ResultOf<()> {
     value["version"] = 8.into();
     Ok(())
 }
+fn v8_to_v9(value: &mut Value) -> ResultOf<()> {
+    fn visit(node: &mut Value) -> ResultOf<()> {
+        require(node.is_object(), "node")?;
+        for key in ["mode_overrides", "bindings", "prop_bindings"] {
+            node[key] = serde_json::json!({});
+        }
+        node["slot_id"] = Value::Null;
+        if node["kind"] == "frame" {
+            node["component_set"] = Value::Null;
+        } else if node["kind"] == "instance" {
+            node["prop_values"] = serde_json::json!({});
+        }
+        if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
+            for child in children { visit(child)?; }
+        }
+        Ok(())
+    }
+    require(value["document"].is_object(), "document")?;
+    value["document"]["variables"] = serde_json::json!({"collections": [], "variables": {}});
+    for page in value.pointer_mut("/document/pages").and_then(Value::as_array_mut)
+        .ok_or_else(|| DispatchError::invalid("pages", "expected pages"))? {
+        require(page.is_object(), "page")?;
+        page["mode_overrides"] = serde_json::json!({});
+        for node in page.get_mut("children").and_then(Value::as_array_mut).into_iter().flatten() {
+            visit(node)?;
+        }
+    }
+    value["version"] = 9.into();
+    Ok(())
+}
 fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
     let mut version = from;
     while version < CURRENT_VERSION {
@@ -230,6 +262,7 @@ fn migrate(value: &mut Value, from: u32) -> ResultOf<()> {
             5 => v5_to_v6(value)?,
             6 => v6_to_v7(value)?,
             7 => v7_to_v8(value)?,
+            8 => v8_to_v9(value)?,
             _ => return Err(DispatchError::invalid("version", "unsupported migration")),
         }
         version += 1;
@@ -270,6 +303,7 @@ impl Document {
             format: "kyanbasu".into(),
             version: self.version,
             document: Tree {
+                variables: self.variables.clone(),
                 id: self.id.clone(),
                 name: self.name.clone(),
                 next_id: self.next_id,
@@ -278,6 +312,7 @@ impl Document {
                     .pages
                     .iter()
                     .map(|p| FilePage {
+                        mode_overrides: p.mode_overrides.clone(),
                         id: p.id.clone(),
                         name: p.name.clone(),
                         background: p.background.clone(),
@@ -315,6 +350,7 @@ impl Document {
         require(data.format == "kyanbasu", "format")?;
         require(data.version == CURRENT_VERSION, "version")?;
         let Tree {
+            variables,
             id,
             name,
             next_id,
@@ -324,6 +360,7 @@ impl Document {
         let mut doc = Self {
             derived: Default::default(),
             version: CURRENT_VERSION,
+            variables,
             id,
             name,
             next_id,
@@ -338,6 +375,7 @@ impl Document {
                 .map(|child| doc.import(child, None))
                 .collect::<ResultOf<_>>()?;
             doc.pages.push(Arc::new(Page {
+                mode_overrides: p.mode_overrides,
                 id: p.id,
                 name: p.name,
                 background: p.background,

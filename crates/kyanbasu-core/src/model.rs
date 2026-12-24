@@ -1,4 +1,5 @@
 use crate::{BlendMode, Constraints, Effect, LayoutGrid, RulerGuide, require, DispatchError, ResultOf};
+use crate::{BindTarget, CollectionId, ModeId, VariableId, VariableStore};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
@@ -33,6 +34,8 @@ pub struct Page {
     pub name: String,
     #[serde(default)]
     pub guides: Vec<RulerGuide>,
+    #[serde(default)]
+    pub mode_overrides: BTreeMap<CollectionId, ModeId>,
     pub roots: Vec<NodeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
@@ -46,6 +49,7 @@ pub struct Document {
     pub id: String,
     pub name: String,
     pub next_id: u64,
+    pub variables: Arc<VariableStore>,
     pub pages: Vec<Arc<Page>>,
     pub nodes: NodeStore,
     // Persist tombstones so that client ids cannot alias deleted nodes after reopen.
@@ -59,9 +63,11 @@ impl Default for Document {
             id: uuid::Uuid::new_v4().to_string(),
             name: crate::default_document_name().into(),
             next_id: 1,
+            variables: Arc::default(),
             pages: vec![Arc::new(Page {
                 id: "p1".into(),
                 name: "Page 1".into(),
+                mode_overrides: BTreeMap::new(),
                 guides: vec![],
                 roots: vec![],
                 background: None,
@@ -303,6 +309,10 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 pub(crate) fn yes() -> bool {
     true
 }
+/// Reserved v9 component fields must stay empty until component properties are supported.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum ReservedComponentData {}
+
 fn family() -> String {
     "Inter".into()
 }
@@ -322,6 +332,8 @@ pub enum NodeKind {
     },
     Instance {
         component: NodeId,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        prop_values: BTreeMap<String, ReservedComponentData>,
         #[serde(default)]
         children: Vec<NodeId>,
         #[serde(default)]
@@ -334,6 +346,8 @@ pub enum NodeKind {
     Frame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         component: Option<ComponentDef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component_set: Option<ReservedComponentData>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layout: Option<AutoLayout>,
         #[serde(default)]
@@ -452,6 +466,14 @@ pub struct NodeInit {
     pub blend_mode: BlendMode,
     pub effects: Vec<Effect>,
     pub layout_grids: Vec<LayoutGrid>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub mode_overrides: BTreeMap<CollectionId, ModeId>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<BindTarget, VariableId>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub prop_bindings: BTreeMap<String, ReservedComponentData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot_id: Option<String>,
     pub export_presets: Vec<ExportPreset>,
 }
 impl Default for NodeInit {
@@ -485,6 +507,10 @@ impl Default for NodeInit {
             blend_mode: Default::default(),
             effects: Default::default(),
             layout_grids: Default::default(),
+            mode_overrides: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+            prop_bindings: BTreeMap::new(),
+            slot_id: None,
             export_presets: vec![],
         }
     }
@@ -913,6 +939,7 @@ pub struct ComponentDef {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OverrideField {
+    ModeOverrides,
     Name,
     X,
     Y,

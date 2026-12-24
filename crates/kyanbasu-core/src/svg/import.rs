@@ -103,6 +103,7 @@ fn transform(n: Xml<'_, '_>) -> ResultOf<Matrix> {
 
 fn frame(clip_content: bool) -> NodeKind {
     NodeKind::Frame {
+        component_set: None,
         component: None,
         layout: None,
         children: vec![],

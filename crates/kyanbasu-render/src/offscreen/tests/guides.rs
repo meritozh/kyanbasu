@@ -16,6 +16,7 @@ fn rotated_grid_uses_own_rounded_clip_and_density_cutoff() {
                     kind: NodeKind::Frame {
                         children: vec![],
                         layout: None,
+                        component_set: None,
                         component: None,
                         clip_content: false,
                     },

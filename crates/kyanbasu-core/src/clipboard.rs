@@ -340,6 +340,12 @@ impl Prepared {
         let mut frozen = HashSet::new();
         for old in &order {
             let mut n = (*tree.nodes[old]).clone();
+            // Variable IDs are document-local. Keep the materialized values
+            // when pasting across documents or after deleting a token.
+            if !same || doc.validate_variable_refs(&n).is_err() {
+                n.props.bindings.clear();
+                n.props.mode_overrides.clear();
+            }
             n.id = map[old].clone();
             n.rev = rev;
             // The outer instance owns overrides for its entire materialized tree.
@@ -379,6 +385,7 @@ impl Prepared {
                 layout,
                 clip_content,
                 overrides,
+                ..
             } = &mut n.props.kind
             {
                 if !inherited && main(&tree, component) {
@@ -397,6 +404,7 @@ impl Prepared {
                         children: std::mem::take(children),
                         layout: *layout,
                         clip_content: *clip_content,
+                        component_set: None,
                         component: None,
                     };
                     detached += 1;

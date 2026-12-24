@@ -157,6 +157,14 @@ pub enum BooleanOp { Union, Subtract, Intersect, Exclude }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    CreateVariableCollection { collection: crate::VariableCollection },
+    UpdateVariableCollection { collection: crate::VariableCollection },
+    DeleteVariableCollection { id: crate::CollectionId },
+    UpsertVariable { variable: crate::Variable },
+    DeleteVariable { id: crate::VariableId },
+    SetModeOverride { target: crate::ModeTarget, collection: crate::CollectionId, mode: Option<crate::ModeId> },
+    BindVariable { ids: Vec<NodeId>, target: crate::BindTarget, variable: crate::VariableId },
+    UnbindVariable { ids: Vec<NodeId>, target: crate::BindTarget },
     SetActivePage {
         id: PageId,
     },

@@ -38,13 +38,13 @@ fn setup(frame: Value, children: Vec<(&str, Value)>) -> Session {
 fn migrations() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("saved.kyan");
-    for (i, name) in ["m0-v1", "m1a-v2", "m1b-v3", "m1c-v4", "m1d-v5", "m2a-v6", "m2b-v7"].iter().enumerate() {
+    for (i, name) in ["m0-v1", "m1a-v2", "m1b-v3", "m1c-v4", "m1d-v5", "m2a-v6", "m2b-v7", "m2c-v8"].iter().enumerate() {
         let path = std::path::PathBuf::from(format!("tests/fixtures/{name}.kyan"));
         let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(file["version"], i + 1);
         let s = Session::new();
         apply(&s, Command::Open { path });
-        assert_eq!(s.snapshot().document.version, 8);
+        assert_eq!(s.snapshot().document.version, 9);
         let before = s.snapshot();
         apply(
             &s,
@@ -53,7 +53,7 @@ fn migrations() {
             },
         );
         let saved: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
-        assert_eq!(saved["version"], 8);
+        assert_eq!(saved["version"], 9);
         if i == 5 {
             for (page, original) in before.document.pages.iter().zip(file["document"]["pages"].as_array().unwrap()) {
                 assert_eq!(page.id, original["id"]);
@@ -75,7 +75,26 @@ fn migrations() {
             }
             assert_eq!(saved["document"]["retired"], file["document"]["retired"]);
         }
-        if i == 6 {
+        assert_eq!(*before.document.variables, VariableStore::default());
+        assert!(before.document.pages.iter().all(|p| p.mode_overrides.is_empty()));
+        assert!(before.document.nodes.values().all(|n| n.mode_overrides.is_empty()
+            && n.bindings.is_empty() && n.prop_bindings.is_empty() && n.slot_id.is_none()));
+        if i == 7 {
+            let rich = &before.document.nodes["rich"];
+            let NodeKind::Text { content, spans, .. } = &rich.kind else { panic!() };
+            assert!(content.contains("🎨🚀👨‍👩‍👧‍👦"));
+            assert_eq!(spans.len(), 1);
+            let original = file["document"]["pages"][0]["children"].as_array().unwrap()
+                .iter().find(|n| n["id"] == "rich").unwrap();
+            assert_eq!(json!(spans), original["spans"]);
+            assert_eq!(json!(rich.export_presets), original["export_presets"]);
+            assert_eq!(before.document.pages[1].background.as_deref(), Some("#123456ff"));
+            assert!(matches!(&before.document.nodes["copy"].kind,
+                NodeKind::Instance { overrides, prop_values, .. }
+                    if !overrides.is_empty() && prop_values.is_empty()));
+            assert_eq!(saved["document"]["retired"], file["document"]["retired"]);
+        }
+        if i >= 6 {
             let node = &before.document.nodes["gradient-box"];
             assert!(node.flip_x && node.flip_y);
             assert_eq!(node.blend_mode, BlendMode::Multiply);

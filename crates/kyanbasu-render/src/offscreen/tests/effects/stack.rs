@@ -146,6 +146,7 @@ fn w3c_premultiplied_formats_and_scales() {
 
 fn frame() -> NodeKind {
     NodeKind::Frame {
+        component_set: None,
         component: None,
         layout: None,
         children: vec![],
