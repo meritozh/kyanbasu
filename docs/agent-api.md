@@ -330,9 +330,9 @@ The string starts with `KYAN/1 ` followed by JSON containing `format: "kyanbasu.
 `version: 1`, `source_doc`, world-space `origin`, painter-ordered `roots`, flat `nodes` and
 an `images` map from SHA-256 identifiers to base64 PNG/JPEG bytes. Selected descendants
 of another selected node appear only once. Copying a materialized nested `instance`
-without its outer owning `instance` (directly or inside a copied container) re-roots its
+without its outer owning `instance` (directly or inside a copied container, including an `instance_swap` slot) re-roots its
 descendants' `source` links to its own component subtree and merges ancestor instance
-overrides onto the copied instance so pasted copies keep all overrides and stay live.
+overrides, slot placement, bindings and `mode_overrides` onto the copied instance so pasted copies keep all overrides and stay live.
 The full UTF-8 string is limited to 8 MiB and the fragment to 10,000 nodes. Pass the
 string unchanged to `paste_nodes`.
 
@@ -366,7 +366,7 @@ with `stale_revision` if the document revision differs; it applies to any batch.
 ### `undo`, `redo`
 
 No parameters. Return `DispatchOk`. Fail with a `validation` error (`path: "history"`) when the stack is empty.
-Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v9 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1. Version 6 retains its pages. The v7 migration adds empty page `guides` and frame `layout_grids`, clears both flip flags, and sets both constraints to `start`. Background blur, shadow and layer blur migrate in that order with IDs `legacy_bg_blur`, `legacy_shadow` and `legacy_layer_blur`. Instance overrides of any of these fields become one `effects` override. The v8 migration initializes empty `export_presets` on every node and empty `spans` plus `italic: false`, `underline: false` and `strikethrough: false` on text nodes. The v9 migration starts with empty variable collections, bindings and mode overrides. Newer files are rejected.
+Undo and redo apply to the shared history, including edits the user made. They switch to the affected page when it exists. Page views are session-only. Files saved in v9 store ordered pages with nested children and open on the first page. Versions 1–5 migrate to one page named Page 1. Version 6 retains its pages. The v7 migration adds empty page `guides` and frame `layout_grids`, clears both flip flags, and sets both constraints to `start`. Background blur, shadow and layer blur migrate in that order with IDs `legacy_bg_blur`, `legacy_shadow` and `legacy_layer_blur`. Instance overrides of any of these fields become one `effects` override. The v8 migration initializes empty `export_presets` on every node and empty `spans` plus `italic: false`, `underline: false` and `strikethrough: false` on text nodes. The v9 migration starts with empty variable collections, bindings, mode overrides, component sets, variant tuples and property bindings/values. Newer files are rejected.
 
 ### `get_editor_state`
 
@@ -592,6 +592,14 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 
 | Command | Parameters |
 |---|---|
+| `create_variable_collection` | `collection: {id, name, modes: [{id, name}], default_mode}` |
+| `update_variable_collection` | `collection: {id, name, modes, default_mode}` |
+| `delete_variable_collection` | `id`. Detaches affected bindings and clears mode overrides, preserving resolved values. |
+| `upsert_variable` | `variable: {id, name, collection, kind, values}` |
+| `delete_variable` | `id`. Detaches direct and transitive alias bindings, preserving resolved values. |
+| `set_mode_override` | `target` (`{"page": id}` or `{"node": id}`), `collection`, `mode?` (omit or null to clear) |
+| `bind_variable` | `ids`, `target`, `variable` |
+| `unbind_variable` | `ids`, `target` |
 | `create_page` | `id?`, `name?`, `index?` (default end), `background?`. Returns the page ID in `created_ids`. Switch explicitly. |
 | `rename_page` | `id`, `name` (1–128 characters after trimming) |
 | `reorder_page` | `id`, `index` (zero-based after removal) |
@@ -622,6 +630,14 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `align_nodes` | `ids`, `align`, `to?` (`selection` or `parent`) |
 | `distribute_nodes` | `ids`, `axis` (`horizontal` or `vertical`), `spacing?` |
 | `create_component` | `ids`, `id?`, `name?`, `description?` |
+| `create_component_set` | `ids` (`>= 2` unlocked mains), `id?`, `name?`, `description?`, `axes?: [{name, values}]` |
+| `update_component_set` | `id`, `description?`, `variant_axes?`, `default_variant?` |
+| `delete_component_set` | `id` (guarded by live instances of any child main at `component`) |
+| `define_component_property` | `component` (set or main ID), `id?`, `prop` |
+| `remove_component_property` | `component`, `prop_id` |
+| `set_instance_variant` | `id`, `values`, `on_unmapped?: "drop" \| "reject"` |
+| `set_instance_property` | `id`, `prop_id`, `value` |
+| `reset_instance_properties` | `id`, `prop_ids?` |
 | `create_instance` | `component`, `page?`, `parent?`, `index?`, `x`, `y`, `id?`, `name?` |
 | `detach_instance` | `ids` of instance roots |
 | `reset_overrides` | `ids` of instances or descendants, `fields?` |
@@ -632,11 +648,11 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 
 For `create_node`, `create_instance`, `move_nodes`, `paste_nodes`, `import_svg` and `import_image`, an omitted `parent` targets the specified `page` or the active page. A `parent` implies its own page; an explicit conflicting `page` fails validation at `page`. Instance links stay live across pages. Use `dispatch` for page commands, including from `--cli call dispatch`.
 
-**`paste_nodes`** requires control, allocates fresh IDs, selects the pasted roots on the destination page and supports undo. Supply `at: {x, y}` to place the group's top-left world bound, or `offset: {x, y}` to translate from its original position. With neither, same-page copies advance by 16 points per axis per paste, while other pages and documents center in the destination page's viewport. Instances reconnect to a copied main or an existing same-document main; otherwise they detach into editable frames with resolved appearance. Nested instances under a detached outer instance also freeze into frames even if their mains were copied. Each conversion adds one to `detached_count`. If an outer main and its instance are pasted without an inner main, the inner instance becomes a frame whose remapped `source` links stay attached to the copied outer main so outer-main edits still propagate while outer overrides survive. Invalid trees, depth above 48, malformed data or image hash mismatches reject the batch.
+**`paste_nodes`** requires control, allocates fresh IDs, selects the pasted roots on the destination page and supports undo. Supply `at: {x, y}` to place the group's top-left world bound, or `offset: {x, y}` to translate from its original position. With neither, same-page copies advance by 16 points per axis per paste, while other pages and documents center in the destination page's viewport. Instances reconnect to a copied main or an existing same-document main; otherwise they detach into editable frames with resolved appearance. Nested instances under a detached outer instance also freeze into frames even if their mains were copied. Each conversion adds one to `detached_count`. If an outer main and its instance are pasted without an inner main, the inner instance becomes a frame whose remapped `source` links stay attached to the copied outer main so outer-main edits still propagate while outer overrides survive. Detached or cross-document paste clears `prop_bindings` on frozen subtrees, clears `variant_values` on standalone pasted variant mains, and prunes unavailable `instance_swap` references; `move_nodes` similarly drops `prop_bindings` that leave their defining main's scope. Invalid trees, depth above 48, malformed data or image hash mismatches reject the batch.
 
-**`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true, optional `layout`; `component` is read back on mains and created with `create_component`) |
-`group` (read back only, create with `group_nodes`) | `instance` (read back only, create with `create_instance`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
-`[tl,tr,br,bl]` (frames, instances and rectangles only), `layout_grids` (frames and instances only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `flip_x`, `flip_y`, `constraints`, `effects`, `blend_mode`, `export_presets`, `layout_sizing`, `layout_positioning`, `min_width`, `max_width`, `min_height`, `max_height` (plus read-only `source` on materialized instance descendants).
+**`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true, optional `layout`; `component` and `component_set` are read back on mains and sets and created with `create_component` / `create_component_set`) |
+`group` (read back only, create with `group_nodes`) | `instance` (read back only, create with `create_instance`, includes `prop_values`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
+`[tl,tr,br,bl]` (frames, instances and rectangles only), `layout_grids` and `mode_overrides` (frames and instances only), `bindings`, `prop_bindings` and `slot_id` (authored main descendants), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `flip_x`, `flip_y`, `constraints`, `effects`, `blend_mode`, `export_presets`, `layout_sizing`, `layout_positioning`, `min_width`, `max_width`, `min_height`, `max_height` (plus read-only `source` on materialized instance descendants).
 
 Text fields: `content`, `spans` (`[{start, end, style}]`, default `[]`; edit after creation with `format_text` and `edit_text`), `font_family` (default `Inter`), `font_size` (16), `font_weight` (400), `italic`, `underline`, `strikethrough` (default `false`), `line_height`
 (absolute points; omit for the font default), `letter_spacing`, `align` (`left|center|right|justify`),
@@ -690,7 +706,7 @@ The renderer applies background blur, drop shadows, fills, inner shadows and str
 ]}
 ```
 
-**`patch`**: any subset of the node fields above (except `spans` and `export_presets`, which use `format_text` and `set_export_presets`), plus `clip_content` and `layout` (frames and instances), `component_description` (main component frames), `fill_rule` (paths) and the text fields (text nodes).
+**`patch`**: any subset of the node fields above (except `spans`, `export_presets`, `bindings` and `mode_overrides`, which use `format_text`, `set_export_presets`, `bind_variable`/`unbind_variable` and `set_mode_override`), plus `clip_content` and `layout` (frames and instances), `component_description` and `variant_values` (main component frames), `prop_bindings` and nullable `slot_id` (authored main descendants), `fill_rule` (paths) and the text fields (text nodes).
 Use `stroke_patch` to update individual fields on an existing stroke (fails with `validation` at `path: "stroke"` if the node has no stroke, or `path: "stroke_patch"` if `stroke` is also present).
 A missing key leaves the value unchanged. `layout`, `min_width`, `max_width`, `min_height`, `max_height`, `stroke` and `line_height` accept explicit `null` to remove them.
 Locked nodes accept only `{"locked": false}`.
@@ -796,7 +812,7 @@ If an inherited size limit conflicts with a local override, the inherited limit 
 clamps to the override. This also applies after a selective reset.
 Use `{"type":"reset_overrides","ids":["copy"],"fields":["fills"]}` to inherit fills again across
 that subtree. Omit `fields` to reset all fields. Detaching freezes the current frame and children,
-retaining nested instances and their local edits. Include a nested root in the same detach to freeze it too.
+retaining nested instances (including `instance_swap` slots, promoting their slot-root placement, rotation, opacity, variable bindings and `mode_overrides`) and their local edits. Include a nested root in the same detach to freeze it too.
 
 Structural changes inside an instance fail with validation path `instance`. Edit the main or detach first.
 An invalid main, a dependency cycle, or deletion of a main with live instances fails at `component`.
@@ -822,7 +838,7 @@ endpoint add no anchor. All points are absolute local `{"x":10,"y":20}` coordina
 - `delete` removes an anchor. `close` closes the subpath.
 
 `flatten_nodes` converts rectangles (including individual corner radii) and ellipses in place,
-preserving IDs, stacking, transform and style. Undo restores their original kinds.
+preserving IDs, stacking, transform and style (stripping `corner_radius:*` variable bindings). Undo restores their original kinds.
 
 `boolean_nodes` uses document paint order regardless of ID order. Select at least two top-level
 operands from rectangles, ellipses, frames and paths. The engine closes open contours and combines
@@ -830,6 +846,7 @@ outlines in the frontmost operand's parent space. A frame contributes its outlin
 result is one evenodd path in the frontmost operand's slot. It inherits that operand's style
 and default name for `union`, `intersect` and `exclude` (XOR). For `subtract`, it inherits the
 bottom operand's style and default name and removes the union of all other operands from it.
+Incompatible `corner_radius:*`, `layout_*` and text variable bindings, `mode_overrides` and `prop_bindings` are cleared on the resulting path while path-compatible bindings remain attached.
 The command retires the operands and their subtrees. Undo restores them and retires the result ID.
 
 Locked targets or ancestors return `locked`. Validation paths include `path` for invalid SVG,
@@ -984,7 +1001,7 @@ For validation failures, inspect `error.kind.validation.path`.
 | `min_width`, `max_width`, `min_height`, `max_height` | Negative or non-finite size limit, or minimum exceeding maximum. |
 | `clip_content` | `clip_content` patched on a node that is neither a `frame` nor an `instance`. |
 | `component`, `component_description` | Unknown or non-main `component` target, `create_node` with `component` set, promoting an existing main, component dependency cycle or nesting depth > 48, deleting a main (or ancestor of a main) that still has live instances outside the delete batch, or `component_description` patched on a non-main node. |
-| `instance` | Direct `create_node` of `kind: "instance"` or with `source` set, or structural edit inside an instance (`create_node`, `create_instance`, `delete_nodes`, `duplicate_nodes`, `bring_to_front`, `bring_forward`, `send_backward`, `send_to_back`, `move_nodes`, `group_nodes`, `ungroup_nodes`, `flatten_nodes`, `boolean_nodes`, `create_component`, or `detach_instance` on a nested `source`-linked instance without its outer owner). |
+| `instance` | Direct `create_node` of `kind: "instance"` or with `source` set, direct `update_node`, `edit_text` or `bind_variable` on an exposed property field of an instance copy, `set_instance_variant` / `set_instance_property` / `reset_instance_properties` on a nested `source`-linked instance, or structural edit inside an instance (`create_node`, `create_instance`, `delete_nodes`, `duplicate_nodes`, `bring_to_front`, `bring_forward`, `send_backward`, `send_to_back`, `move_nodes`, `group_nodes`, `ungroup_nodes`, `flatten_nodes`, `boolean_nodes`, `create_component`, or `detach_instance` on a nested `source`-linked instance without its outer owner). |
 | `path`, `fill_rule` | Invalid, non-finite or degenerate SVG path data, or `fill_rule` patched on a non-path node. |
 | `ops` | Empty `edit_path.ops`, out-of-range `(subpath, index)`, invalid open-endpoint handle, non-path target or degenerate result. |
 | `boolean` | Fewer than two top-level operands, unsupported operand kind, disjoint subtraction, empty/degenerate output or solver failure. |

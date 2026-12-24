@@ -1,6 +1,6 @@
 # M2 deferred live GUI verification ledger
 
-Status: pending the combined post-M2d macOS session. See [M2 architecture](../m2-architecture.md) and the [M1 ledger](m1-deferred-live-verify.md).
+Status: M2a (`19c70cd`), M2b (`5a9932d`), M2c (`1dfca23`) and M2d (`01a73f5`) headless QA complete on `main`; live AppKit/Metal rows pending the combined post-M2 macOS verification and fix session. See [M2 architecture](../m2-architecture.md) and the [M1 ledger](m1-deferred-live-verify.md).
 
 Keep rows unchecked until every subcheck passes on the real AppKit/Metal window. Record the tested commit, host, evidence, fixes and remaining limitations per phase. Headless and offscreen results are separate evidence.
 
@@ -67,11 +67,13 @@ Headless baseline (`94e0a94..1dfca23`, `nsh 0.10.1`, `rustc 1.100.1`, `lockdiff.
 
 ## M2d — Variables and component sets, schema v9
 
+Headless baseline (`480712c..01a73f5`, `nsh 0.10.1`, `rustc 1.100.1`, `lockdiff.py` `+0/-0` with root `Cargo.lock` `422` and native `Cargo.lock` `397` byte-identical to `fe30f75`, single `wgpu 30.0.2`, `nsh.json` untouched): `cargo test --workspace --locked` 259 `#[test]` cases + `kyanbasu-acp` `client` process (51 `kyanbasu-render` tests including 49 offscreen Metal pixel tests with 0 skips + 2 unit tests, 25-tool MCP `agent_e2e`, all 8 fixtures `m0-v1.kyan`..`m2c-v8.kyan` migrating to v9), native `cargo test --locked` 4/4, `nsh check` clean, `nsh test` 52/52 TSX (`App.test.tsx` 50, `tests/ImeProbe.test.tsx` 2) + 4 native, and `--release` `components_10k` `normalize` median `59.708 µs` (`Scene::build` `1.215292 ms`, `Session::dispatch` `3.304291 ms`, `rebuild_10k` `1.000417 ms`). `apple-ship dev` and `cua-driver` were not run during M2d; all live AppKit/Metal rows below remain pending (use disposable files).
+
 ### Variables and modes (§8.1)
 
 - [ ] Open Variables from the toolbar. Create and rename collections, add Light and Dark, change the default, rename and remove an unused mode. Verify removal of an in-use mode is rejected until its overrides are cleared.
 - [ ] Create Color, Number, String and Boolean variables. Edit literals and aliases in both modes. Reject an alias cycle and a rich-text content binding without changing the canvas.
-- [ ] Bind solid fill, stroke and shadow colors, individual radii, opacity, gap, each padding edge, font size, text content and visibility. Verify each badge, unbind one field and directly edit another. Confirm unrelated bindings survive.
+- [ ] Bind solid fill, stroke and shadow colors, individual radii, opacity, gap, each padding edge, font size, text content and visibility. Verify each Variable bindings picker label, choose Unbound on one field and directly edit another. Confirm unrelated bindings survive.
 - [ ] With nothing selected, switch Light/Dark on two pages independently. Override a nested Frame and a cross-page Instance. Switch variants and check nearest mode, text reflow and layout. Return each selector to Auto (inherited) and verify fallback to the collection default.
 - [ ] Delete an in-use variable and then a collection. Check last resolved values in each subtree, undo and redo each deletion, then save and reopen with links restored.
 

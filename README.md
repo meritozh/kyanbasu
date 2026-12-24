@@ -6,27 +6,30 @@ Agent panel, or connect an external MCP client.
 The UI and agents share one Rust command layer and undo history. Only one controller can edit at a time.
 
 Status: M1 complete and live-verified (`789b345`, [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md));
-M2a (`19c70cd`), M2b (`5a9932d`) and M2c (`1dfca23`) complete under headless QA (`../acp-universe` at `06f8428`; live macOS GUI checks
+M2a (`19c70cd`), M2b (`5a9932d`), M2c (`1dfca23`) and M2d (`01a73f5`) complete under headless QA (`../acp-universe` at `06f8428`; live macOS GUI checks
 deferred to [docs/reviews/m2-deferred-live-verify.md](docs/reviews/m2-deferred-live-verify.md)).
 Multi-page documents (ordered pages, per-page backgrounds and persistent ruler guides, cross-page components and
 live-instance page-delete guard, global undo/redo with page reveal), shapes, frames and vector paths (pen tool, point
 and handle editing, destructive booleans, flatten) with rotation, horizontal and vertical flips (`O(2)` transforms) and
 analytic rounded clipping, auto layout (`taffy 0.16.1`: horizontal and vertical flow, wrap, hug/fill/fixed sizing,
 min/max constraints, absolute children, canvas reorder with insertion bar), classic frame and instance constraints
-(`start`, `end`, `both`, `center`, `scale` with `Cmd` drag bypass), components and materialized instances (indexed
-incremental sync, overrides, selective and full reset, detach, live-instance delete guard), groups, all 16 W3C blend
-modes plus container `pass_through` and isolated opacity, solid, linear and radial gradient fills, PNG and JPEG image
-paints (`fill`, `fit`, `crop`, `tile`) with off-thread ticketed decode, one stroke (dash patterns, caps, joins, miter
-limit), corner radius, opacity, ordered `effects` stacks (up to 16 entries with stable IDs: multiple drop shadows,
-analytic and rasterized inner shadows, layer blur, masked background blur), smart guides and snapping (alignment lines,
-equal-spacing distance pills, `Cmd` drag bypass), 20 pt GPU rulers and frame layout grids (`uniform`, `columns`,
-`rows`), rich text (parley 0.14 layout with grapheme-safe styled spans, bold/italic/underline/strikethrough, dual-slot
-monochrome and premultiplied Color Emoji glyph atlas, Parley click/drag/word/line inline selection and IME sink),
-single and multi-selection, marquee selection, move, rotated and reflected resize, sibling Z-order (`Bring to Front` /
-`Bring Forward` / `Send Backward` / `Send to Back`), align and distribute, `KYAN/1` clipboard copy/cut/paste (embedded
-images, cross-document instance auto-detach, plain-text `AutoWidth` paste), clipboard `<svg>` and image paste, Finder
-PNG/JPEG/SVG drag-drop, right-click canvas context menu, pan, zoom, undo/redo, `.kyan` v8 save and open (embedded
-deduplicated base64 images, migrating M0 v1 through M2b v7), PNG export (with `visual_bounds` node crops and no editor
+(`start`, `end`, `both`, `center`, `scale` with `Cmd` drag bypass), components, Frame-backed component sets / variants,
+component properties (`boolean`, `text`, `instance_swap` with single-writer enforcement and 3-tier `PropId` -> `slot_id`
+-> `(name, kind)` override transfer) and materialized instances (indexed incremental sync, overrides, selective and full
+reset, detach, live-instance delete guard), design tokens / variables and modes (`color`, `number`, `string`, `boolean`
+and typed aliases, page and frame/instance mode inheritance, property bindings, undoable detach-on-delete), groups, all
+16 W3C blend modes plus container `pass_through` and isolated opacity, solid, linear and radial gradient fills, PNG and
+JPEG image paints (`fill`, `fit`, `crop`, `tile`) with off-thread ticketed decode, one stroke (dash patterns, caps,
+joins, miter limit), corner radius, opacity, ordered `effects` stacks (up to 16 entries with stable IDs: multiple drop
+shadows, analytic and rasterized inner shadows, layer blur, masked background blur), smart guides and snapping
+(alignment lines, equal-spacing distance pills, `Cmd` drag bypass), 20 pt GPU rulers and frame layout grids (`uniform`,
+`columns`, `rows`), rich text (parley 0.14 layout with grapheme-safe styled spans, bold/italic/underline/strikethrough,
+dual-slot monochrome and premultiplied Color Emoji glyph atlas, Parley click/drag/word/line inline selection and IME
+sink), single and multi-selection, marquee selection, move, rotated and reflected resize, sibling Z-order (`Bring to
+Front` / `Bring Forward` / `Send Backward` / `Send to Back`), align and distribute, `KYAN/1` clipboard copy/cut/paste
+(embedded images, cross-document instance auto-detach, plain-text `AutoWidth` paste), clipboard `<svg>` and image paste,
+Finder PNG/JPEG/SVG drag-drop, right-click canvas context menu, pan, zoom, undo/redo, `.kyan` v9 save and open (embedded
+deduplicated base64 images, migrating M0 v1 through M2c v8), PNG export (with `visual_bounds` node crops and no editor
 overlays), SVG export (semantic `<text>`/`<tspan>` or outlined glyph paths with inline PNG color emoji), bounded
 editable SVG import, and per-node PNG/SVG export presets with batch export.
 See [docs/architecture.md](docs/architecture.md), [docs/m1-architecture.md](docs/m1-architecture.md) and
@@ -118,9 +121,9 @@ app="$PWD/target/apple-ship/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu"
 ```
 nsh.json  nsh.lock  apple-ship.toml  packaging/   nsh app manifest, lock, signing config
 App.tsx  App.test.tsx  DESIGN.md                  shell root, headless tests, shell design notes
-src/panels/{Toolbar,Layers,Inspector,Agent}.tsx   UI panels
-src/store/{editor,inline,menu,focus,context_menu}.ts  src/ui/  signals, inline text coalescing, focus-aware menus, context menu, controls and icons
-crates/kyanbasu-core/     document model, pages, Command, Session (the only mutation path), undo, hit-test, tool machine, Taffy auto layout, classic constraints, snapping and guides, indexed components, KYAN/1 clipboard, file I/O, images, rich text layout, SVG export/import, export presets
+src/panels/{Toolbar,Layers,Inspector,Variables,Variants,Agent}.tsx   UI panels
+src/store/{editor,inline,menu,focus,context_menu}.ts  src/ui/        signals, inline text coalescing, focus-aware menus, context menu, controls and icons
+crates/kyanbasu-core/     document model, pages, Command, Session (the only mutation path), undo, hit-test, tool machine, Taffy auto layout, classic constraints, snapping and guides, indexed components, component sets/variants, variables/modes, KYAN/1 clipboard, file I/O, images, rich text layout, SVG export/import, export presets
 crates/kyanbasu-render/   wgpu scene renderer (SDF, lyon 4x MSAA paths, effect layers, hybrid inner shadows, W3C blend modes, mipmapped images, GPU rulers and layout grids), dual-slot R8 + premultiplied Rgba8 Color Emoji glyph atlas (swash + etagere), offscreen PNG export and SVG glyph outliner
 crates/kyanbasu-agent/    MCP server on a Unix socket, batch exporter, stdio bridge, CLI client
 crates/kyanbasu-acp/      agent panel client, SDK connection lifecycle, permissions and transcript
@@ -162,7 +165,11 @@ suffix, `Outline text`, `Export…`) and arrange actions are in the File, Edit, 
 inspector.
 
 Use **Pages** above Layers to switch, add, double-click (or click Rename) to rename, reorder, duplicate or delete pages.
-With nothing selected, edit the active page's **Background** colour in the Inspector.
+With nothing selected, edit the active page's **Background** colour and collection **Modes** in the Inspector. Open
+**Variables** in the toolbar to manage variable collections, modes (such as Light and Dark) and typed `Color`, `Number`,
+`String` and `Boolean` tokens or same-type aliases. On a selected frame or instance, override **Modes** locally (`Auto
+(inherited)` or an explicit mode), and bind node properties under **Variable bindings** (direct edits unbind that
+target; deleting an in-use variable or collection detaches bindings with their last resolved values and supports undo).
 
 In the Inspector, add or remove **Auto Layout** on a frame or instance (direction, gap, padding, primary and counter alignment
 including space-between, wrap and counter gap) and set child sizing (`Fixed`, `Hug`, `Fill`), `Auto` or `Absolute`
@@ -171,8 +178,15 @@ bar and reorder on release, or drag outside the frame to move it to the page roo
 preserved (`Esc` cancels).
 
 Use **Insert → Create Component** (`Opt+Cmd+K`, nsh `alt+cmd+k`) to promote a frame or standalone instance, or wrap selected layers.
-Edit the main's Description in the Inspector. **Insert → Create Instance** uses the selected main, or click
-**Insert** beside any main (with its page badge) in the Components list below Layers to place a copy at the viewport center.
+Select two or more unlocked main components and use **Insert → Combine as Variants** (or **Combine as Variants** in the
+Inspector or context menu) to wrap them in an Auto Layout **Component Set**, edit variant axes, child tuples and default
+variant, and expose **Component Properties** (`Boolean`, `Text`, `InstanceSwap`) on a set or standalone main (binding
+descendant visibility, text content or nested instance component and optional **Slot ID**s under **Component slot**).
+Edit a main's or set's Description in the Inspector. **Insert → Create Instance** uses the selected main, or click
+**Insert** beside any main or component set (inserting its default variant, with its page badge) in the Components list
+below Layers to place a copy at the viewport center. On a selected instance, switch variant axes or combinations under
+**Variant** (transferring overrides across `PropId` -> `slot_id` -> unambiguous `(name, kind)` and showing unmapped keys)
+and edit or **Reset Properties** under **Properties**.
 The Insert and context menus also offer **Go to Main Component**, **Reset Overrides** for the selected instance or subtree,
 and **Detach Instance** for an instance root. The Inspector can detach the owning instance from a descendant.
 Same-page Go to Main and context Copy remain available while an agent controls editing; cross-page Go to Main switches pages and therefore requires edit control.
