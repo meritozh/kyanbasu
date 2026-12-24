@@ -3,7 +3,7 @@
 The running app serves 19 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/tools.rs`,
-`crates/kyanbasu-core/src/{clipboard,command,components,document_index,image,layout,model,pages,session,snap,snapshot}.rs`. The tool list and the example flows below are
+`crates/kyanbasu-core/src/{clipboard,command,components,constraints,document_index,image,layout,model,pages,session,snap,snapshot,v7}.rs`. The tool list and the example flows below are
 exercised by `crates/kyanbasu-agent/tests/e2e.rs`.
 
 ## Connect
@@ -205,7 +205,8 @@ This read requires no control and leaves the document, active page and selection
 
 Returns `{delta, guides, spacing}` with the adjusted delta, an array of world-space
 line segments `[{x,y},{x,y}]`, and equal-gap hints `{at:{x,y},distance}`.
-With Smart Guides off, both hint arrays are empty. Interactive drags release at 8 points. Hold Command during a drag to bypass snapping.
+Persistent `page.guides` snap only when both `show_rulers` (default `false`) and `snapping` (default `true`) are enabled; frame `layout_grids` snap when both `show_layout_grids` and `snap_grids` (both default `true`) are enabled.
+With `smart_guides` off, both hint arrays are empty. Interactive drags release at 8 points. Hold Command during a drag to bypass snapping.
 Auto Layout flow reorder takes priority.
 
 ```json
@@ -320,8 +321,8 @@ Each event becomes one `input` command in a single batch (atomic, one undo entry
 `modifiers` is `{shift, alt, ctrl, meta}`, each defaulting to false. Keys are matched case-insensitively. Bindings:
 `v f r o p t h` select a tool; `enter`/`return` finishes an open Pen path; `delete`/`backspace` deletes the selected
 anchor in path point-edit mode or deletes the node selection otherwise; `arrowleft/right/up/down` nudge by 1 pt
-(10 with Shift); `cmd+a` selects unlocked visible siblings (or roots); `alt+a/h/d/w/v/s` aligns and `alt+shift+h/v`
-distributes; `escape` cancels an open gesture or inline text edit, or exits point editing and Pen; ` ` or `space` held pans.
+(10 with Shift); `shift+h` and `shift+v` flip the selection horizontally or vertically; `cmd+a` selects unlocked visible siblings (or roots); `alt+a/h/d/w/v/s` aligns and `alt+shift+h/v`
+distributes; `meta` (`Cmd`) held during a move or resize drag bypasses snapping and classic constraints; `escape` cancels an open gesture or inline text edit, or exits point editing and Pen; ` ` or `space` held pans.
 `pointer_cancel` cancels an open drag, pan or marquee gesture and drops an in-flight Pen press while keeping placed Pen anchors and path point-edit mode.
 
 ```json
@@ -455,7 +456,7 @@ For `create_node`, `create_instance`, `move_nodes`, `paste_nodes` and `import_im
 
 **`node`** (all fields optional except `kind`): `kind` = `frame` (`children`, `clip_content` default true, optional `layout`; `component` is read back on mains and created with `create_component`) |
 `group` (read back only, create with `group_nodes`) | `instance` (read back only, create with `create_instance`) | `rectangle` | `ellipse` | `path` | `text`; `name`, `x`, `y`, `width`, `height` (default 100×100, minimum 0.01), `corner_radius`
-`[tl,tr,br,bl]` (frames, instances and rectangles only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `flip_x`, `flip_y`, `constraints`, `effects`, `blend_mode`, `layout_sizing`, `layout_positioning`, `min_width`, `max_width`, `min_height`, `max_height` (plus read-only `source` on materialized instance descendants).
+`[tl,tr,br,bl]` (frames, instances and rectangles only), `layout_grids` (frames and instances only), `rotation` (clockwise degrees, normalised to `(-180,180]`), `opacity`, `visible`, `locked`, `fills`, `stroke`, `flip_x`, `flip_y`, `constraints`, `effects`, `blend_mode`, `layout_sizing`, `layout_positioning`, `min_width`, `max_width`, `min_height`, `max_height` (plus read-only `source` on materialized instance descendants).
 
 Text fields: `content`, `font_family` (default `Inter`), `font_size` (16), `font_weight` (400), `line_height`
 (absolute points; omit for the font default), `letter_spacing`, `align` (`left|center|right|justify`),
@@ -537,8 +538,8 @@ without reading and replacing the whole style. The inspector uses these same ope
   true for the last gradient stop (`fill_color` and `stroke_color` reject `image` paints at `path: "paint"`). Fill indices are zero-based positions at dispatch time.
 - `stroke_enabled` adds a missing stroke or removes the stroke. `stroke_color` changes the solid color
   or first gradient stop. `stroke_width` and `stroke_align` take the corresponding stroke field values.
-- `shadow_visible` toggles visibility and creates a missing shadow when set to true. Use `shadow_color`,
-  `shadow_x`, `shadow_y`, `shadow_blur` or `shadow_spread` for individual fields.
+- `shadow_visible` toggles visibility on the first `drop_shadow` in `effects` and appends a default `drop_shadow` when set to true. Use `shadow_color`,
+  `shadow_x`, `shadow_y`, `shadow_blur` or `shadow_spread` to edit individual fields on that first `drop_shadow` (use `set_effects` for multiple shadows or inner shadows).
 
 Editing a missing color, width, alignment or shadow field fails with `validation` and rolls back the batch.
 For whole-style replacements with `update_node` or edits that depend on a particular fill ordering,
@@ -703,7 +704,7 @@ Example `dispatch` batch for an existing frame and page:
 | `set_composition` | `composition` as `{"text":"に","cursor":1}` or `null` |
 | `set_hover` | `id?` |
 | `set_tool` | `tool`: `select frame rectangle ellipse pen text hand` |
-| `set_view_options` | Optional booleans `snapping`, `smart_guides`, `snap_grids`, `show_rulers`, `show_layout_grids`. Omitted flags stay unchanged. Human viewers can toggle them during agent control. |
+| `set_view_options` | Optional booleans `snapping` (default `true`), `smart_guides` (`true`), `snap_grids` (`true`), `show_rulers` (`false`), `show_layout_grids` (`true`). Omitted flags stay unchanged. Human viewers can toggle them during agent control. |
 | `set_camera` | `x, y, zoom` (zoom clamped to 0.02..256) |
 | `zoom_to_fit` | `ids?`. Reserves 20 points at the top and left when rulers are visible. |
 | `set_viewport_size` | `width, height` |
@@ -774,15 +775,18 @@ For validation failures, inspect `error.kind.validation.path`.
 | `page`, `pages` | Deleting the last page, invalid or colliding page ID, missing destination page without `parent`, explicit `page` conflicting with `parent`'s owning page, or v5 file already containing `pages`. |
 | `name`, `index`, `color` | Trimmed page name outside 1–128 characters, out-of-range page or child insertion index, or invalid `#rrggbbaa` colour. |
 | `fragment`, `fragment.size`, `fragment.nodes`, `fragment.id`, `fragment.origin`, `fragment.images`, `fragment.hash` | Missing `KYAN/1 ` prefix or invalid fragment header/JSON (`fragment`), fragment exceeding 8 MiB UTF-8 (`fragment.size`), empty roots or > 10,000 nodes (`fragment.nodes`), duplicate fragment node IDs (`fragment.id`), `origin` mismatching root world bounds (`fragment.origin`), unreferenced or missing embedded image map entries (`fragment.images`), or image bytes mismatching their `sha256:<hex>` key (`fragment.hash`). |
-| `group` | Groups cannot have fills, stroke, shadow, background blur or nonzero corner radii. |
-| `effects.blur` | Radius must be finite and in 0–256. |
+| `group` | Groups cannot have fills, stroke, nonzero corner radii, or effects other than `layer_blur`. |
+| `effects`, `effects.id`, `effects.blur` | More than 16 entries in `effects` (`effects`), invalid or duplicate per-node effect `id` (`effects.id`), blur radius outside `0–256` or non-finite, or more than one `layer_blur` or `background_blur` on a node including hidden entries (`effects.blur`). |
+| `shadow`, `blend_mode` | Non-finite shadow `x`, `y`, `blur` or `spread`, negative `blur`, invalid `#rrggbbaa` colour, or `edit_paint` `shadow_*` when no `drop_shadow` exists (`shadow`); `"pass_through"` set on a leaf node (`blend_mode`). |
+| `layout_grids`, `frame`, `guides` | Non-empty `layout_grids` on a non-frame/non-instance node, invalid or duplicate grid `id`, invalid `#rrggbbaa` colour, non-positive/non-finite `uniform` `size` or non-finite `offset`, `columns`/`rows` `count` outside `1–256`, negative/non-finite `gutter`/`margin`, or non-positive/non-finite optional `size` (`layout_grids`); `set_layout_grids` targeting a non-frame node (`frame`); invalid or duplicate guide `id` or non-finite `position` in `set_page_guides` (`guides`). |
+| `zoom`, `delta` | Non-positive or non-finite `zoom`, or non-finite `delta` in `query_snap`. |
 | `image`, `image.hash` | Invalid image reference, missing blob or embedded bytes that do not match their hash. |
 | `image.opacity`, `image.transform` | Opacity outside 0–1 or non-finite transform entries. |
 | `image.size`, `image.dimensions` | Encoded image exceeds 32 MiB or dimensions fall outside 1–8192 pixels per side. |
 | `image.format`, `image.data` | Unsupported format (only PNG and JPEG), invalid base64, or corrupt or indexed PNG data. |
 | `children` | Direct `create_node` of a group or with populated children. Use `group_nodes` or create children separately. |
 | `id` | Node ID must be 1–64 ASCII alphanumeric, `_` or `-` characters, a text command targeted a non-text node, or `create_component` on a single frame supplied a different `id`. |
-| `ids` | Invalid selection, including duplicate IDs, non-groups for ungroup, non-rectangles/ellipses for `flatten_nodes`, non-instances for `detach_instance`, non-instance/non-descendant targets for `reset_overrides`, or fewer than three nodes for automatic distribution (two with explicit spacing). |
+| `ids` | Invalid selection, including empty `ids` (`set_constraints`, `query_snap`, Z-order), duplicate IDs, `query_snap` targets outside the queried page, non-groups for ungroup, non-rectangles/ellipses for `flatten_nodes`, non-instances for `detach_instance`, non-instance/non-descendant targets for `reset_overrides`, or fewer than three nodes for automatic distribution (two with explicit spacing). |
 | `x`, `y` | Non-finite coordinate, or explicit `x`/`y` update on an `auto` child inside a layout container (`"managed by auto layout"`). |
 | `layout`, `layout_sizing` | Negative or non-finite `gap`, `counter_gap` or `padding`, non-null `layout` patched on a non-frame/non-instance node, or `hug` sizing set on a node that is neither `text` nor a layout container. |
 | `min_width`, `max_width`, `min_height`, `max_height` | Negative or non-finite size limit, or minimum exceeding maximum. |

@@ -6,24 +6,28 @@ connect an external MCP client.
 The UI and agents share one Rust command layer and undo history. Only one controller can edit at a time.
 
 Status: M1 complete and live-verified (`789b345`, [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md));
-M2a complete under headless QA (`19c70cd`, `../acp-universe` at `06f8428`, lockfiles frozen at `7afe402`; live macOS GUI
-checks deferred to [docs/reviews/m2-deferred-live-verify.md](docs/reviews/m2-deferred-live-verify.md)).
-Multi-page documents (ordered pages, per-page backgrounds, cross-page components and live-instance page-delete guard,
-global undo/redo with page reveal), shapes, frames and vector paths (pen tool, point and handle editing, destructive
-booleans, flatten) with rotation and analytic rounded clipping, auto layout (horizontal and vertical flow, wrap,
-hug/fill/fixed sizing, min/max constraints, absolute children, canvas reorder with insertion bar), components and
-materialized instances (indexed incremental sync, overrides, selective and full reset, detach, live-instance delete
-guard), groups, isolated group, frame and instance opacity, solid, linear and radial gradient fills, PNG and JPEG image
+M2a (`19c70cd`) and M2b (`5a9932d`) complete under headless QA (`../acp-universe` at `06f8428`; live macOS GUI checks
+deferred to [docs/reviews/m2-deferred-live-verify.md](docs/reviews/m2-deferred-live-verify.md)).
+Multi-page documents (ordered pages, per-page backgrounds and persistent ruler guides, cross-page components and
+live-instance page-delete guard, global undo/redo with page reveal), shapes, frames and vector paths (pen tool, point
+and handle editing, destructive booleans, flatten) with rotation, horizontal and vertical flips (`O(2)` transforms) and
+analytic rounded clipping, auto layout (`taffy 0.16.1`: horizontal and vertical flow, wrap, hug/fill/fixed sizing,
+min/max constraints, absolute children, canvas reorder with insertion bar), classic frame and instance constraints
+(`start`, `end`, `both`, `center`, `scale` with `Cmd` drag bypass), components and materialized instances (indexed
+incremental sync, overrides, selective and full reset, detach, live-instance delete guard), groups, all 16 W3C blend
+modes plus container `pass_through` and isolated opacity, solid, linear and radial gradient fills, PNG and JPEG image
 paints (`fill`, `fit`, `crop`, `tile`) with off-thread ticketed decode, one stroke (dash patterns, caps, joins, miter
-limit), corner radius, opacity, layer blur, masked background blur, one drop shadow (including on paths, text and
-images), text (parley layout, own glyph atlas, inline on-canvas editing and IME sink), single and multi-selection,
-marquee selection, move, rotated resize, sibling Z-order (`Bring to Front` / `Bring Forward` / `Send Backward` /
-`Send to Back`), align and distribute, `KYAN/1` clipboard copy/cut/paste (embedded images, cross-document instance
-auto-detach, plain-text `AutoWidth` paste), clipboard image paste and Finder PNG/JPEG drag-drop, right-click canvas
-context menu, pan, zoom, undo/redo, `.kyan` v6 save and open (embedded deduplicated base64 images, migrating M0 v1
-through M1d v5), and PNG export (with `visual_bounds` node crops). See [docs/architecture.md](docs/architecture.md),
-[docs/m1-architecture.md](docs/m1-architecture.md) and [docs/m2-architecture.md](docs/m2-architecture.md) for scope and
-non-goals.
+limit), corner radius, opacity, ordered `effects` stacks (up to 16 entries with stable IDs: multiple drop shadows,
+analytic and rasterized inner shadows, layer blur, masked background blur), smart guides and snapping (alignment lines,
+equal-spacing distance pills, `Cmd` drag bypass), 20 pt GPU rulers and frame layout grids (`uniform`, `columns`,
+`rows`), text (parley layout, own glyph atlas, inline on-canvas editing and IME sink), single and multi-selection,
+marquee selection, move, rotated and reflected resize, sibling Z-order (`Bring to Front` / `Bring Forward` /
+`Send Backward` / `Send to Back`), align and distribute, `KYAN/1` clipboard copy/cut/paste (embedded images,
+cross-document instance auto-detach, plain-text `AutoWidth` paste), clipboard image paste and Finder PNG/JPEG
+drag-drop, right-click canvas context menu, pan, zoom, undo/redo, `.kyan` v7 save and open (embedded deduplicated
+base64 images, migrating M0 v1 through M2a v6), and PNG export (with `visual_bounds` node crops and no editor overlays).
+See [docs/architecture.md](docs/architecture.md), [docs/m1-architecture.md](docs/m1-architecture.md) and
+[docs/m2-architecture.md](docs/m2-architecture.md) for scope and non-goals.
 
 - App shell (toolbar, layers panel, inspector): TSX with [nsh](https://nsh.dev) 0.10.1.
 - Core, renderer, agent server: Rust. The canvas is an nsh `gpuView` drawn with wgpu 30 over Metal.
@@ -113,8 +117,8 @@ nsh.json  nsh.lock  apple-ship.toml  packaging/   nsh app manifest, lock, signin
 App.tsx  App.test.tsx  DESIGN.md                  shell root, headless tests, shell design notes
 src/panels/{Toolbar,Layers,Inspector,Agent}.tsx   UI panels
 src/store/{editor,inline,menu,focus,context_menu}.ts  src/ui/  signals, inline text coalescing, focus-aware menus, context menu, controls and icons
-crates/kyanbasu-core/     document model, pages, Command, Session (the only mutation path), undo, hit-test, tool machine, auto layout, indexed components, KYAN/1 clipboard, file I/O, images, text layout
-crates/kyanbasu-render/   wgpu scene renderer (SDF, lyon 4x MSAA paths, effect layers, mipmapped images), glyph atlas (swash + etagere), offscreen PNG export
+crates/kyanbasu-core/     document model, pages, Command, Session (the only mutation path), undo, hit-test, tool machine, Taffy auto layout, classic constraints, snapping and guides, indexed components, KYAN/1 clipboard, file I/O, images, text layout
+crates/kyanbasu-render/   wgpu scene renderer (SDF, lyon 4x MSAA paths, effect layers, hybrid inner shadows, W3C blend modes, mipmapped images, GPU rulers and layout grids), glyph atlas (swash + etagere), offscreen PNG export
 crates/kyanbasu-agent/    MCP server on a Unix socket, stdio bridge, CLI client
 crates/kyanbasu-acp/      agent panel client, SDK connection lifecycle, permissions and transcript
 ext/kyanbasu-native/      nsh native module: Canvas component, `Kyanbasu` TSX module, --mcp / --cli entry
@@ -139,10 +143,16 @@ marquee-select (`Shift` adds). Drag outside a selection corner to rotate (`Shift
 editing), `Opt+Cmd+]` / `Cmd+]` / `Cmd+[` / `Opt+Cmd+[` reorder siblings in Z-order, `Alt+A/H/D/W/V/S` aligns
 left/center/right/top/middle/bottom, and `Alt+Shift+H/V` distributes horizontally or vertically. Drop PNG or JPEG files
 from Finder onto the canvas to place them at the pointer, or right-click the canvas for `Paste Here`, `Z-Order`, group
-and component actions. `Delete` removes the selection, arrows nudge 1 pt (10 with Shift), `Esc` cancels a drag, hold
-`Space` to pan. Scroll pans; Cmd + scroll or pinch zooms. Undo, redo, open, save, image import (`Insert -> Image…`),
-boolean (`Union`, `Subtract`, `Intersect`, `Exclude`), `Flatten`, effects (`Layer Blur`, `Background Blur`,
-`Drop shadow`) and arrange actions are in the File, Edit, Insert and Arrange menus and the inspector.
+and component actions. `Shift+H` and `Shift+V` flip the selection horizontally or vertically. Hold `Cmd` during a move
+or resize drag to bypass snapping and classic constraints. Use **View** to toggle `Rulers` (`Shift+R`), `Layout Grids`
+(`Ctrl+G`), `Snap to Geometry`, `Smart Guides` and `Snap to Grids` (available to viewers while an agent controls
+editing); when rulers are shown, drag from the 20 pt top or left ruler strip onto the canvas to place a persistent page
+guide, drag a guide with `V` to reposition it, or release it over a ruler strip to delete it. `Delete` removes the
+selection, arrows nudge 1 pt (10 with Shift), `Esc` cancels a drag, hold `Space` to pan. Scroll pans; Cmd + scroll or
+pinch zooms. Undo, redo, open, save, image import (`Insert -> Image…`), boolean (`Union`, `Subtract`, `Intersect`,
+`Exclude`), `Flatten`, blend modes, effect stacks (`Drop Shadow`, `Inner Shadow`, `Layer Blur`, `Background Blur`),
+frame `Layout Grids` (`Uniform`, `Columns`, `Rows`), child `Constraints` (`Start`, `End`, `Both`, `Center`, `Scale`)
+and arrange actions are in the File, Edit, View, Insert and Arrange menus and the inspector.
 
 Use **Pages** above Layers to switch, add, double-click (or click Rename) to rename, reorder, duplicate or delete pages.
 With nothing selected, edit the active page's **Background** colour in the Inspector.
