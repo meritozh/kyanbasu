@@ -836,3 +836,23 @@ test("marked selection and implicit blur commits stay out of inline text", () =>
   events.input("你hello", "hello", 0, 0);
   expect(sent.at(-1)).toEqual({ value: "你hello" });
 });
+
+test("same-frame backspace uses the latest inline selection exactly once", () => {
+  const frames: Array<(time: number) => void> = [];
+  const sent: object[] = [];
+  const events = inlineEvents(e => sent.push(e), cb => frames.push(cb));
+  events.select(3, 3);
+  events.select(2, 2);
+  events.input("hllo", "hello", 5, 5);
+  expect(sent).toEqual([{ start: 2, end: 2 }, { value: "hllo" }]);
+  frames.forEach(cb => cb(0));
+  expect(sent.length).toBe(2);
+});
+
+test("AppKit can report the post-insertion caret before the value", () => {
+  const sent: object[] = [];
+  const events = inlineEvents(e => sent.push(e), () => 0);
+  events.select(2, 2);
+  events.input("hxllo", "hllo", 1, 1);
+  expect(sent).toEqual([{ value: "hxllo" }, { start: 2, end: 2 }]);
+});
