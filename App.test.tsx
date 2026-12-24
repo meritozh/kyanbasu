@@ -1,4 +1,4 @@
-import { inlineEvents } from "./src/store/inline";
+import { inlineEvents, inlineRange } from "./src/store/inline";
 import { expect, open, test, type App } from "nsh/test";
 import { Kyanbasu } from "kyanbasu-native";
 import { applicationMenu, saveOptions } from "./src/store/menu";
@@ -1556,4 +1556,15 @@ test("M2d Insert menu requires multiple unlocked mains and human control", async
   await app.rightClick("id:probe");
   expect(app.menu()!.find(item => item.label === "Insert > Combine as Variants")?.disabled).toBe(true);
   await app.closeMenu();
+});
+
+test("inline typing does not echo stale carets but explicit selections still reach AppKit", () => {
+  const range = inlineRange();
+  expect(range({ value: "a", start: 1, end: 1 })).toEqual({ start: 1, end: 1 });
+  for (const value of ["ab", "abc", "abc"]) {
+    expect(range({ value, start: value.length, end: value.length })).toBe(undefined);
+  }
+  expect(range({ value: "abc", start: 0, end: 3 })).toEqual({ start: 0, end: 3 });
+  expect(range({ value: "x", start: 1, end: 1 })).toBe(undefined);
+  expect(range({ value: "x", start: 0, end: 0 })).toEqual({ start: 0, end: 0 });
 });

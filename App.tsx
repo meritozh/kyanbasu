@@ -6,7 +6,7 @@ import { Toolbar } from "./src/panels/Toolbar";
 import { Layers } from "./src/panels/Layers";
 import { Inspector } from "./src/panels/Inspector";
 import { Agent, agentVisible } from "./src/panels/Agent";
-import { inlineEvents } from "./src/store/inline";
+import { inlineEvents, inlineRange } from "./src/store/inline";
 import { installMenu } from "./src/store/menu";
 import { Input } from "nsh/base";
 import { canvasMenu } from "./src/store/context_menu";
@@ -18,6 +18,7 @@ function InlineSink(props: { id: string; restore: () => void }) {
   const id = props.id;
   const send = (event: object) => Kyanbasu.textInput(id, event);
   const events = inlineEvents(send);
+  const range = inlineRange();
   cleanup(events.cancel);
   const unbind = keymap.bind("escape", () => {
     if (send({ commit: false })) props.restore();
@@ -30,7 +31,7 @@ function InlineSink(props: { id: string; restore: () => void }) {
     <Input testID="inline-sink" class="absolute w-4 h-5 opacity-0"
       style={{ left: inlineInput().x, top: inlineInput().y }}
       autoFocus autoCapitalize="none" autoCorrect={false} multiline value={inlineInput().value}
-      selectedRange={{ start: inlineInput().start, end: inlineInput().end }}
+      selectedRange={range(inlineInput())}
       onChange={e => {
         const { value, start, end } = inlineInput();
         events.input(e.value, value, Math.min(start, end), Math.max(start, end));

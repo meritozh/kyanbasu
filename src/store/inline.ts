@@ -59,3 +59,17 @@ export function inlineEvents(send: (event: object) => void, frame = requestAnima
     },
   };
 }
+
+// AppKit already moved the caret for each native edit. Echoing it back
+// can move it behind later keystrokes queued in the same burst.
+export function inlineRange() {
+  let previous: { value: string; start: number; end: number } | undefined;
+  let range: { start: number; end: number } | undefined;
+  return (input: { value: string; start: number; end: number }) => {
+    const { value, start, end } = input;
+    if (previous && previous.value !== value) range = undefined;
+    else if (!previous || previous.start !== start || previous.end !== end) range = { start, end };
+    previous = input;
+    return range;
+  };
+}

@@ -1518,3 +1518,12 @@ fn inline_click_drag_word_line_and_grapheme_stops() {
     ], None).unwrap();
     assert_eq!(selection(), (15, 15));
 }
+
+#[test]
+fn ruler_shortcut_preserves_the_canvas_tool() {
+    let s = Session::new();
+    key(&s, "R", true, true);
+    assert_eq!(s.editor_state().tool, Tool::Select);
+    key(&s, "r", true, false);
+    assert_eq!(s.editor_state().tool, Tool::Rectangle);
+}

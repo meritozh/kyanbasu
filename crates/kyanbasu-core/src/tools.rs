@@ -475,7 +475,7 @@ impl EditorState {
         let tool = match key {
             "v" => Tool::Select,
             "f" => Tool::Frame,
-            "r" => Tool::Rectangle,
+            "r" if !m.shift => Tool::Rectangle,
             "o" => Tool::Ellipse,
             "t" => Tool::Text,
             "p" => Tool::Pen,
