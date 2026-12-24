@@ -5,7 +5,7 @@ and place PNG and JPEG images on a GPU canvas. Ask Claude or Codex to edit the o
 connect an external MCP client.
 The UI and agents share one Rust command layer and undo history. Only one controller can edit at a time.
 
-Status: M1 (M1a–M1d headless QA complete at `b0f80a5`; post-M1 live GUI verification deferred to [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)).
+Status: M1 complete (code at `789b345`, `../acp-universe` at `06f8428`, lockfiles frozen at `7afe402`; headless QA and live macOS GUI verification signed off in [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)).
 Shapes, frames and vector paths (pen tool, point and handle editing, destructive booleans, flatten) with rotation and
 analytic rounded clipping, auto layout (horizontal and vertical flow, wrap, hug/fill/fixed sizing, min/max constraints,
 absolute children, canvas reorder with insertion bar), components and materialized instances (overrides, selective and
@@ -105,7 +105,7 @@ app="$PWD/target/apple-ship/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu"
 nsh.json  nsh.lock  apple-ship.toml  packaging/   nsh app manifest, lock, signing config
 App.tsx  App.test.tsx  DESIGN.md                  shell root, headless tests, shell design notes
 src/panels/{Toolbar,Layers,Inspector,Agent}.tsx   UI panels
-src/store/{editor,menu}.ts  src/ui/               signal wiring, File/Edit/Insert/Arrange menus, controls and icons
+src/store/{editor,inline,menu}.ts  src/ui/        signal wiring, inline text event coalescing, File/Edit/Insert/Arrange menus, controls and icons
 crates/kyanbasu-core/     document model, Command, Session (the only mutation path), undo, hit-test, tool machine, auto layout, components, file I/O, images, text layout
 crates/kyanbasu-render/   wgpu scene renderer (SDF, lyon 4x MSAA paths, effect layers, mipmapped images), glyph atlas (swash + etagere), offscreen PNG export
 crates/kyanbasu-agent/    MCP server on a Unix socket, stdio bridge, CLI client

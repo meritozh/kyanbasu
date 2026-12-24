@@ -285,6 +285,7 @@ Each event becomes one `input` command in a single batch (atomic, one undo entry
 anchor in path point-edit mode or deletes the node selection otherwise; `arrowleft/right/up/down` nudge by 1 pt
 (10 with Shift); `cmd+a` selects unlocked visible siblings (or roots); `alt+a/h/d/w/v/s` aligns and `alt+shift+h/v`
 distributes; `escape` cancels an open gesture or inline text edit, or exits point editing and Pen; ` ` or `space` held pans.
+`pointer_cancel` cancels an open drag, pan or marquee gesture and drops an in-flight Pen press while keeping placed Pen anchors and path point-edit mode.
 
 ```json
 {"events":[
@@ -696,7 +697,7 @@ layout failures, `io` for PNG write failures and `internal` for a failed worker 
 
 ### Rotation and export notes
 
-Dragging a `rotate` handle opens one `Rotate` gesture and creates one undo entry. Rotation is clockwise degrees in y-down space around the oriented box centre. Shift snaps a single node's local rotation angle, or a multi-selection delta, to 15 degrees. A rotated single-node resize projects the pointer into local axes and keeps the opposite handle fixed. Multi-node resize keeps uniform and 90-degree-relative members exact. Other relative angles use the approximation `w' = w·hypot(sx·cosφ, sy·sinφ)` and `h' = h·hypot(sx·sinφ, sy·cosφ)` with rotation unchanged, so no skew is introduced.
+Dragging a `rotate` handle opens one `Rotate` gesture and creates one undo entry. Rotation is clockwise degrees in y-down space around the oriented box centre. Shift snaps a single node's local rotation angle, or a multi-selection delta, to 15 degrees. A rotated single-node resize projects the pointer into local axes and keeps the opposite handle fixed (or the box centre when Alt is held). Multi-node resize keeps uniform and 90-degree-relative members exact. Other relative angles use the approximation `w' = w·hypot(sx·cosφ, sy·sinφ)` and `h' = h·hypot(sx·sinφ, sy·cosφ)` with rotation unchanged, so no skew is introduced.
 Rotation is stored as clockwise degrees in y-down space and normalised to `(-180, 180]`. A shadow's `x` and `y` offsets are local to the node and therefore rotate with it. For a node region, `export_png` crops to world-space `visual_bounds`, including stroke/miter extent, rotated shadows and layer blur (plus visible descendants for groups and unclipped frames).
 
 ### Groups and arrange
