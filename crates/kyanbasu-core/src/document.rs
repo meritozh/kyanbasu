@@ -125,6 +125,7 @@ impl Document {
         self.ancestry(parent)
     }
     pub(crate) fn edit(&mut self, id: &str, rev: u64) -> &mut Node {
+        self.derived.dirty.nodes.insert(id.to_owned());
         let n = Arc::make_mut(self.nodes.get_mut(id).expect("checked node"));
         n.rev = rev;
         n
@@ -171,40 +172,93 @@ impl Document {
         Ok(ordered)
     }
 
-    pub fn normalize(&mut self, _dirty: &BTreeSet<NodeId>, measure: &mut dyn Measure) -> bool {
-        self.normalize_checked(measure).expect("validated component graph")
+    pub fn normalize(&mut self, dirty: &BTreeSet<NodeId>, measure: &mut dyn Measure) -> bool {
+        // External callers can mutate the public node store directly.
+        self.invalidate_index();
+        self.derived.dirty.full = dirty.is_empty();
+        self.derived.dirty.nodes.extend(dirty.iter().cloned());
+        self.normalize_checked(measure)
+            .expect("validated component graph")
     }
     pub(crate) fn normalize_checked(&mut self, measure: &mut dyn Measure) -> ResultOf<bool> {
-        let changed = self.settle(measure);
-        Ok(self.sync_instances(measure)? || changed)
+        #[cfg(test)]
+        if full_scan_oracle() {
+            self.invalidate_index();
+            self.derived.dirty.full = true;
+        }
+        if !self.derived.dirty.structural
+            && let Some(index) = self.derived.index.get().cloned()
+            && let Some(changed) = self.sync_leaves(&index, measure)
+        {
+            self.derived.dirty = Default::default();
+            return Ok(changed);
+        }
+        let mut changed = self.settle(measure);
+        changed |= self.sync_instances(measure)?;
+        self.derived.dirty = Default::default();
+        #[cfg(test)]
+        if full_scan_oracle() {
+            return Ok(changed);
+        }
+        self.derived.index = Arc::new(crate::document_index::DocIndex::build(self)).into();
+        Ok(changed)
     }
     pub(crate) fn settle(&mut self, measure: &mut dyn Measure) -> bool {
+        let dirty = &self.derived.dirty;
+        let ids: Vec<_> = if dirty.full {
+            self.nodes.keys().cloned().collect()
+        } else {
+            dirty
+                .nodes
+                .iter()
+                .filter(|id| self.nodes.contains_key(*id))
+                .cloned()
+                .collect()
+        };
+        let roots: HashSet<_> = ids.iter().map(|id| self.tree_root(id)).collect();
+        let scope: Vec<_> = if dirty.full {
+            ids.clone()
+        } else {
+            roots
+                .into_iter()
+                .filter(|root| self.derived.index.get()
+                    .and_then(|index| index.root_flags.get(*root))
+                    .is_none_or(|flags| flags.reflows()))
+                .flat_map(|root| self.subtree(root))
+                .collect()
+        };
         let mut changed = false;
         // Pass 3 runs on leaves before their enclosing groups fit (pass 2).
-        let paths: Vec<_> = self.nodes.iter().filter_map(|(id, node)| {
-            crate::path::refit(self, node).map(|props| (id.clone(), node.rev, props))
-        }).collect();
+        let paths: Vec<_> = ids
+            .iter()
+            .filter_map(|id| {
+                let node = &self.nodes[id];
+                crate::path::refit(self, node).map(|props| (id.clone(), node.rev, props))
+            })
+            .collect();
         for (id, rev, props) in paths {
             self.edit(&id, rev).props = props;
             changed = true;
         }
         // Clamp against refitted path geometry and measure text before pass 1.
-        changed |= layout::measure_leaves(self, measure);
+        changed |= layout::measure_leaves(self, &ids, measure);
         // A group in flow may change its intrinsic size after a descendant
         // settles. Propagate that change through enclosing layout frames.
         for _ in 0..=MAX_DEPTH {
-            changed |= layout::run(self, measure);
-            if !self.fit_groups() { break; }
+            changed |= layout::run(self, &scope, measure);
+            if !self.fit_groups(&scope) {
+                break;
+            }
             changed = true;
         }
         changed
     }
 
-    fn fit_groups(&mut self) -> bool {
+    fn fit_groups(&mut self, scope: &[NodeId]) -> bool {
         let mut changed = false;
         // Fit groups bottom-up. Children are shifted in group-local space and
         // the group's centre is moved in its parent space, preserving world corners.
-        let mut groups: Vec<_> = self.nodes.iter().filter_map(|(id, n)| matches!(n.kind, NodeKind::Group { .. }).then_some(id.clone())).collect();
+        let mut groups: Vec<_> = scope.iter().filter(|id| self.nodes.get(*id).is_some_and(|n| matches!(n.kind, NodeKind::Group { .. }))).cloned().collect();
         groups.sort_by_key(|id| self.depth(id));
         groups.reverse();
         for id in groups {
@@ -306,6 +360,7 @@ impl Document {
             }
         }
         let id = n.id.clone();
+        self.derived.dirty.nodes.insert(id.clone());
         self.nodes.insert(id.clone(), Arc::new(n));
         Ok(id)
     }
@@ -316,6 +371,11 @@ impl Document {
         created: &mut Vec<NodeId>,
     ) -> ResultOf<()> {
         let tracked = self.before_command(&cmd)?;
+        if !matches!(cmd, Command::UpdateNode { .. } | Command::EditPaint { .. }
+            | Command::EditText { .. } | Command::EditPath { .. } | Command::RotateNodes { .. }
+            | Command::AlignNodes { .. } | Command::DistributeNodes { .. } | Command::SetDocumentName { .. }) {
+            self.invalidate_index();
+        }
         match cmd {
             Command::CreateComponent {
                 ids,
@@ -340,7 +400,7 @@ impl Document {
                         rev,
                         created,
                     )?;
-                    self.fit_groups();
+                    self.fit_groups(&self.nodes.keys().cloned().collect::<Vec<_>>());
                     require(self.nodes.contains_key(&key), "ids")?;
                     let n = self.edit(&key, rev);
                     n.props.kind = NodeKind::Frame {
@@ -396,6 +456,7 @@ impl Document {
                 let i = index.unwrap_or(list.len());
                 require(i <= list.len(), "index")?;
                 list.insert(i, id.clone());
+                self.derived.dirty.nodes.insert(id.clone());
                 created.push(id.clone());
                 self.nodes.insert(
                     id.clone(),
@@ -415,6 +476,17 @@ impl Document {
                     && (patch.x.is_some() || patch.y.is_some())
                 {
                     return Err(DispatchError::invalid(if patch.x.is_some() { "x" } else { "y" }, "managed by auto layout"));
+                }
+                // Width/height patches can implicitly change text sizing.
+                if matches!(node.kind, NodeKind::Text { .. })
+                    && (patch.sizing.is_some() || patch.layout_sizing.is_some()
+                        || patch.width.is_some() || patch.height.is_some())
+                {
+                    self.derived.index.take();
+                }
+                if patch.layout.is_some() {
+                    self.derived.index.take();
+                    self.derived.dirty.nodes.extend(self.nodes[&id].kind.children().iter().cloned());
                 }
                 self.edit(&id, rev).props.patch(patch)?;
             }
@@ -663,4 +735,106 @@ fn pivot_offset(turn: Affine, point: Point, pivot: Point) -> Point {
     let delta = Point { x: point.x - pivot.x, y: point.y - pivot.y };
     let rotated = turn.apply(delta);
     Point { x: pivot.x + rotated.x, y: pivot.y + rotated.y }
+}
+
+pub(crate) fn full_scan_oracle() -> bool {
+    #[cfg(test)]
+    {
+        FULL_SCAN.get()
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+thread_local! { static FULL_SCAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+#[cfg(test)]
+mod differential {
+    use super::*;
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
+    fn compare(indexed: &Session, oracle: &Session, batch: Value) {
+        let commands: Vec<Command> = serde_json::from_value(batch).unwrap();
+        let (a, b) = (indexed.snapshot(), oracle.snapshot());
+        let left = indexed.dispatch(Origin::Ui, commands.clone(), None);
+        FULL_SCAN.set(true);
+        let right = oracle.dispatch(Origin::Ui, commands, None);
+        FULL_SCAN.set(false);
+        assert_eq!(
+            left.map(|r| r.changed_ids).unwrap(),
+            right.map(|r| r.changed_ids).unwrap()
+        );
+        let (x, y) = (indexed.snapshot(), oracle.snapshot());
+        let json = |d: &Document| {
+            let mut value = serde_json::to_value(d).unwrap();
+            value.as_object_mut().unwrap().remove("id"); // Independent session UUIDs.
+            value
+        };
+        assert_eq!(json(&x.document), json(&y.document));
+        for (id, node) in &x.document.nodes {
+            if let Some(old) = a.document.nodes.get(id) {
+                assert_eq!(
+                    Arc::ptr_eq(old, node),
+                    Arc::ptr_eq(&b.document.nodes[id], &y.document.nodes[id]),
+                    "{id}"
+                );
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+        #[test]
+        fn indexed_matches_full_scan(steps in prop::collection::vec((0..12u8, 1..200u32), 12..36)) {
+            let (indexed, oracle) = (Session::new(), Session::new());
+            let run = |batch| compare(&indexed, &oracle, batch);
+            run(json!([
+                {"type":"create_node","id":"a","node":{"kind":"rectangle"}},
+                {"type":"create_component","ids":["a"],"id":"main"},
+                {"type":"create_instance","component":"main","id":"inner","x":0,"y":0},
+                {"type":"create_component","ids":["inner"],"id":"outer"},
+                {"type":"create_instance","component":"outer","id":"copy","x":0,"y":0},
+                {"type":"create_node","id":"flow","node":{"kind":"frame","layout":{"direction":"vertical"}}},
+                {"type":"create_node","id":"text","parent":"flow","node":{"kind":"text","content":"abc","sizing":"auto_width"}},
+                {"type":"create_node","id":"path","parent":"flow","node":{"kind":"path","path":"M0 0 L20 10 L10 20 Z"}},
+                {"type":"create_node","id":"box","parent":"flow","node":{"kind":"rectangle"}},
+                {"type":"group_nodes","ids":["path","box"],"id":"group"},
+                {"type":"create_component","ids":["flow"]},
+                {"type":"create_instance","component":"flow","id":"flow_copy","x":100,"y":100}
+            ]));
+            let child = |id: &str| indexed.node(id).unwrap().node.kind.children()[0].clone();
+            let outer_leaf = child(&child("copy"));
+            let inner_leaf = child("inner");
+            let patch = |id: &str, p: Value| json!([{"type":"update_node","id":id,"patch":p}]);
+            run(patch(&outer_leaf, json!({"x":9})));
+            let before = indexed.snapshot();
+            run(patch("a", json!({"x":23,"width":60})));
+            let after = indexed.snapshot();
+            assert!(Arc::ptr_eq(before.document.derived.index.get().unwrap(),
+                                after.document.derived.index.get().unwrap()));
+            assert!(oracle.snapshot().document.derived.index.get().is_none());
+            for (op,v) in steps {
+                match op {
+                    0..=2 => run(patch("a",json!({"x":v,"width":v}))),
+                    3 => run(patch(&inner_leaf,json!({"width":v}))),
+                    4 => run(patch(&outer_leaf,json!({"x":v}))),
+                    5 => run(patch("text",json!({"content":format!("word {v}")}))),
+                    6 => run(patch("box",json!({"width":v}))),
+                    7 => run(patch("path",json!({"rotation":v}))),
+                    8 => run(json!([{"type":"reset_overrides","ids":["copy"]}])),
+                    9 => {
+                        run(json!([{"type":"undo"}]));
+                        run(json!([{"type":"redo"}]));
+                    }
+                    10 => run(json!([{"type":"duplicate_nodes","ids":["copy"]}])),
+                    _ => run(json!([{"type":"update_node","id":"a","patch":{"x":v}},
+                                    {"type":"update_node","id":"text","patch":{"font_size":v}}])),
+                }
+            }
+        }
+    }
 }

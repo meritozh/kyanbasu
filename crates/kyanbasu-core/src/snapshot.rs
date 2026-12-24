@@ -1003,6 +1003,7 @@ fn rebuild_10k() {
         samples.push(start.elapsed());
         assert_eq!(scene.list.len(), 10000);
     }
+    println!("rectangles raw {samples:?}");
     samples.sort();
     println!(
         "10k rectangles, median scene rebuild over 51 runs: {:?}",
@@ -1079,6 +1080,7 @@ fn components_10k() {
         );
     }
     for (label, mut values) in [("build", builds), ("normalize", edits), ("dispatch", full)] {
+        println!("{label} raw {values:?}");
         values.sort();
         println!("{label} median {:?} p95 {:?}", values[25], values[48]);
     }

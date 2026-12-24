@@ -251,6 +251,7 @@ impl Document {
         let i = index.unwrap_or(list.len());
         require(i <= list.len(), "index")?;
         list.insert(i, id.clone());
+        self.derived.dirty.nodes.insert(id.clone());
         created.push(id.clone());
         self.nodes.insert(
             id.clone(),
@@ -293,7 +294,7 @@ impl Document {
         }
         Ok(())
     }
-    fn subtree(&self, id: &str) -> Vec<NodeId> {
+    pub(crate) fn subtree(&self, id: &str) -> Vec<NodeId> {
         let mut ids = vec![id.to_owned()];
         let mut i = 0;
         while i < ids.len() {
@@ -460,6 +461,84 @@ impl Document {
         true
     }
 
+    // Each materialized leaf has one source. Starting only at originals makes
+    // breadth-first traversal a dependency order, even for repeated instances.
+    pub(crate) fn sync_leaves(
+        &mut self,
+        index: &crate::document_index::DocIndex,
+        measure: &mut dyn Measure,
+    ) -> Option<bool> {
+        let mut reflow = HashSet::new();
+        let mut queue: Vec<_> = self.derived.dirty.nodes.iter().cloned().collect();
+        let mut i = 0;
+        while i < queue.len() {
+            let key = &queue[i];
+            let n = &self.nodes[key];
+            let root = self.tree_root(key);
+            let flags = index.root_flags.get(root)?;
+            // Reflow may also move siblings that are sources in another main.
+            if flags.reflows() {
+                if index.source_to_copies.contains_key(key) {
+                    return None;
+                }
+                reflow.insert(root.to_owned());
+            }
+            if (n.source.is_some() && self.derived.dirty.nodes.contains(key))
+                || !matches!(
+                    n.kind,
+                    NodeKind::Rectangle
+                        | NodeKind::Ellipse
+                        | NodeKind::Text {
+                            sizing: TextSizing::Fixed,
+                            ..
+                        }
+                )
+                || matches!(n.kind, NodeKind::Text { sizing, .. } if layout::text_axes(n, sizing).contains(&true))
+                || n.min_width.is_some()
+                || n.max_width.is_some()
+                || n.min_height.is_some()
+                || n.max_height.is_some()
+            {
+                return None;
+            }
+            if let Some(copies) = index.source_to_copies.get(key) {
+                queue.extend(copies.iter().cloned());
+            }
+            i += 1;
+        }
+        let mut originals = HashMap::new();
+        for root in &reflow {
+            for id in self.subtree(root) {
+                originals.insert(id.clone(), self.nodes[&id].clone());
+            }
+        }
+        let mut changed = false;
+        for dst in queue.into_iter().skip(self.derived.dirty.nodes.len()) {
+            let old = &self.nodes[&dst];
+            let key = old.source.as_ref().unwrap();
+            let source = &self.nodes[key];
+            let owner = &self.nodes[&self.owner(&dst).unwrap()];
+            let NodeKind::Instance { overrides, .. } = &owner.kind else {
+                unreachable!()
+            };
+            let mut props = source.props.clone();
+            props.source = Some(key.clone());
+            if let Some(mask) = overrides.get(key) {
+                fields(old, &mut props, Some(mask));
+            }
+            if props != old.props {
+                let rev = old.rev.max(source.rev).max(owner.rev);
+                changed |= !originals.contains_key(&dst);
+                self.edit(&dst, rev).props = props;
+            }
+        }
+        if !reflow.is_empty() {
+            self.settle(measure);
+            changed |= self.restore_originals(originals);
+        }
+        Some(changed)
+    }
+
     pub(crate) fn sync_instances(&mut self, measure: &mut dyn Measure) -> ResultOf<bool> {
         let order = self.instance_order()?;
         if order.is_empty() {
@@ -583,6 +662,10 @@ impl Document {
                     if old.id == *dst {
                         originals.entry(dst.clone()).or_insert_with(|| old.clone());
                     }
+                    if old.layout() != props.layout() {
+                        self.derived.dirty.nodes.extend(props.kind.children().iter().cloned());
+                    }
+                    self.derived.dirty.nodes.insert(dst.clone());
                     let rev = old.rev.max(source.rev).max(root.rev);
                     self.nodes.insert(
                         dst.clone(),
@@ -606,7 +689,18 @@ impl Document {
                 // Reflow can temporarily resize ancestors and move siblings.
                 // Capture each affected tree once, before its first settle.
                 if captured.insert(top.clone()) {
-                    for key in self.subtree(top) {
+                    let flags = self.derived.index.get().and_then(|idx| idx.root_flags.get(top));
+                    if flags.is_some_and(|flags| !flags.reflows()) {
+                        continue;
+                    }
+                    let tree = self.subtree(top);
+                    if !crate::document::full_scan_oracle() && flags.is_none() && !tree.iter().any(|key| {
+                        let n = &self.nodes[key];
+                        n.layout().is_some() || matches!(n.kind, NodeKind::Group { .. })
+                    }) {
+                        continue;
+                    }
+                    for key in tree {
                         originals.entry(key).or_insert_with_key(|k| self.nodes[k].clone());
                     }
                 }
@@ -615,7 +709,11 @@ impl Document {
         if pending || structural {
             self.settle(measure);
         }
-        let mut changed = structural;
+        Ok(self.restore_originals(originals) || structural)
+    }
+
+    fn restore_originals(&mut self, originals: HashMap<NodeId, Arc<Node>>) -> bool {
+        let mut changed = false;
         for (id, old) in originals {
             if self
                 .nodes
@@ -627,6 +725,6 @@ impl Document {
                 changed = true;
             }
         }
-        Ok(changed)
+        changed
     }
 }

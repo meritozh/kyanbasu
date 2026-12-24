@@ -92,6 +92,7 @@ impl Entry {
         }
         let i = usize::from(redo);
         let d = Arc::make_mut(&mut v.doc);
+        d.invalidate_index();
         for s in &self.swaps {
             if let Some(node) = if redo { &s.after } else { &s.before } {
                 d.nodes.insert(s.id.clone(), node.clone());

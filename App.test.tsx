@@ -835,6 +835,7 @@ test("Edit Select All targets the active inline text", async () => {
   dispatch({ type: "create_node", id: "inline", node: { kind: "text", content: "abc" } });
   dispatch({ type: "begin_text_edit", id: "inline" });
   await app.waitFor("editable 0");
+  await app.waitFor("label:Queue caret");
   await app.press("label:Queue caret");
   await app.rightClick("id:probe");
   await app.chooseMenuItem("Edit > Select All");

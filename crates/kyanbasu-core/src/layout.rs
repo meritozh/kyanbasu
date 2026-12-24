@@ -107,22 +107,22 @@ fn measure_node(doc: &mut Document, id: &str, measure: &mut dyn Measure) -> bool
     resize(doc, id, dims)
 }
 
-pub(crate) fn measure_leaves(doc: &mut Document, measure: &mut dyn Measure) -> bool {
-    let ids: Vec<_> = doc
-        .nodes
-        .iter()
-        .filter(|(_, n)| {
-            matches!(n.kind, NodeKind::Text { .. })
-                || n.min_width.is_some()
-                || n.max_width.is_some()
-                || n.min_height.is_some()
-                || n.max_height.is_some()
-        })
-        .map(|(id, _)| id.clone())
-        .collect();
+pub(crate) fn measure_leaves(
+    doc: &mut Document,
+    ids: &[NodeId],
+    measure: &mut dyn Measure,
+) -> bool {
     let mut changed = false;
     for id in ids {
-        changed |= measure_node(doc, &id, measure);
+        let n = &doc.nodes[id];
+        if matches!(n.kind, NodeKind::Text { .. })
+            || n.min_width.is_some()
+            || n.max_width.is_some()
+            || n.min_height.is_some()
+            || n.max_height.is_some()
+        {
+            changed |= measure_node(doc, id, measure);
+        }
     }
     changed
 }
@@ -312,13 +312,10 @@ fn frame(doc: &mut Document, id: &str, measure: &mut dyn Measure, arrange: bool)
     changed
 }
 
-pub(crate) fn run(doc: &mut Document, measure: &mut dyn Measure) -> bool {
-    let mut frames: Vec<_> = doc
-        .nodes
-        .iter()
-        .filter(|(_, n)| n.layout().is_some())
-        .map(|(id, _)| id.clone())
-        .collect();
+pub(crate) fn run(doc: &mut Document, ids: &[NodeId], measure: &mut dyn Measure) -> bool {
+    let mut frames: Vec<_> = ids.iter()
+        .filter(|id| doc.nodes.get(*id).is_some_and(|n| n.layout().is_some()))
+        .cloned().collect();
     if frames.is_empty() {
         return false;
     }

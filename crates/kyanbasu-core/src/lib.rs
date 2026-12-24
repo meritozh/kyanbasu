@@ -11,6 +11,7 @@
 mod command;
 mod components;
 mod document;
+mod document_index;
 mod file;
 mod geometry;
 mod history;

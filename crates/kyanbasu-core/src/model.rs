@@ -30,6 +30,8 @@ pub type NodeId = String;
 pub type NodeStore = HashMap<NodeId, Arc<Node>>;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Document {
+    #[serde(skip)]
+    pub(crate) derived: crate::document_index::Derived,
     pub version: u32,
     pub id: String,
     pub name: String,
@@ -42,6 +44,7 @@ pub struct Document {
 impl Default for Document {
     fn default() -> Self {
         Self {
+            derived: Default::default(),
             version: crate::file::CURRENT_VERSION,
             id: uuid::Uuid::new_v4().to_string(),
             name: crate::default_document_name().into(),

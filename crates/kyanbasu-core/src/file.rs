@@ -149,6 +149,7 @@ impl Document {
             children,
         } = data.document;
         let mut doc = Self {
+            derived: Default::default(),
             version: CURRENT_VERSION,
             id,
             name,
@@ -161,6 +162,8 @@ impl Document {
             let id = doc.import(child, None)?;
             doc.roots.push(id);
         }
+        doc.derived.dirty.full = true;
+        doc.invalidate_index();
         doc.validate()?;
         let images = ImageStore::default();
         for (hash, text) in data.images {
