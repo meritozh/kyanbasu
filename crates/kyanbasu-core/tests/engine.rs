@@ -84,6 +84,14 @@ fn group_ungroup_fit_and_arrange_preserve_world_geometry() {
 fn document_commands_keep_the_default_exclusive_control_gate() {
     let collection = json!({"id":"theme","name":"Theme","default_mode":"light","modes":[{"id":"light","name":"Light"}]});
     for c in [
+        cmd(json!({"type":"create_component_set","ids":["a","b"]})),
+        cmd(json!({"type":"update_component_set","id":"a"})),
+        cmd(json!({"type":"delete_component_set","id":"a"})),
+        cmd(json!({"type":"define_component_property","component":"a","prop":{"type":"text","name":"Label","default":""}})),
+        cmd(json!({"type":"remove_component_property","component":"a","prop_id":"p"})),
+        cmd(json!({"type":"set_instance_property","id":"a","prop_id":"p","value":{"text":"x"}})),
+        cmd(json!({"type":"reset_instance_properties","id":"a"})),
+        cmd(json!({"type":"set_instance_variant","id":"a","values":{}})),
         cmd(json!({"type":"create_variable_collection","collection":collection})),
         cmd(json!({"type":"update_variable_collection","collection":collection})),
         cmd(json!({"type":"delete_variable_collection","id":"theme"})),

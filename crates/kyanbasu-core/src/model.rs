@@ -309,9 +309,7 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 pub(crate) fn yes() -> bool {
     true
 }
-/// Reserved v9 component fields must stay empty until component properties are supported.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub enum ReservedComponentData {}
+use crate::{PropId, PropTarget, ComponentPropDef, ComponentPropValue, ComponentSetDef};
 
 fn family() -> String {
     "Inter".into()
@@ -333,7 +331,7 @@ pub enum NodeKind {
     Instance {
         component: NodeId,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        prop_values: BTreeMap<String, ReservedComponentData>,
+        prop_values: BTreeMap<PropId, ComponentPropValue>,
         #[serde(default)]
         children: Vec<NodeId>,
         #[serde(default)]
@@ -347,7 +345,7 @@ pub enum NodeKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         component: Option<ComponentDef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        component_set: Option<ReservedComponentData>,
+        component_set: Option<ComponentSetDef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layout: Option<AutoLayout>,
         #[serde(default)]
@@ -471,7 +469,7 @@ pub struct NodeInit {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<BindTarget, VariableId>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub prop_bindings: BTreeMap<String, ReservedComponentData>,
+    pub prop_bindings: BTreeMap<PropTarget, PropId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot_id: Option<String>,
     pub export_presets: Vec<ExportPreset>,
@@ -539,6 +537,12 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct NodePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prop_bindings: Option<BTreeMap<PropTarget, PropId>>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
+    pub slot_id: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant_values: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub component_description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "nullable")]
@@ -644,6 +648,14 @@ impl NodeInit {
                 crate::ErrorKind::Locked,
                 "unlock the node first",
             ));
+        }
+        if let Some(v) = p.prop_bindings { self.prop_bindings = v; }
+        if let Some(v) = p.slot_id { self.slot_id = v; }
+        if let Some(v) = p.variant_values {
+            let NodeKind::Frame { component: Some(main), .. } = &mut self.kind else {
+                return Err(DispatchError::invalid("component", "expected main"));
+            };
+            main.variant_values = v;
         }
         if let Some(value) = p.layout_sizing { self.layout_sizing = value; }
         if let Some(value) = p.layout_positioning { self.layout_positioning = value; }
@@ -932,6 +944,10 @@ impl Paint {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ComponentDef {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variant_values: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<PropId, ComponentPropDef>,
     #[serde(default)]
     pub description: String,
 }

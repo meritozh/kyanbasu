@@ -1,9 +1,9 @@
 # Kyanbasu agent API
 
-The running app serves 24 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
+The running app serves 25 MCP tools. Every tool calls `kyanbasu_core::Session`, the same
 object the toolbar, layers panel, inspector and canvas input use. An agent therefore sees and edits
 the document the user is looking at. Sources: `crates/kyanbasu-agent/src/{batch,tools}.rs`,
-`crates/kyanbasu-core/src/{clipboard,command,components,constraints,document_index,image,inline,layout,model,pages,rich,session,snap,snapshot,svg,text,v7,variables}`, `crates/kyanbasu-render/src/svg.rs`. The tool list and the example flows below are
+`crates/kyanbasu-core/src/{clipboard,command,components,constraints,document_index,image,inline,layout,model,pages,rich,session,snap,snapshot,svg,text,v7,variables,variants}`, `crates/kyanbasu-render/src/svg.rs`. The tool list and the example flows below are
 exercised by `crates/kyanbasu-agent/tests/e2e.rs`.
 
 ## Connect
@@ -186,6 +186,55 @@ the turn. Closing the panel session releases control and closes all its bridges.
 Returns `{active_page, pages: [{id, name, background, guides, mode_overrides, root_count, node_count}]}` in page order.
 Page and node IDs share one namespace. Reads on other pages leave the active page and its camera unchanged.
 
+### `get_component_set {id}`
+
+Read a set frame without taking control. Returns `{description, variant_axes, default_variant, properties}`.
+Read its child IDs with `get_node`. Each child is a main frame with a unique, complete
+`component.variant_values` tuple. Instances reference a child main directly.
+
+| Dispatch command | Fields and behavior |
+|---|---|
+| `create_component_set` | `ids` of at least two unlocked mains, `id?`, `name?`, `description?`, `axes?: [{name,values}]`. Creates an Auto Layout frame. The first ID is the default. |
+| `update_component_set` | `id`, `description?`, `variant_axes?`, `default_variant?`. Change child tuples in the same batch when editing axes. |
+| `delete_component_set` | `id`. As with `delete_nodes`, surviving instances of any child block deletion at `component`. |
+| `define_component_property` | `component` (set or main ID), `id?`, `prop`. Generated property IDs appear in `created_ids`. |
+| `remove_component_property` | `component`, `prop_id`. Also clears bindings and assigned values for this definition. |
+| `set_instance_property` | `id`, `prop_id`, `value`. Use `{"boolean":false}`, `{"text":"Save"}` or `{"instance_swap":"iconMain"}`. |
+| `reset_instance_properties` | `id`, `prop_ids?`. Omit the list to reset all exposed values to their defaults. |
+| `set_instance_variant` | `id`, `values` (axis name to value, omitted axes retain their values), `on_unmapped?: "drop" \| "reject"`. |
+
+Use `update_node.patch.variant_values` to set explicit tuples on mains. Otherwise names such
+as `Size=Small, State=On` supply the tuple. Plain names use the supplied axes in input order
+(last axis varies fastest), or a single inferred `Variant` axis using unique names or IDs.
+
+A property definition has `type`, `name` and `default`. Types are `boolean`, `text` and
+`instance_swap` (a main ID with optional `preferred` main IDs). Bind main descendants through
+`node.prop_bindings` or replace that map via `update_node.patch`. Keys are `visible`,
+`text_content` and `instance_component` respectively. A field has one writer. On copies,
+direct `update_node` or `edit_text` writes to an exposed field fail at `instance`. Use
+`set_instance_property` on the owning instance. The same field cannot also bind a variable.
+Cycles and component dependency depths above 48 fail at `component`.
+
+Shared property values follow their IDs. Local override transfer first matches property
+bindings, then explicit `slot_id` (also patchable, null clears), then an unambiguous
+(name, kind) pair. Default `drop` returns diagnostics in `DispatchOk.warnings` for unmapped
+keys. With `reject`, any loss fails the entire batch at `overrides`.
+
+```json
+{"commands":[
+  {"type":"create_node","id":"off","node":{"kind":"frame","name":"State=Off"}},
+  {"type":"create_node","id":"on","node":{"kind":"frame","name":"State=On"}},
+  {"type":"create_component","ids":["off"]},
+  {"type":"create_component","ids":["on"]},
+  {"type":"create_component_set","id":"toggle","ids":["off","on"]},
+  {"type":"define_component_property","component":"toggle","id":"show","prop":{"type":"boolean","name":"Show","default":true}},
+  {"type":"create_node","parent":"on","node":{"kind":"ellipse","prop_bindings":{"visible":"show"}}},
+  {"type":"create_instance","id":"control","component":"off","x":0,"y":0},
+  {"type":"set_instance_variant","id":"control","values":{"State":"On"}},
+  {"type":"set_instance_property","id":"control","prop_id":"show","value":{"boolean":false}}
+]}
+```
+
 ### `get_variables {}`
 
 Returns the document's `{collections, variables}` without taking control. Collections and their
@@ -289,7 +338,7 @@ string unchanged to `paste_nodes`.
 
 ### `dispatch { commands, expected_rev?, label? }`
 
-Apply a batch atomically. Returns `DispatchOk {rev, seq, created_ids, changed_ids, detached_count}`. `expected_rev` rejects the batch
+Apply a batch atomically. Returns `DispatchOk {rev, seq, created_ids, changed_ids, detached_count, warnings?}`. `expected_rev` rejects the batch
 with `stale_revision` if the document revision differs; it applies to any batch. See [Commands](#commands) and
 [Errors](#errors).
 

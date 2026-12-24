@@ -94,6 +94,11 @@ impl Document {
         let mut n = self.nodes.get(id)?;
         while n.source.is_some() {
             n = self.nodes.get(n.parent.as_ref()?)?;
+            // Swapped children point directly into their selected main.
+            if n.swap_slot() && n.source.as_ref().is_some_and(|src|
+                self.nodes.get(src).is_some_and(|source| source.source.is_none())) {
+                return Some(n.id.clone());
+            }
         }
         matches!(n.kind, NodeKind::Instance { .. }).then(|| n.id.clone())
     }
@@ -357,8 +362,11 @@ impl Document {
             };
             let mut pending = children.clone();
             while let Some(child) = pending.pop() {
+                let slot = self.nodes[&child].swap_slot();
+                self.edit(&child, rev).props.prop_bindings.clear();
                 let src = self.edit(&child, rev).props.source.take();
                 if let NodeKind::Instance { component, .. } = &self.nodes[&child].kind {
+                    if slot { continue; }
                     let mut extra = Overrides::new();
                     if let Some(mask) = src.as_ref().and_then(|s| overrides.get(s)) {
                         extra.insert(component.clone(), mask.clone());
@@ -394,11 +402,12 @@ impl Document {
             doc: &Document,
             id: &str,
             active: &mut HashSet<NodeId>,
-            done: &mut HashSet<NodeId>,
+            done: &mut HashMap<NodeId, usize>,
+            edges: &HashMap<NodeId, Vec<NodeId>>,
             order: &mut Vec<NodeId>,
-        ) -> ResultOf<()> {
-            if done.contains(id) {
-                return Ok(());
+        ) -> ResultOf<usize> {
+            if let Some(height) = done.get(id) {
+                return Ok(*height);
             }
             require(
                 active.insert(id.to_owned()) && active.len() <= 48,
@@ -419,20 +428,24 @@ impl Document {
                 }),
                 "component",
             )?;
+            let mut height = 1;
             let mut stack = vec![component];
+            stack.extend(edges.get(id).into_iter().flatten());
             while let Some(key) = stack.pop() {
                 let node = &doc.nodes[key];
                 if matches!(node.kind, NodeKind::Instance { .. }) {
-                    visit(doc, key, active, done, order)?;
+                    height = height.max(1 + visit(doc, key, active, done, edges, order)?);
+                    require(height <= 48, "component")?;
                 } else {
                     stack.extend(node.kind.children());
                 }
             }
             active.remove(id);
-            done.insert(id.to_owned());
+            done.insert(id.to_owned(), height);
             order.push(id.to_owned());
-            Ok(())
+            Ok(height)
         }
+        let edges = self.swap_edges()?;
         let mut roots = vec![];
         for n in self.nodes.values() {
             if n.source.is_none() && matches!(n.kind, NodeKind::Instance { .. }) {
@@ -442,7 +455,7 @@ impl Document {
         roots.sort();
         let (mut active, mut done, mut order) = Default::default();
         for root in roots {
-            visit(self, root, &mut active, &mut done, &mut order)?;
+            visit(self, root, &mut active, &mut done, &edges, &mut order)?;
         }
         Ok(order)
     }
@@ -581,7 +594,11 @@ impl Document {
                 return false;
             }
             let original = &self.nodes[key];
-            if !original.kind.accepts_child(&NodeKind::Rectangle)
+            if original.source.is_none() && original.swap_slot() {
+                changed.push((key.clone(), dst.clone()));
+                continue;
+            }
+            if original.prop_bindings.is_empty() && !original.kind.accepts_child(&NodeKind::Rectangle)
                 && child.kind.children().is_empty()
             {
                 let expected = if let Some(n) = leaves.get(key) {
@@ -624,7 +641,7 @@ impl Document {
                 }
                 reflow.insert(root.to_owned());
             }
-            if (n.source.is_some() && self.derived.dirty.nodes.contains(key))
+            if !n.prop_bindings.is_empty() || (n.source.is_some() && self.derived.dirty.nodes.contains(key))
                 || !matches!(
                     n.kind,
                     NodeKind::Rectangle
@@ -695,7 +712,8 @@ impl Document {
         let mut pending = false;
         let mut unsettled = HashSet::new();
         let mut leaves = HashMap::new();
-        for id in order {
+        let mut order = order.into_iter().rev().collect::<Vec<_>>();
+        while let Some(id) = order.pop() {
             if let NodeKind::Instance { component, .. } = &self.nodes[&id].kind
                 && unsettled.contains(component)
             {
@@ -714,6 +732,7 @@ impl Document {
             else {
                 unreachable!()
             };
+            let nested_swap = root.source.is_some();
             let mut pairs = vec![];
             let stable = self.matching_tree(&self.nodes[component], &root, &mut leaves, &mut pairs);
             let mut links = HashMap::new();
@@ -723,18 +742,36 @@ impl Document {
             } else {
                 pairs.clear();
                 let mut stale = HashMap::new();
-                for child in self.subtree(&id).into_iter().skip(1) {
+                // A swap slot owns its own source namespace. Two slots may
+                // reference the same main without sharing descendant IDs.
+                let mut pending_children = root.kind.children().to_vec();
+                let mut boundaries = HashSet::new();
+                while let Some(child) = pending_children.pop() {
                     let src = self.nodes[&child]
                         .source
                         .clone()
                         .ok_or_else(|| DispatchError::invalid("instance", "missing source"))?;
+                    let n = &self.nodes[&child];
+                    if n.swap_slot() && self.nodes.get(&src).is_none_or(|s| s.source.is_none()) {
+                        boundaries.insert(child.clone());
+                    } else {
+                        pending_children.extend_from_slice(n.kind.children());
+                    }
                     require(stale.insert(src, child).is_none(), "instance")?;
                 }
                 links.insert(component.clone(), id.clone());
-                let sources = self.subtree(component);
+                let mut sources = vec![component.clone()];
+                let mut i = 0;
+                while i < sources.len() {
+                    let n = &self.nodes[&sources[i]];
+                    if n.source.is_some() || !n.swap_slot() {
+                        sources.extend_from_slice(n.kind.children());
+                    }
+                    i += 1;
+                }
                 for key in sources.iter().skip(1) {
-                    let dst = if let Some(old) = stale.remove(key) {
-                        old
+                    let dst = if stale.get(key).is_some_and(|old| !boundaries.contains(old) || self.nodes[key].swap_slot()) {
+                        stale.remove(key).unwrap()
                     } else {
                         structural = true;
                         let fresh = self.allocate(None)?;
@@ -745,6 +782,12 @@ impl Document {
                     links.insert(key.clone(), dst);
                 }
                 for dst in stale.into_values() {
+                    if boundaries.contains(&dst) {
+                        for child in self.subtree(&dst).into_iter().skip(1) {
+                            self.nodes.remove(&child);
+                            self.retired.insert(child);
+                        }
+                    }
                     self.nodes.remove(&dst);
                     self.retired.insert(dst);
                     structural = true;
@@ -758,6 +801,7 @@ impl Document {
             for (key, ref dst) in pairs {
                 let source = &self.nodes[&key];
                 let old = &self.nodes[dst];
+                let slot = key != *component && source.source.is_none() && source.swap_slot();
                 let mut props = source.props.clone();
                 let parent = if key == *component {
                     props.x = root.x;
@@ -775,11 +819,18 @@ impl Document {
                         }
                     }
                     let mut retained = overrides.clone();
-                    if !stable {
-                        retained.retain(|s, _| links.contains_key(s));
-                    }
+                    retained.retain(|s, mask| {
+                        if !stable && !links.contains_key(s) { return false; }
+                        if s != component && let Some(n) = self.nodes.get(s) {
+                            mask.retain(|f| !n.owns(*f));
+                        }
+                        !mask.is_empty()
+                    });
                     props.kind = NodeKind::Instance {
-                        prop_values: Default::default(),
+                        prop_values: match &root.kind {
+                            NodeKind::Instance { prop_values, .. } => prop_values.clone(),
+                            _ => unreachable!(),
+                        },
                         component: component.clone(),
                         children: source.kind.children().to_vec(),
                         clip_content: matches!(
@@ -792,11 +843,15 @@ impl Document {
                         layout: source.layout(),
                         overrides: retained,
                     };
+                    props.source = root.source.clone();
+                    props.prop_bindings.clone_from(&root.prop_bindings);
+                    props.slot_id.clone_from(&root.slot_id);
                     root.parent.clone()
                 } else {
                     props.source = Some(key.clone());
-                    if let NodeKind::Frame { component, .. } = &mut props.kind {
+                    if let NodeKind::Frame { component, component_set, .. } = &mut props.kind {
                         *component = None;
+                        *component_set = None;
                     }
                     if stable {
                         old.parent.clone()
@@ -805,7 +860,12 @@ impl Document {
                     }
                 };
                 if let Some(children) = props.kind.children_mut() {
-                    if stable {
+                    if slot {
+                        *children = if old.id == *dst && old.swap_slot() {
+                            old.kind.children().to_vec()
+                        } else { vec![] };
+                        order.push(dst.clone());
+                    } else if stable {
                         children.clone_from_slice(old.kind.children());
                     } else {
                         for child in children {
@@ -813,8 +873,32 @@ impl Document {
                         }
                     }
                 }
+                if key != *component && source.source.is_none() && !props.prop_bindings.is_empty() {
+                    self.project_properties(&root, &mut props)?;
+                }
+                if slot && old.id == *dst && old.swap_slot()
+                    && let (NodeKind::Instance { component, overrides, .. },
+                            NodeKind::Instance { component: before, overrides: local, .. }) =
+                        (&mut props.kind, &old.kind)
+                    && component == before
+                {
+                    for (k, fields) in local {
+                        overrides.entry(k.clone()).or_default().extend(fields);
+                    }
+                }
                 if let Some(mask) = overrides.get(&key) {
-                    fields(old, &mut props, Some(mask));
+                    if key != *component && !props.prop_bindings.is_empty() {
+                        let local = mask.iter().copied().filter(|f| !props.owns(*f)).collect();
+                        fields(old, &mut props, Some(&local));
+                    } else {
+                        fields(old, &mut props, Some(mask));
+                    }
+                }
+                if key == *component && nested_swap {
+                    // Keep slot placement, visibility and inherited modes, but
+                    // project geometry and children from the selected main.
+                    props.visible = root.visible;
+                    props.mode_overrides.extend(root.mode_overrides.clone());
                 }
                 if key != *component {
                     let container = &self.nodes[parent.as_ref().unwrap()];

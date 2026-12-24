@@ -1017,6 +1017,7 @@ impl Session {
         let mut pen_entry = None;
         let mut detached_count = 0;
         let mut created = vec![];
+        let mut warnings = vec![];
         let mut rebuild = false;
         let mut reset = false;
         let mut history_op = None;
@@ -1456,7 +1457,7 @@ impl Session {
                         draft.last_paste = None;
                         let edit = draft.state.text_edit.as_mut().filter(|_| matches!(c, Command::EditText { .. }));
                         let update = edit.as_ref().map(|_| c.clone());
-                        doc.apply_with_baseline(c, previous.rev + 1, &mut created,
+                        doc.apply_with_baseline(c, previous.rev + 1, &mut created, &mut warnings,
                             draft.gesture_start.as_ref().map(|start| start.doc.as_ref()),
                             edit.as_ref().and_then(|e| e.pending.as_ref())).map_err(|e| e.at(i))?;
                         if let (Some(edit), Some(update)) = (edit, update) {
@@ -1554,7 +1555,7 @@ impl Session {
                 seq: previous.seq,
                 rev: previous.rev,
                 detached_count,
-                created_ids: created,
+                warnings, created_ids: created,
                 changed_ids: ids,
             });
         }
@@ -1616,7 +1617,7 @@ impl Session {
             seq,
             rev,
             detached_count,
-            created_ids: created,
+            warnings, created_ids: created,
             changed_ids: ids,
         })
     }

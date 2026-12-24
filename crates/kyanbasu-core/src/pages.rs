@@ -86,6 +86,7 @@ impl Document {
         };
         for new in map.values() {
             let props = &mut self.edit(new, rev).props;
+            props.remap_variants(&map);
             if let Some(source) = &mut props.source {
                 remap(source);
             }

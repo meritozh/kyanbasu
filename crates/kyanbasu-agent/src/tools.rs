@@ -359,6 +359,19 @@ impl Agent {
         CallToolResult::structured(self.connection.session.snapshot().list_pages())
     }
 
+    /// Read a component set's axes, default main ID and exposed properties.
+    #[tool(output_schema = schema_for_output::<kyanbasu_core::ComponentSetDef>())]
+    fn get_component_set(&self, Parameters(p): Parameters<NodeRequest>) -> CallToolResult {
+        let snapshot = self.connection.session.snapshot();
+        let Some(node) = snapshot.document.nodes.get(&p.id) else {
+            return failure("not_found", format!("Node not found: {}", p.id));
+        };
+        match &node.kind {
+            NodeKind::Frame { component_set: Some(set), .. } => CallToolResult::structured(json!(set)),
+            _ => failure("validation", "expected a component set"),
+        }
+    }
+
     /// Read all variable collections, modes and authored values without taking control.
     #[tool(output_schema = schema_for_output::<VariableStore>())]
     fn get_variables(&self) -> CallToolResult {

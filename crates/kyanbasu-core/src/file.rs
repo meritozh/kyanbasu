@@ -230,6 +230,10 @@ fn v8_to_v9(value: &mut Value) -> ResultOf<()> {
         node["slot_id"] = Value::Null;
         if node["kind"] == "frame" {
             node["component_set"] = Value::Null;
+            if let Some(main) = node.get_mut("component").filter(|v| v.is_object()) {
+                main["properties"] = serde_json::json!({});
+                main["variant_values"] = serde_json::json!({});
+            }
         } else if node["kind"] == "instance" {
             node["prop_values"] = serde_json::json!({});
         }

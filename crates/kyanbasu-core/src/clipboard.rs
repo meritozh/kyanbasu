@@ -346,6 +346,7 @@ impl Prepared {
                 n.props.bindings.clear();
                 n.props.mode_overrides.clear();
             }
+            n.props.remap_variants(&map);
             n.id = map[old].clone();
             n.rev = rev;
             // The outer instance owns overrides for its entire materialized tree.

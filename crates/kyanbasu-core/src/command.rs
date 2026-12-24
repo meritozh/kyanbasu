@@ -203,6 +203,23 @@ pub enum Command {
         id: PageId,
         color: Option<String>,
     },
+    CreateComponentSet {
+        ids: Vec<NodeId>, id: Option<NodeId>, name: Option<String>, description: Option<String>,
+        axes: Option<Vec<crate::VariantAxis>>,
+    },
+    UpdateComponentSet {
+        id: NodeId, description: Option<String>, variant_axes: Option<Vec<crate::VariantAxis>>,
+        default_variant: Option<NodeId>,
+    },
+    DeleteComponentSet { id: NodeId },
+    DefineComponentProperty { component: NodeId, id: Option<crate::PropId>, prop: crate::ComponentPropDef },
+    RemoveComponentProperty { component: NodeId, prop_id: crate::PropId },
+    SetInstanceVariant {
+        id: NodeId, values: std::collections::BTreeMap<String, String>,
+        #[serde(default)] on_unmapped: crate::OnUnmapped,
+    },
+    SetInstanceProperty { id: NodeId, prop_id: crate::PropId, value: crate::ComponentPropValue },
+    ResetInstanceProperties { id: NodeId, prop_ids: Option<Vec<crate::PropId>> },
     CreateComponent {
         ids: Vec<NodeId>,
         id: Option<NodeId>,
@@ -392,6 +409,8 @@ pub struct DispatchOk {
     pub seq: u64,
     #[serde(default)]
     pub detached_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub created_ids: Vec<NodeId>,
     pub changed_ids: Vec<NodeId>,
 }

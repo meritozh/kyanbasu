@@ -48,7 +48,7 @@ fn agent_e2e() {
         .build()
         .unwrap()
         .block_on(async {
-            timeout(Duration::from_secs(30), exercise(&path, &session))
+            timeout(Duration::from_secs(30), Box::pin(exercise(&path, &session)))
                 .await
                 .unwrap();
         });
@@ -118,10 +118,27 @@ fn card() -> Value {
     ]})
 }
 
+async fn component_set(client: &Client<'_>, other: &Client<'_>) {
+    ok(client, "dispatch", json!({"commands":[
+        {"type":"create_node","id":"off","node":{"kind":"frame","name":"State=Off"}},
+        {"type":"create_node","id":"on","node":{"kind":"frame","name":"State=On"}},
+        {"type":"create_component","ids":["off"]},
+        {"type":"create_component","ids":["on"]},
+        {"type":"create_component_set","id":"toggle","ids":["off","on"]},
+        {"type":"define_component_property","component":"toggle","id":"show","prop":{"type":"boolean","name":"Show","default":true}},
+        {"type":"create_instance","id":"control","component":"off","x":0,"y":0},
+        {"type":"set_instance_variant","id":"control","values":{"State":"On"}}
+    ]})).await;
+    let set = ok(other, "get_component_set", json!({"id":"toggle"})).await;
+    assert_eq!(set["default_variant"], "off");
+    assert_eq!(set["properties"]["show"]["default"], true);
+    assert_eq!(ok(other, "get_node", json!({"id":"control"})).await["component"], "on");
+}
+
 async fn exercise(path: &Path, session: &Session) {
     let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
     let tools = service.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 25);
     let import = tools.iter().find(|t| t.name == "import_image").unwrap();
     for key in ["data", "path", "name", "parent", "page", "x", "y"] {
         assert!(import.input_schema["properties"][key].is_object());
@@ -653,6 +670,7 @@ async fn exercise(path: &Path, session: &Session) {
     let remote = ok(&other, "get_node", json!({"id":"remote"})).await;
     assert_eq!(remote["opacity"], 0.5);
     assert_eq!(remote["bindings"]["opacity"], "alpha");
+    Box::pin(component_set(&client, &other)).await;
     // A second client can preview an inactive page without taking control.
     let before = ok(&other, "get_editor_state", json!({})).await;
     assert_eq!(before["view_options"]["show_rulers"], true);

@@ -11,6 +11,8 @@
 mod clipboard;
 mod command;
 mod components;
+mod variants;
+pub use variants::*;
 mod constraints;
 mod variables;
 pub use variables::*;

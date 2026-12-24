@@ -422,6 +422,12 @@ impl Document {
                 *child = self.duplicate(child, Some(n.id.clone()), rev, created)?;
             }
         }
+        if let NodeKind::Frame { component_set: Some(set), children, .. } = &mut n.props.kind {
+            let index = self.nodes[old].kind.children().iter()
+                .position(|key| key == &set.default_variant)
+                .ok_or_else(|| DispatchError::invalid("component_set", "missing default variant"))?;
+            set.default_variant = children[index].clone();
+        }
         let id = n.id.clone();
         self.derived.dirty.nodes.insert(id.clone());
         self.nodes.insert(id.clone(), Arc::new(n));
@@ -433,13 +439,14 @@ impl Document {
         rev: u64,
         created: &mut Vec<NodeId>,
     ) -> ResultOf<()> {
-        self.apply_with_baseline(cmd, rev, created, None, None)
+        self.apply_with_baseline(cmd, rev, created, &mut vec![], None, None)
     }
     pub(crate) fn apply_with_baseline(
-        &mut self, cmd: Command, rev: u64, created: &mut Vec<NodeId>, start: Option<&Document>,
+        &mut self, cmd: Command, rev: u64, created: &mut Vec<NodeId>, warnings: &mut Vec<String>, start: Option<&Document>,
         pending: Option<&TextSpanStyle>,
     ) -> ResultOf<()> {
         let tracked = self.before_command(&cmd)?;
+        self.guard_property_edit(&cmd)?;
         let bound = match &cmd {
             Command::UpdateNode { id, .. } | Command::EditText { id, .. }
             | Command::SetEffects { id, .. } | Command::EditPaint { id, .. } =>
@@ -452,6 +459,11 @@ impl Document {
             self.invalidate_index();
         }
         match cmd {
+            c @ (Command::CreateComponentSet { .. } | Command::UpdateComponentSet { .. }
+                | Command::DeleteComponentSet { .. } | Command::DefineComponentProperty { .. }
+                | Command::RemoveComponentProperty { .. } | Command::SetInstanceProperty { .. }
+                | Command::ResetInstanceProperties { .. } | Command::SetInstanceVariant { .. }) =>
+                self.apply_variant(c, rev, created, warnings)?,
             Command::CreateVariableCollection { collection } => self.put_collection(collection, true)?,
             Command::UpdateVariableCollection { collection } => self.put_collection(collection, false)?,
             Command::DeleteVariableCollection { id } => self.remove_variables(id, true, rev)?,
@@ -509,7 +521,7 @@ impl Document {
                 };
                 require(component.is_none(), "component")?;
                 *component = Some(ComponentDef {
-                    description: description.unwrap_or_default(),
+                    description: description.unwrap_or_default(), ..Default::default()
                 });
             }
             Command::CreateInstance {
@@ -541,7 +553,7 @@ impl Document {
                 require(node.kind.children().is_empty(), "children")?;
                 require(!matches!(node.kind, NodeKind::Group { .. }), "children")?;
                 require(node.source.is_none() && !matches!(node.kind,NodeKind::Instance{..}),"instance")?;
-                require(!matches!(node.kind, NodeKind::Frame{component:Some(_),..}),"component")?;
+                require(!matches!(node.kind, NodeKind::Frame{component:Some(_),..} | NodeKind::Frame{component_set:Some(_),..}),"component")?;
                 node.normalize_rotation()?;
                 node.validate()?;
                 let id = self.allocate(id)?;
@@ -584,6 +596,9 @@ impl Document {
                         || patch.width.is_some() || patch.height.is_some())
                 {
                     self.derived.index.take();
+                }
+                if patch.prop_bindings.is_some() || patch.variant_values.is_some() || patch.slot_id.is_some() {
+                    self.invalidate_index();
                 }
                 if patch.layout.is_some() {
                     self.derived.index.take();
