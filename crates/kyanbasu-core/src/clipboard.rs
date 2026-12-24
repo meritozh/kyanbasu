@@ -312,8 +312,11 @@ impl Prepared {
                         .map(|(k, v)| (map.get(&k).cloned().unwrap_or(k), v))
                         .collect();
                 } else if inherited || !same || !main(doc, component) {
-                    frozen.insert(old);
-                    n.props.source = None;
+                    // A frame inside a live outer instance still mirrors its outer main.
+                    if inherited || n.props.source.is_none() {
+                        frozen.insert(old);
+                        n.props.source = None;
+                    }
                     n.props.kind = NodeKind::Frame {
                         children: std::mem::take(children),
                         layout: *layout,

@@ -264,6 +264,8 @@ axis per paste. Other pages and documents use the viewport center. Instances rec
 to a copied main or an existing same-document main. Otherwise they become editable
 frames with resolved appearance. Nested instances under a detached instance also
 become frames, even if their mains were copied. Each conversion adds one to `detached_count`.
+If only the inner main is missing, the resulting frame and its children still follow
+the copied outer main, preserving overrides on the outer instance.
 Invalid trees, depth above 48, malformed data or image hash mismatches reject the batch.
 
 For `create_node`, `create_instance`, `move_nodes`, `paste_nodes` and `import_image`, an omitted parent targets the specified page or the active page. A parent implies its own page. An explicit conflicting page fails validation. Instance links stay live across pages. Use `dispatch` for page commands, including from `--cli call dispatch`.

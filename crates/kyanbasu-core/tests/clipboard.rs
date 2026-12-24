@@ -193,8 +193,7 @@ fn clipboard_copy_cap_counts_utf8_bytes() {
     assert!(s.copy_nodes(&["large".into()]).is_err());
 }
 
-#[test]
-fn detached_outer_freezes_nested_overrides_even_with_copied_inner_main() {
+fn nested_fixture() -> Session {
     let s = fixture();
     send(
         &s,
@@ -209,6 +208,64 @@ fn detached_outer_freezes_nested_overrides_even_with_copied_inner_main() {
         &s,
         json!([{"type":"update_node","id":leaf,"patch":{"width":17}}]),
     );
+    s
+}
+
+#[test]
+fn paired_outer_keeps_nested_sources_when_inner_main_is_missing() {
+    let s = nested_fixture();
+    for (main_index, instance_index) in [(0, 1), (1, 0)] {
+        let mut ids = ["outer".into(), "instance".into()];
+        if instance_index == 0 {
+            send(&s, json!([{"type":"send_to_back","ids":["instance"]}]));
+            ids.reverse();
+        }
+        let fragment = s.copy_nodes(&ids).unwrap();
+        let other = Session::new();
+        let result = other
+            .dispatch(Origin::Ui, vec![paste(&fragment)], None)
+            .unwrap();
+        assert_eq!(result.detached_count, 2);
+        let snap = other.snapshot();
+        let nodes = &snap.document.nodes;
+        let outer = &snap.state.selection[main_index];
+        let instance = &nodes[&snap.state.selection[instance_index]];
+        assert!(
+            matches!(&instance.kind, NodeKind::Instance { component, .. } if component == outer)
+        );
+        let frame = &nodes[&nodes[outer].kind.children()[0]];
+        let nested = &nodes[&instance.kind.children()[0]];
+        assert!(matches!(
+            frame.kind,
+            NodeKind::Frame {
+                component: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            nested.kind,
+            NodeKind::Frame {
+                component: None,
+                ..
+            }
+        ));
+        assert_eq!(nested.source.as_ref(), Some(&frame.id));
+        let source = &frame.kind.children()[0];
+        let leaf = &nested.kind.children()[0];
+        assert_eq!(nodes[leaf].source.as_ref(), Some(source));
+        send(
+            &other,
+            json!([{"type":"update_node","id":source,"patch":{"width":25,"height":40}}]),
+        );
+        let updated = other.snapshot();
+        assert_eq!(updated.document.nodes[leaf].width, 17.);
+        assert_eq!(updated.document.nodes[leaf].height, 40.);
+    }
+}
+
+#[test]
+fn detached_outer_freezes_nested_overrides_even_with_copied_inner_main() {
+    let s = nested_fixture();
     let fragment = s.copy_nodes(&["main".into(), "instance".into()]).unwrap();
     let other = Session::new();
     let result = other
