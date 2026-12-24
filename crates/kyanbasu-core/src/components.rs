@@ -37,8 +37,14 @@ fn fields(local: &NodeInit, base: &mut NodeInit, mask: Option<&Fields>) -> Field
     }}
     variant!(Text,Content:content:c,FontFamily:font_family:f,FontSize:font_size:s,FontWeight:font_weight:w,LineHeight:line_height:h,LetterSpacing:letter_spacing:l,Align:align:a,Sizing:sizing:z);
     variant!(Path,Path:path:p,FillRule:fill_rule:r);
-    variant!(Frame,Layout:layout:l,ClipContent:clip_content:c);
-    variant!(Instance,Layout:layout:l,ClipContent:clip_content:c);
+    // A detached nested instance becomes a frame with the same layout fields.
+    if let (
+        NodeKind::Frame { layout, clip_content, .. } | NodeKind::Instance { layout, clip_content, .. },
+        NodeKind::Frame { layout: l, clip_content: c, .. } | NodeKind::Instance { layout: l, clip_content: c, .. },
+    ) = (&local.kind, &mut base.kind) {
+        field!(Layout, layout, l);
+        field!(ClipContent, clip_content, c);
+    }
     if let Some(mask) = mask {
         // Keep the local limit. The inherited limit can follow the main again
         // as soon as the two bounds are compatible.
@@ -171,7 +177,8 @@ impl Document {
         for n in old {
             let root = self.owner(&n.id).unwrap();
             let mut diff = fields(&self.nodes[&n.id], &mut n.props.clone(), None);
-            if root == n.id {
+            // Arrange commands can temporarily move flow children before layout runs.
+            if root == n.id || layout::flow_parent(self, &self.nodes[&n.id]).is_some() {
                 diff.remove(&OverrideField::X);
                 diff.remove(&OverrideField::Y);
             }

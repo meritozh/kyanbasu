@@ -1,3 +1,4 @@
+import { cancelInlineSelection } from "./inline";
 import { effect } from "nsh";
 import { Menu, type MenuItem, pickSavePath } from "nsh/desktop";
 import { Kyanbasu } from "kyanbasu-native";
@@ -77,6 +78,8 @@ export function applicationMenu(selectedIds: () => string[]): MenuItem[] {
             label: "Select All", shortcut: "cmd+a", disabled: !canEdit(),
             onSelect: () => {
               const { id, value } = inlineInput();
+              if (!canEdit() || !id) return;
+              cancelInlineSelection();
               Kyanbasu.textInput(id, { start: 0, end: value.length });
             },
           } : { label: "Select All", disabled: !canEdit(), onSelect: () => dispatch({ type: "input", event: { type: "key", key: "a", down: true, modifiers: { meta: true } } }) },

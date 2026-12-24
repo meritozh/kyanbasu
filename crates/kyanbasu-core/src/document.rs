@@ -460,6 +460,11 @@ impl Document {
                 let primary = if op == BooleanOp::Subtract { &ids[0] } else { front };
                 let mut node = self.nodes[primary].props.clone();
                 node.kind = NodeKind::Path { path, fill_rule: FillRule::EvenOdd };
+                for axis in [&mut node.layout_sizing.horizontal, &mut node.layout_sizing.vertical] {
+                    if *axis == SizingMode::Hug {
+                        *axis = SizingMode::Fixed;
+                    }
+                }
                 node.name = name.unwrap_or(node.name);
                 node.corner_radius = [0.; 4];
                 node.x = 0.;

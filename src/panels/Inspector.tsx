@@ -103,7 +103,7 @@ function Layout() {
       </View>
       <View class="flex-row gap-2">
         <Numeric label="Opacity %" value={opacity()} commit={setOpacity} />
-        <If when={nodes().every((n) => n.kind === "frame" || n.kind === "rectangle")}>
+        <If when={nodes().every((n) => n.kind === "frame" || n.kind === "instance" || n.kind === "rectangle")}>
           <Numeric
             label="Radius"
             value={common((n) =>
@@ -514,7 +514,7 @@ function Properties() {
       <Layout />
       <Components />
       <If when={nodes().length === 1}>
-        <If when={nodes()[0]?.kind === "frame"}><FrameLayout /></If>
+        <If when={nodes()[0]?.kind === "frame" || nodes()[0]?.kind === "instance"}><FrameLayout /></If>
         <Sizing />
       </If>
       <Arrange />

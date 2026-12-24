@@ -246,8 +246,8 @@ export function goToMain() {
 export function eligibleComponent() {
   const selected = nodes();
   const ids = new Set(selected.map((n) => n.id));
-  return !!selected.length && !selectedMain() && !instanceTargets().length &&
-    selected.every((n) => unlocked(n, ids));
+  return !!selected.length && !selectedMain() &&
+    selected.every((n) => !n.source && unlocked(n, ids));
 }
 
 export function createComponent() {

@@ -1071,6 +1071,8 @@ fn point_drag_cancel_handle_delete_and_exit() {
         assert_eq!(s.snapshot().overlay.anchors.len(), 4);
     };
     enter();
+    send(&s, PointerCancel);
+    assert_eq!(s.snapshot().overlay.anchors.len(), 4);
     down(&s, 100., 100., false);
     drag(&s, 80., 90.);
     assert_ne!(svg(&s, &id), before);
@@ -1360,4 +1362,26 @@ fn alt_resize_preserves_rotated_fractional_center() {
     assert!(s.node(&id).unwrap().node.width > 194.);
     let after = center();
     assert!((before.0 - after.0).hypot(before.1 - after.1) < 1e-6);
+}
+
+#[test]
+fn group_resize_releases_changed_fill_axis_and_undo_restores_it() {
+    let s = scene_with(serde_json::json!([
+        {"type":"create_node","id":"f","node":{"kind":"frame","width":200,"height":100,"layout":{}}},
+        {"type":"create_node","parent":"f","id":"a","node":{"kind":"rectangle","width":200,"height":100}},
+        {"type":"group_nodes","id":"g","ids":["a"]},
+        {"type":"update_node","id":"g","patch":{"layout_sizing":{"horizontal":"fill","vertical":"fill"}}},
+        {"type":"set_selection","ids":["g"]}
+    ]));
+    down(&s, 200., 50., false);
+    drag(&s, 170., 50.);
+    up(&s, 170., 50.);
+    let g = s.node("g").unwrap().node;
+    assert_eq!(g.layout_sizing.horizontal, SizingMode::Fixed);
+    assert_eq!(g.layout_sizing.vertical, SizingMode::Fill);
+    assert_eq!(g.width, 170.);
+    assert_eq!(s.node("a").unwrap().node.width, 170.);
+    undo(&s);
+    assert_eq!(s.node("g").unwrap().node.layout_sizing.horizontal, SizingMode::Fill);
+    assert_eq!(s.node("a").unwrap().node.width, 200.);
 }

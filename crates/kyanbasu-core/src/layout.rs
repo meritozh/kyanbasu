@@ -49,6 +49,11 @@ fn resize(doc: &mut Document, id: &str, mut dims: [f64; 2]) -> bool {
     true
 }
 
+pub(crate) fn flow_parent<'a>(doc: &'a Document, n: &Node) -> Option<&'a Node> {
+    let parent = doc.get(n.parent.as_deref()?).ok()?;
+    (n.layout_positioning == LayoutPositioning::Auto && parent.layout().is_some()).then_some(parent)
+}
+
 pub(crate) fn text_axes(n: &Node, sizing: TextSizing) -> [bool; 2] {
     let horizontal = mode(n, 0);
     let vertical = mode(n, 1);
@@ -86,6 +91,8 @@ fn measure_node(doc: &mut Document, id: &str, measure: &mut dyn Measure) -> bool
                     dims[1] = h;
                     if width && dims[0] < w {
                         probe.props.width = dims[0];
+                        // The second probe must wrap even when horizontal sizing is Hug.
+                        probe.props.max_width = Some(dims[0]);
                         if let NodeKind::Text { sizing, .. } = &mut probe.props.kind {
                             *sizing = TextSizing::AutoHeight;
                         }

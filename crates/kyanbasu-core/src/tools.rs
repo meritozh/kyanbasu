@@ -1,5 +1,6 @@
 //! Input is staged in the same transaction as the commands it produces.
 use crate::*;
+use crate::layout::flow_parent;
 mod pen;
 pub(crate) use pen::Pen;
 use pen::{PointEdit, PointTarget};
@@ -622,7 +623,11 @@ fn selectable(doc: &Document, id: &str) -> bool {
 
 // Groups fit at commit. Frames resize as units and keep child-local geometry.
 fn resize_targets(doc: &Document, id: &NodeId, out: &mut Vec<NodeId>) {
-    if let NodeKind::Group { children } = &doc.nodes[id].kind {
+    let n = &doc.nodes[id];
+    if let NodeKind::Group { children } = &n.kind {
+        if [n.layout_sizing.horizontal, n.layout_sizing.vertical].contains(&SizingMode::Fill) {
+            out.push(id.clone());
+        }
         for child in children {
             resize_targets(doc, child, out);
         }
@@ -781,6 +786,19 @@ impl Drag {
                         let (sin, cos) = phi.sin_cos();
                         let quarter = ((phi.to_degrees() / 90.).round() * 90. - phi.to_degrees()).abs() < 1e-7;
                         let (width, height) = if quarter && cos.abs() < 1e-7 { (target.size.0 * sy.abs(), target.size.1 * sx.abs()) } else if quarter { (target.size.0 * sx.abs(), target.size.1 * sy.abs()) } else { (target.size.0 * (sx * cos).hypot(sy * sin), target.size.1 * (sx * sin).hypot(sy * cos)) };
+                        // Release changed Fill axes before scaling descendants. Group
+                        // geometry itself is fitted from those descendants at commit.
+                        if matches!(n.kind, NodeKind::Group { .. }) {
+                            let mut sizing = n.layout_sizing;
+                            if (width - target.size.0).abs() > 1e-9 { sizing.horizontal = SizingMode::Fixed; }
+                            if (height - target.size.1).abs() > 1e-9 { sizing.vertical = SizingMode::Fixed; }
+                            if sizing != n.layout_sizing {
+                                out.push(Command::UpdateNode { id: target.id.clone(), patch: NodePatch {
+                                    layout_sizing: Some(sizing), ..Default::default()
+                                } });
+                            }
+                            continue;
+                        }
                         let local = target.parent_inv.apply(world_centre);
                         let mut patch = NodePatch { x: Some(local.x - width / 2.), y: Some(local.y - height / 2.), width: Some(width.max(0.01)), height: Some(height.max(0.01)), sizing: matches!(n.kind, NodeKind::Text { .. }).then_some(TextSizing::Fixed), ..Default::default() };
                         resize_axes(doc, n, &mut patch);
@@ -804,11 +822,6 @@ impl Drag {
         }
         Ok(())
     }
-}
-
-fn flow_parent<'a>(doc: &'a Document, n: &Node) -> Option<&'a Node> {
-    let parent = doc.get(n.parent.as_deref()?).ok()?;
-    (n.layout_positioning == LayoutPositioning::Auto && parent.layout().is_some()).then_some(parent)
 }
 
 fn resize_axes(doc: &Document, n: &Node, patch: &mut NodePatch) {

@@ -1,8 +1,19 @@
+// The Edit menu acts on the single mounted inline sink.
+let cancelSelection: (() => void) | undefined;
+
+export function cancelInlineSelection() {
+  cancelSelection?.();
+}
+
 // AppKit can send a marked selection before composition starts and an
 // implicit commit of the raw preedit just before blur. Resolve both after
 // the native events from that turn, without delaying normal typing.
 export function inlineEvents(send: (event: object) => void, frame = requestAnimationFrame) {
   let pending: { start: number; end: number } | null = null;
+  const clear = () => {
+    pending = null;
+    if (cancelSelection === clear) cancelSelection = undefined;
+  };
   let change = 0;
   let mark = "";
   return {
@@ -10,14 +21,15 @@ export function inlineEvents(send: (event: object) => void, frame = requestAnima
       if (mark) return;
       const range = { start, end };
       pending = range;
+      cancelSelection = clear;
       frame(() => {
         if (pending !== range) return;
-        pending = null;
+        clear();
         send(range);
       });
     },
     compose(text: string) {
-      pending = null;
+      clear();
       mark = text;
       send({ text });
     },
@@ -25,7 +37,7 @@ export function inlineEvents(send: (event: object) => void, frame = requestAnima
       // AppKit may already be reporting the caret in the new string.
       // Apply that position after the edit when it bounds the changed text.
       const range = pending;
-      pending = null;
+      clear();
       const tail = range ? value.length - range.end : 0;
       const prefix = Math.min(base.length, value.length) - tail;
       const after = range && range.start === range.end && tail >= 0 && tail <= base.length
@@ -42,7 +54,7 @@ export function inlineEvents(send: (event: object) => void, frame = requestAnima
       }
     },
     cancel() {
-      pending = null;
+      clear();
       change++;
     },
   };

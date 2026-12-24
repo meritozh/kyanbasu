@@ -132,7 +132,16 @@ fn decode(bytes: &[u8]) -> ResultOf<(u32, u32, Vec<u8>)> {
             .set_strict_mode(true)
             .jpeg_set_out_colorspace(ColorSpace::RGBA);
         let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
-        decoder.decode_headers().map_err(|_| corrupt())?;
+        // zune-jpeg 0.5.17 reports configured SOF limits as Format, before info().
+        decoder.decode_headers().map_err(|error| match error {
+            zune_jpeg::errors::DecodeErrors::Format(message)
+                if message.contains("greater than width limit")
+                    || message.contains("greater than height limit") =>
+            {
+                DispatchError::invalid("image.dimensions", "invalid image.dimensions")
+            }
+            _ => corrupt(),
+        })?;
         let info = decoder.info().ok_or_else(corrupt)?;
         let (w, h) = (info.width as u32, info.height as u32);
         dimensions(w, h)?;

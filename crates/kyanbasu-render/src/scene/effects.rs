@@ -232,23 +232,41 @@ impl Frame<'_> {
         self.pool.push((tex.clone(), 0));
         Ok(Surface { area, tex })
     }
-    fn area(&self, r: Rect, pad: f32) -> Area {
-        let origin = [
-            (r.x as f32 * self.density + self.translation[0] - pad).floor(),
-            (r.y as f32 * self.density + self.translation[1] - pad).floor(),
-        ];
-        let w = (r.width as f32 * self.density + 2. * pad + 1.).ceil();
-        let h = (r.height as f32 * self.density + 2. * pad + 1.).ceil();
+    // Crop before choosing the downsample factor. Visual bounds already
+    // include effect extents, but source samples outside the parent can
+    // contribute through a blur or a translated shadow.
+    fn area(
+        &self,
+        r: Rect,
+        parent: Area,
+        pad: f32,
+        support: f32,
+        offset: [f32; 2],
+    ) -> Option<Area> {
+        let axis = |i: usize, pos: f64, len: f64, size: u32| {
+            let start = pos as f32 * self.density + self.translation[i];
+            let visible = parent.origin[i] - offset[i] * self.density;
+            let lo = (start - pad).max(visible - support).floor();
+            let hi = (start + len as f32 * self.density + pad)
+                .min(visible + size as f32 * parent.step + support)
+                .ceil();
+            (lo, hi - lo)
+        };
+        let (x, w) = axis(0, r.x, r.width, parent.size.0);
+        let (y, h) = axis(1, r.y, r.height, parent.size.1);
+        if w <= 0. || h <= 0. {
+            return None;
+        }
         let mut step = 1.;
         while w.max(h) / step > 2048. {
             step *= 2.;
         }
         let bucket = |v: f32| ((v / step).ceil() as u32).max(1).next_multiple_of(16);
-        Area {
-            origin,
+        Some(Area {
+            origin: [x, y],
             step,
             size: (bucket(w), bucket(h)),
-        }
+        })
     }
     fn uniform(&self, data: &[f32]) -> Buffer {
         self.device.create_buffer_init(&BufferInitDescriptor {
@@ -335,12 +353,18 @@ impl Frame<'_> {
         p.set_pipeline(pipeline);
         p.set_bind_group(0, &group, &[]);
         if f.backdrop.is_some() {
-            p.set_scissor_rect(
-                tile[0].round() as u32,
-                tile[1].round() as u32,
-                mask.area.size.0,
-                mask.area.size.1,
-            );
+            let span = |start: f32, length: u32, limit: u32| {
+                let start = start.round();
+                let lo = (start as u32).min(limit);
+                let hi = ((start + length as f32) as u32).min(limit);
+                (lo, hi.saturating_sub(lo))
+            };
+            let (x, w) = span(tile[0], mask.area.size.0, dst.size.0);
+            let (y, h) = span(tile[1], mask.area.size.1, dst.size.1);
+            if w == 0 || h == 0 {
+                return;
+            }
+            p.set_scissor_rect(x, y, w, h);
         }
         p.draw(0..3, 0..1);
     }
@@ -467,7 +491,16 @@ impl Frame<'_> {
         let mut dst = root.clone();
         let mut stop = 0;
         let mut stack = Vec::new();
+        let mut skipped = 0;
         for op in ops {
+            if skipped > 0 {
+                match op {
+                    Op::Push { .. } => skipped += 1,
+                    Op::Pop { .. } => skipped -= 1,
+                    _ => {}
+                }
+                continue;
+            }
             match op {
                 Op::Draw(range) => self.draw(&dst, range.clone(), false, stop, false)?,
                 Op::Push {
@@ -476,7 +509,12 @@ impl Frame<'_> {
                     radius,
                     clip,
                 } => {
-                    let layer = self.surface(self.area(*bounds, 0.), 1)?;
+                    let support = (1.5 * radius * self.density).ceil();
+                    let Some(area) = self.area(*bounds, dst.area, 0., support, [0.; 2]) else {
+                        skipped = 1;
+                        continue;
+                    };
+                    let layer = self.surface(area, 1)?;
                     drop(pass(
                         self.encoder,
                         &layer.view(),
@@ -519,7 +557,14 @@ impl Frame<'_> {
                     mask,
                     clip,
                 } => {
-                    let source = self.surface(self.area(*bounds, 0.), 1)?;
+                    let support = (1.5 * shadow.blur * self.density).ceil()
+                        + (shadow.spread.abs() * self.density).ceil();
+                    let Some(area) =
+                        self.area(*bounds, dst.area, 0., support, [shadow.x, shadow.y])
+                    else {
+                        continue;
+                    };
+                    let source = self.surface(area, 1)?;
                     self.draw(&source, mask.clone(), false, *clip, true)?;
                     let blurred = self.blur(source, shadow.blur, shadow.spread, false)?;
                     self.blit(
@@ -541,7 +586,10 @@ impl Frame<'_> {
                     mask,
                     opacity,
                 } => {
-                    let mut a = self.area(*bounds, (1.5 * radius * self.density).ceil());
+                    let pad = (1.5 * radius * self.density).ceil();
+                    let Some(mut a) = self.area(*bounds, dst.area, pad, 0., [0.; 2]) else {
+                        continue;
+                    };
                     let parent = dst.area;
                     let start = |i: usize| {
                         ((a.origin[i] - parent.origin[i]) / parent.step)

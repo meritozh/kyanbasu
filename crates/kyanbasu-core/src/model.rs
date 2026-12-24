@@ -832,7 +832,7 @@ impl Paint {
                     hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
                 }), "image")?;
                 require(unit(*opacity), "image.opacity")?;
-                require(transform.iter().flatten().all(|v| v.is_finite()), "image.transform")
+                require(transform.iter().flatten().all(|&v| (v as f32).is_finite()), "image.transform")
             }
             Self::Solid { color: c } => require(color(c), "color"),
             Self::LinearGradient { from, to, stops } | Self::RadialGradient { from, to, stops } => {

@@ -421,3 +421,86 @@ fn frosted_glass_excludes_its_own_shadow() {
         });
     }
 }
+
+#[test]
+fn cropped_layers_match_full_resolution_reference() {
+    // Only the far edges differ. A world-sized allocation would downsample
+    // the narrow stripe, the glass mask and the path's offset shadow.
+    let build = |width| {
+        scene(vec![
+            create(
+                "layer",
+                None,
+                NodeInit {
+                    kind: NodeKind::Frame {
+                        component: None,
+                        layout: None,
+                        children: vec![],
+                        clip_content: false,
+                    },
+                    opacity: 0.8,
+                    fills: vec![],
+                    ..rect(0., 0., width, 200.)
+                },
+            ),
+            create("line", Some("layer"), rect(31., 0., 1., 100.)),
+            create(
+                "glass",
+                Some("layer"),
+                NodeInit {
+                    background_blur: blur(6.),
+                    fills: vec![],
+                    ..rect(10., 40., width, 35.)
+                },
+            ),
+            create(
+                "path",
+                Some("layer"),
+                NodeInit {
+                    kind: NodeKind::Path {
+                        path: format!("M0 0H{width}V8H0Z"),
+                        fill_rule: FillRule::NonZero,
+                    },
+                    shadow: Some(DropShadow {
+                        x: -32.,
+                        y: 18.,
+                        ..shadow()
+                    }),
+                    ..rect(172., 112., width, 8.)
+                },
+            ),
+            create(
+                "soft",
+                Some("layer"),
+                NodeInit {
+                    layer_blur: blur(8.),
+                    ..rect(161., 80., width, 20.)
+                },
+            ),
+        ])
+    };
+    let full = build(240.);
+    let cropped = build(16000.);
+    let mut export = exporter(&full).unwrap();
+    let gpu = export.gpu().unwrap();
+    for s in [1, 2] {
+        let format = TextureFormat::Rgba8Unorm;
+        let reference = pixels(gpu, &full, format, s as f32, 480 * s, 240 * s);
+        let raw = pixels(gpu, &cropped, format, s as f32, 160 * s, 160 * s);
+        let at = |x, y| pixel(&raw, 160 * s, x * s, y * s);
+        assert!(at(31, 20)[3] > 190);
+        assert!((10..60).contains(&at(31, 50)[3]));
+        assert!(at(150, 134)[2] > 150);
+        assert!(at(159, 90)[3] > 40);
+        for y in 0..160 * s {
+            for x in 0..160 * s {
+                let a = pixel(&raw, 160 * s, x, y);
+                let b = pixel(&reference, 480 * s, x, y);
+                assert!(
+                    a.iter().zip(b).all(|(v, w)| v.abs_diff(w) <= 2),
+                    "{s}x ({x},{y}) {a:?} != {b:?}"
+                );
+            }
+        }
+    }
+}

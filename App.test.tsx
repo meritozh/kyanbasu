@@ -778,6 +778,28 @@ test("Components Inspector promotion and collapsed definitions", async () => {
   expect(app.dialogs()).toEqual([]);
 });
 
+test("Components Inspector edits and promotes a standalone instance", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1320, height: 1100 });
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "main", node: { kind: "frame" } },
+    { type: "create_component", ids: ["main"] },
+    { type: "create_instance", component: "main", id: "copy", x: 20, y: 30 },
+    { type: "set_selection", ids: ["copy"] },
+  );
+  await app.waitFor("label:Radius");
+  await change(app, "Radius", "12");
+  expect(node("copy").corner_radius).toEqual([12, 12, 12, 12]);
+  await app.press("label:Add Auto Layout");
+  await app.waitFor("label:Remove Auto Layout");
+  expect(node("copy").layout?.direction).toBe("horizontal");
+  expect(!!node("main").layout).toBe(false);
+  await app.press("label:Create Component");
+  await app.waitFor("Main Component");
+  expect(node("copy").kind).toBe("instance");
+  expect(!!node(node("copy").parent!).component).toBe(true);
+});
+
 test("Components menu separates viewer navigation from edits", async () => {
   const app = await open("./tests/MenuProbe.tsx", { platform: "macos" });
   dispatch({ type: "new_document" });
@@ -800,7 +822,7 @@ test("Components menu separates viewer navigation from edits", async () => {
     expect(disabled("Reset Overrides")).toBe(viewer);
     expect(disabled("Detach Instance")).toBe(viewer);
     expect(disabled("Create Instance")).toBe(true);
-    expect(disabled("Create Component")).toBe(true);
+    expect(disabled("Create Component")).toBe(viewer);
     await app.closeMenu();
   }
   Kyanbasu.stop();
@@ -813,8 +835,12 @@ test("Edit Select All targets the active inline text", async () => {
   dispatch({ type: "create_node", id: "inline", node: { kind: "text", content: "abc" } });
   dispatch({ type: "begin_text_edit", id: "inline" });
   await app.waitFor("editable 0");
+  await app.press("label:Queue caret");
   await app.rightClick("id:probe");
   await app.chooseMenuItem("Edit > Select All");
+  await app.waitFor("range 0-3");
+  await app.press("label:Flush caret");
+  await app.waitFor("flushed");
   await app.waitFor("range 0-3");
   dispatch({ type: "end_text_edit", commit: true });
 });

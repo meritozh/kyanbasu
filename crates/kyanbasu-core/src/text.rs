@@ -1,4 +1,4 @@
-use crate::{Node, NodeKind, Paint, TextAlign, TextEdit, TextGeometry, TextSizing, scalar_byte};
+use crate::{Node, NodeKind, Paint, TextAlign, TextEdit, TextGeometry, scalar_byte};
 use parking_lot::RwLock;
 use parley::{
     Alignment, FontContext, FontFamily, FontWeight, Layout, LayoutContext, LineHeight,
@@ -119,7 +119,7 @@ impl TextService {
         else {
             return None;
         };
-        let width = (*sizing != TextSizing::AutoWidth || n.layout_sizing.horizontal == crate::SizingMode::Fill || n.max_width.is_some_and(|max| n.width >= max)).then_some(n.width as f32);
+        let width = (!crate::layout::text_axes(n, *sizing)[0] || n.max_width.is_some_and(|max| n.width >= max)).then_some(n.width as f32);
         let key = LayoutKey {
             content: content.clone(),
             family: font_family.clone(),

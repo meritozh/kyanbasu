@@ -2086,3 +2086,78 @@ fn instance_bounds_follow_remaining_override() {
     let copy = s.node(&key).unwrap().node;
     assert_eq!((copy.min_width, copy.max_height), (Some(10.), Some(180.)));
 }
+
+#[test]
+fn boolean_path_releases_frame_hug_axes() {
+    let s = Session::new();
+    batch(&s, json!([
+        {"type":"create_node","id":"r","node":{"kind":"rectangle","x":30}},
+        {"type":"create_node","id":"f","node":{"kind":"frame","layout":{},"layout_sizing":{"horizontal":"hug","vertical":"hug"}}},
+        {"type":"create_node","id":"c","parent":"f","node":{"kind":"rectangle"}}
+    ]));
+    apply(&s, cmd(json!({"type":"boolean_nodes","ids":["r","f"],"op":"union","id":"p"})));
+    let p = s.node("p").unwrap().node;
+    assert!(matches!(p.kind, NodeKind::Path { .. }));
+    assert_eq!(p.layout_sizing, LayoutSizing::default());
+}
+
+#[test]
+fn nested_detach_keeps_outer_layout_and_clip_overrides() {
+    let s = component_session();
+    batch(&s, json!([
+        {"type":"create_component","ids":["i"],"id":"outer"},
+        {"type":"create_instance","component":"outer","id":"o","x":500,"y":0}
+    ]));
+    let nested = child(&s, "o");
+    apply(&s, cmd(json!({"type":"update_node","id":nested,"patch":{"layout":{"gap":7},"clip_content":false}})));
+    apply(&s, cmd(json!({"type":"detach_instance","ids":["i"]})));
+    let n = s.node(&nested).unwrap().node;
+    assert!(matches!(n.kind, NodeKind::Frame { clip_content: false, .. }));
+    assert_eq!(n.layout().unwrap().gap, 7.);
+}
+
+#[test]
+fn flow_arrangement_records_rotation_only() {
+    let s = component_session();
+    batch(&s, json!([
+        {"type":"update_node","id":"m","patch":{"layout":{},"width":400,"height":400}},
+        {"type":"create_node","id":"b","parent":"m","node":{"kind":"rectangle"}}
+    ]));
+    let copy = s.node("i").unwrap().node;
+    let ids = copy.kind.children();
+    for command in [
+        json!({"type":"align_nodes","ids":[ids[0]],"align":"bottom"}),
+        json!({"type":"distribute_nodes","ids":ids,"axis":"horizontal","spacing":33}),
+        json!({"type":"rotate_nodes","ids":ids,"by":45})
+    ] {
+        apply(&s, cmd(command));
+        let copy = s.node("i").unwrap().node;
+        let NodeKind::Instance { overrides, .. } = &copy.kind else { panic!() };
+        for fields in overrides.values() {
+            assert!(!fields.contains(&OverrideField::X));
+            assert!(!fields.contains(&OverrideField::Y));
+        }
+    }
+    assert_eq!(s.node(&ids[0]).unwrap().node.rotation, 45.);
+}
+
+#[test]
+fn hug_text_measures_intrinsically_during_gesture_and_wraps_at_max() {
+    let s = Session::new();
+    batch(&s, json!([
+        {"type":"create_node","id":"t","node":{"kind":"text","content":"i","sizing":"fixed","layout_sizing":{"horizontal":"hug","vertical":"hug"}}}
+    ]));
+    batch(&s, json!([
+        {"type":"begin_gesture","label":"Type"},
+        {"type":"update_node","id":"t","patch":{"content":"a much wider string with many words"}}
+    ]));
+    let preview = s.node("t").unwrap();
+    assert_eq!(preview.text_metrics.unwrap().lines.len(), 1);
+    apply(&s, Command::CommitGesture);
+    assert_eq!(preview.bounds.width, s.node("t").unwrap().bounds.width);
+    apply(&s, cmd(json!({"type":"update_node","id":"t","patch":{"max_width":60}})));
+    let wrapped = s.node("t").unwrap();
+    let metrics = wrapped.text_metrics.unwrap();
+    assert!(metrics.lines.len() > 1);
+    assert_eq!(wrapped.node.height, metrics.height as f64);
+}

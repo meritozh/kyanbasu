@@ -47,7 +47,11 @@ impl Paint {
     fn endpoint(&mut self, end: bool) -> ResultOf<&mut String> {
         match self {
             Self::Solid { color } if !end => Ok(color),
-            Self::Image { .. } | Self::Solid { .. } => Err(DispatchError::invalid("paint", "expected a gradient")),
+            Self::Image { .. } => Err(DispatchError::invalid(
+                "paint",
+                "image paint has no editable color stops",
+            )),
+            Self::Solid { .. } => Err(DispatchError::invalid("paint", "expected a gradient")),
             Self::LinearGradient { stops, .. } | Self::RadialGradient { stops, .. } => {
                 // Validated gradients always have at least two stops.
                 let index = if end { stops.len() - 1 } else { 0 };

@@ -97,7 +97,10 @@ fn embedded_images_are_file_local_and_history_reachable() {
         let file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(s.images().get(&unused).is_none());
         assert!(s.images().get(&h).is_some());
-        assert_eq!(file["images"].as_object().map_or(0, |table| table.len()), usize::from(present));
+        assert_eq!(
+            file["images"].as_object().map_or(0, |table| table.len()),
+            usize::from(present)
+        );
         assert!(file["images"].get(&unused).is_none());
         assert_eq!(file["images"][&h].is_string(), present);
         file
@@ -223,7 +226,6 @@ fn centered_mesh_strokes_include_miters_even_with_inside_alignment() {
         json!({"kind":"path","path":"M0 0H50V50Z"}),
         json!({"kind":"rectangle"}),
     ] {
-        let session = Session::new();
         let mut stroke = Stroke {
             width: 8.,
             join: StrokeJoin::Miter,
@@ -233,12 +235,103 @@ fn centered_mesh_strokes_include_miters_even_with_inside_alignment() {
         if node["kind"] == "rectangle" {
             stroke.dash = vec![8., 4.];
         }
-        node["stroke"] = json!(stroke);
-        run(&session, json!({"type":"create_node","id":"r","node":node})).unwrap();
-        let snap = session.snapshot();
-        let bounds = snap.node("r").unwrap().bounds;
-        let visual = snap.visual_bounds("r").unwrap();
-        assert_eq!(visual.x, bounds.x - 12.);
-        assert_eq!(visual.width, bounds.width + 24.);
+        for align in [StrokeAlign::Center, StrokeAlign::Inside] {
+            let session = Session::new();
+            stroke.align = align;
+            node["stroke"] = json!(stroke);
+            run(&session, json!({"type":"create_node","id":"r","node":node})).unwrap();
+            let snap = session.snapshot();
+            let bounds = snap.node("r").unwrap().bounds;
+            let visual = snap.visual_bounds("r").unwrap();
+            assert_eq!(visual.x, bounds.x - 12.);
+            assert_eq!(visual.width, bounds.width + 24.);
+        }
+    }
+}
+
+#[test]
+fn jpeg_header_limits_report_dimensions() {
+    let store = ImageStore::default();
+    let sof = JPEG.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+    for offset in [sof + 5, sof + 7] {
+        let mut bytes = JPEG.to_vec();
+        bytes[offset..offset + 2].copy_from_slice(&8193u16.to_be_bytes());
+        assert_eq!(
+            store.insert(bytes).unwrap_err().kind,
+            ErrorKind::Validation {
+                path: "image.dimensions".into()
+            }
+        );
+    }
+    assert_eq!(
+        store.insert(JPEG[..30].to_vec()).unwrap_err().kind,
+        ErrorKind::Validation {
+            path: "image.data".into()
+        }
+    );
+}
+
+#[test]
+fn image_color_edits_and_transform_validation() {
+    let s = Session::new();
+    let hash = s.images().insert(png(1)).unwrap();
+    let mut paint = json!({"type":"image","image":hash});
+    run(&s,json!({"type":"create_node","id":"r","node":{"kind":"rectangle","fills":[paint],"stroke":{"paint":paint,"width":1,"align":"center"}}})).unwrap();
+    for edit in [
+        json!({"stroke_color":"#ffffffff"}),
+        json!({"fill_color":{"index":0,"end":false,"color":"#ffffffff"}}),
+    ] {
+        let error = run(&s, json!({"type":"edit_paint","id":"r","edit":edit})).unwrap_err();
+        assert_eq!(
+            error.kind,
+            ErrorKind::Validation {
+                path: "paint".into()
+            }
+        );
+        assert_eq!(error.message, "image paint has no editable color stops");
+    }
+    paint["transform"] = json!([1, 0, 0, 1, 1e100, 0]);
+    let error = run(
+        &s,
+        json!({"type":"update_node","id":"r","patch":{"fills":[paint]}}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.kind,
+        ErrorKind::Validation {
+            path: "image.transform".into()
+        }
+    );
+    run(
+        &s,
+        json!({"type":"edit_paint","id":"r","edit":{"fill_mode":{"index":0,"mode":"solid"}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        json!(s.node("r").unwrap().node.fills[0]),
+        json!({"type":"solid","color":"#222233ff"})
+    );
+}
+
+#[test]
+fn m1d_v5_opens_and_roundtrips_node_by_node() {
+    let s = Session::new();
+    let path = "tests/fixtures/m1d-v5.kyan";
+    let frozen: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(frozen["version"], 5);
+    run(&s, json!({"type":"open","path":path})).unwrap();
+    let before = s.snapshot();
+    let dir = tempfile::tempdir().unwrap();
+    let saved = dir.path().join("roundtrip.kyan");
+    run(&s, json!({"type":"save","path":saved})).unwrap();
+    let written: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(written["images"], frozen["images"]);
+    assert_eq!(written["document"], frozen["document"]);
+    let reopened = Session::new();
+    run(&reopened, json!({"type":"open","path":saved})).unwrap();
+    let after = reopened.snapshot();
+    assert_eq!(before.document.nodes.len(), after.document.nodes.len());
+    for (id, node) in &before.document.nodes {
+        assert_eq!(node, &after.document.nodes[id], "{id}");
     }
 }
