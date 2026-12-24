@@ -111,9 +111,15 @@ pub fn Canvas() -> impl IntoElement {
     let s = session();
     let mut changes = s.subscribe();
     let current = signal(cursor(s.snapshot().state.cursor));
+    let editing = signal(s.snapshot().state.text_edit.is_some());
     spawn(async move {
         while changes.recv().await.is_some() {
-            let next = cursor(s.snapshot().state.cursor);
+            let snapshot = s.snapshot();
+            let inline = snapshot.state.text_edit.is_some();
+            if inline != editing.get_untracked() {
+                editing.set(inline);
+            }
+            let next = cursor(snapshot.state.cursor);
             if next != current.get_untracked() {
                 current.set(next);
             }
@@ -154,7 +160,9 @@ pub fn Canvas() -> impl IntoElement {
     ];
     gpu_view()
         .renderer(move || CanvasRenderer::new(s.clone(), s.fonts()))
-        .focusable(true)
+        // AppKit resigns the inline field before press_down on a focusable view.
+        // Keep the field active so the core can hit-test and select text.
+        .focusable(move || !editing.get())
         .capture_keys(KeyCapture::keys(
             keys.map(|k| Keystroke::parse_with(k, true).unwrap()),
         ))

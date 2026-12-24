@@ -1,5 +1,5 @@
 import { inputFocus } from "./src/store/focus";
-import { cleanup, signal, keymap, mount, View, type ViewRef } from "nsh";
+import { cleanup, effect, signal, keymap, mount, View, type ViewRef } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Canvas, Kyanbasu } from "kyanbasu-native";
 import { Toolbar } from "./src/panels/Toolbar";
@@ -19,6 +19,17 @@ function InlineSink(props: { id: string; restore: () => void }) {
   const send = (event: object) => Kyanbasu.textInput(id, event);
   const events = inlineEvents(send);
   const range = inlineRange();
+  // A range survives Inspector focus. A new canvas selection should return
+  // typing to the sink without interrupting edits to Inspector fields.
+  let sink: ViewRef | null = null;
+  let focused = false;
+  let previous = inlineInput();
+  effect(() => {
+    const next = inlineInput();
+    if (!focused && next.id === id && (previous.anchor !== next.anchor || previous.caret !== next.caret))
+      sink?.focus();
+    previous = next;
+  });
   cleanup(events.cancel);
   const unbind = keymap.bind("escape", () => {
     if (send({ commit: false })) props.restore();
@@ -28,7 +39,7 @@ function InlineSink(props: { id: string; restore: () => void }) {
     cleanup(keymap.bind("cmd+" + key, () => inlineShortcut(key), { when: "always", forFocus: true }));
   }
   return (
-    <Input testID="inline-sink" class="absolute w-4 h-5 opacity-0"
+    <Input ref={r => { sink = r }} testID="inline-sink" class="absolute w-4 h-5 opacity-0"
       style={{ left: inlineInput().x, top: inlineInput().y }}
       autoFocus autoCapitalize="none" autoCorrect={false} multiline value={inlineInput().value}
       selectedRange={range(inlineInput())}
@@ -38,7 +49,8 @@ function InlineSink(props: { id: string; restore: () => void }) {
       }}
       onSelectionChange={e => events.select(e.start, e.end)}
       onCompositionChange={e => events.compose(e.text)}
-      onFocus={focus.focus} onBlur={() => {
+      onFocus={() => { focused = true; focus.focus(); }} onBlur={() => {
+        focused = false;
         focus.blur();
         events.cancel();
         // Let an Inspector field take focus without destroying its target range.

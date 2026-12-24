@@ -1568,3 +1568,31 @@ test("inline typing does not echo stale carets but explicit selections still rea
   expect(range({ value: "x", start: 1, end: 1 })).toBe(undefined);
   expect(range({ value: "x", start: 0, end: 0 })).toEqual({ start: 0, end: 0 });
 });
+
+test("a canvas press inside inline text keeps keyboard input in the sink", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 900 });
+  await app.waitFor("Untitled");
+  dispatch({ type: "new_document" });
+  dispatch(
+    { type: "create_node", id: "line", node: { kind: "text", content: "abc", font_size: 32 } },
+    { type: "begin_text_edit", id: "line" });
+  await app.waitFor("id:inline-sink");
+  await app.touch([{ id: 1, actions: [
+    { type: "down", target: "id:canvas", position: { x: 2, y: 12 } }, { type: "up" },
+  ] }]);
+  // Headless touch does not synthesize AppKit's separate press-down.
+  dispatch({ type: "input", event: { type: "pointer_down", x: 2, y: 12, clicks: 1 } },
+    { type: "input", event: { type: "pointer_up", x: 2, y: 12 } });
+  await app.wait(50);
+  await app.keyboard.press("x");
+  expect(node("line").content).toBe("xabc");
+  dispatch({ type: "set_text_selection", anchor: 0, caret: 3 });
+  await app.waitFor("label:Size");
+  await app.type("label:Size", "24");
+  await app.keyboard.press("cmd+a");
+  dispatch({ type: "input", event: { type: "pointer_down", x: 2, y: 12, clicks: 1 } },
+    { type: "input", event: { type: "pointer_up", x: 2, y: 12 } });
+  await app.wait(50);
+  await app.keyboard.press("y");
+  expect(node("line").content).toBe("yxabc");
+});
