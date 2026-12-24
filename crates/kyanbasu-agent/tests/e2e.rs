@@ -121,7 +121,7 @@ fn card() -> Value {
 async fn exercise(path: &Path, session: &Session) {
     let service = ().serve(UnixStream::connect(path).await.unwrap()).await.unwrap();
     let tools = service.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 22);
     let import = tools.iter().find(|t| t.name == "import_image").unwrap();
     for key in ["data", "path", "name", "parent", "page", "x", "y"] {
         assert!(import.input_schema["properties"][key].is_object());
@@ -144,6 +144,10 @@ async fn exercise(path: &Path, session: &Session) {
         error(&client, "import_image", json!({"path":"missing"})).await["kind"],
         "not_in_control"
     );
+    for tool in ["import_svg", "export_svg"] {
+        assert_eq!(error(&client, tool, json!({"path":"missing.svg"})).await["kind"], "not_in_control");
+    }
+    ok(&client, "export_svg", json!({})).await;
     let dispatch = tools.iter().find(|t| t.name == "dispatch").unwrap();
     let schema = serde_json::to_string(&dispatch.input_schema).unwrap();
     for command in [
@@ -667,6 +671,12 @@ async fn exercise(path: &Path, session: &Session) {
         assert_eq!(denied["kind"]["agent_working"]["agent"]["id"], owner["id"]);
     }
     assert_eq!(ok(&other, "get_editor_state", json!({})).await, before);
+    let svg_file = path.with_extension("export.svg");
+    let svg = ok(&client, "export_svg", json!({"path":svg_file,"region":{"type":"node","id":"card"}})).await;
+    assert_eq!(std::fs::read_to_string(&svg_file).unwrap(), svg["svg"].as_str().unwrap());
+    assert!(svg["svg"].as_str().unwrap().contains("data:image/"));
+    ok(&client, "import_svg", json!({"path":svg_file})).await;
+    ok(&client, "undo", json!({})).await;
     let blocked = error(&other, "begin_work", json!({})).await;
     assert_eq!(blocked["kind"]["agent_working"]["agent"]["id"], owner["id"]);
     let region = json!({"type":"node","id":"card"});
@@ -771,6 +781,8 @@ async fn private_listener(main: &Path, session: &Session, external: &Client<'_>)
     let file = main.with_extension("private.kyan");
     let region = json!({"type":"node","id":"card"});
     for (tool, args) in [
+        ("import_svg", json!({"path":file,"data":"!"})),
+        ("export_svg", json!({"path":file})),
         ("import_image", json!({"path":file})),
         ("import_image", json!({"path":file,"data":"!"})),
         ("save", json!({})),
@@ -804,6 +816,26 @@ async fn private_listener(main: &Path, session: &Session, external: &Client<'_>)
     let imported = ok(&client, "import_image", json!({"data":jpg})).await;
     assert_eq!(imported["width"], 2);
     assert_eq!(imported["height"], 1);
+
+    let svg = r#"<svg width="180" height="80"><rect rx="4" width="80" height="60"/><text y="40" font-size="28">A<tspan font-weight="700">😀</tspan></text></svg>"#;
+    let imported = ok(&client, "import_svg", json!({"data":svg})).await;
+    let id = imported["node_id"].as_str().unwrap();
+    let region = json!({"type":"node","id":id});
+    let semantic = ok(&client, "export_svg", json!({"region":region})).await;
+    let xml = semantic["svg"].as_str().unwrap();
+    assert!(xml.contains("<tspan") && xml.contains("😀"));
+    let outline = ok(&client, "export_svg", json!({"region":region,"outline_text":true})).await;
+    let xml = outline["svg"].as_str().unwrap();
+    assert!(xml.contains("<path") && !xml.contains("<text"));
+    #[cfg(target_os = "macos")]
+    assert!(xml.contains("data:image/png;base64,"));
+    ok(&client, "undo", json!({})).await;
+    assert!(session.node(id).is_none());
+    ok(&client, "redo", json!({})).await;
+    assert!(session.node(id).is_some());
+    ok(&client, "import_svg", json!({"data":semantic["svg"]})).await;
+    let bad = error(&client, "import_svg", json!({"data":"<svg><script/></svg>","policy":"skip_unsupported"})).await;
+    assert_eq!(bad["kind"]["validation"]["path"], "svg.security");
 
     let mut second = ().serve(UnixStream::connect(&path).await.unwrap()).await.unwrap();
     let other = Client {

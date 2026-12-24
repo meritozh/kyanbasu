@@ -4,6 +4,8 @@ mod offscreen;
 mod paths;
 mod scene;
 mod stream;
+mod svg;
+pub use svg::SvgOutlines;
 
 pub use offscreen::*;
 pub use scene::{DrawOptions, SceneRenderer};

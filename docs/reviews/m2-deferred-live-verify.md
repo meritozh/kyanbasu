@@ -55,7 +55,8 @@ Headless baseline pending.
 - [ ] Compose CJK text across a styled range, commit and undo once. Verify pending formatting, cancellation, and controller handoff in the native text sink.
 - [ ] Select a range across Latin, CJK and 🎨🚀👨‍👩‍👧‍👦. Check mixed typography, Inspector field focus and Cmd+A, Cmd+B/I/U toggling once, marked-text blocking and viewer disablement in AppKit.
 - [ ] Check flipped and rotated underline/strikethrough, emoji edges and drop/inner shadows on Retina and external displays, including ruler labels and image fills.
-- [ ] Verify SVG exchange and export presets on the desktop.
+- [ ] Import the same SVG through Insert, Finder drop and clipboard paste. Check placement, editable groups, clips and spans, one-step undo, and viewer disablement during agent work.
+- [ ] Compare semantic and outlined SVG exports in a macOS viewer. Inspect asymmetric corners, inside/outside strokes, gradients, reflected shadows, image crops, line breaks and emoji. Verify export presets on the desktop.
 
 ## M2d — Variables and component sets, schema v9
 

@@ -737,14 +737,7 @@ impl Session {
                     queue.push_back(clipboard::prepare(fragment, &mut images).map_err(|e| e.at(i))?);
                 }
             }
-            return self.with_editor(|editor| {
-                self.check_gate(editor, &origin, &cmds)?;
-                if epoch != (editor.control_epoch, editor.current.meta.generation, editor.current.state.active_page.clone()) {
-                    return Err(DispatchError::new(ErrorKind::StaleRevision, "paste target changed"));
-                }
-                self.apply_locked_prepared(editor, origin, cmds, expected_rev, label,
-                    Some(PreparedFile::Clipboard(queue, images)))
-            });
+            return self.dispatch_prepared_paste(origin, cmds, expected_rev, label, epoch, queue, images);
         }
         // File bytes are read or written before taking the editor mutex. The
         // final transaction rechecks control and the document identity.
@@ -1707,5 +1700,92 @@ impl Session {
     }
     pub fn doc_meta(&self) -> DocMeta {
         self.published.load().meta.clone()
+    }
+}
+
+pub struct SvgTicket {
+    origin: Origin,
+    input: svg::ImportSvg,
+    epoch: (u64, u64, PageId),
+}
+
+impl SvgTicket {
+    pub fn prepare(&mut self) -> ResultOf<svg::PreparedSvg> {
+        self.input.prepare()
+    }
+}
+
+impl Session {
+    pub fn svg_ticket(&self, origin: Origin, input: svg::ImportSvg) -> ResultOf<SvgTicket> {
+        let mut editor = self.editor.lock();
+        if let Origin::Agent { client } = &origin {
+            editor.check_agent(client)?;
+            if input.path.is_some() && matches!(&editor.current.state.control,
+                Controller::Agent(a) if a.kind == AgentKind::Acp)
+            {
+                return Err(DispatchError::new(ErrorKind::UserOnly, "Panel imports require data"));
+            }
+        } else if let Controller::Agent(a) = &editor.current.state.control {
+            return Err(agent_working(a));
+        }
+        let epoch = (editor.control_epoch, editor.current.meta.generation, editor.current.state.active_page.clone());
+        Ok(SvgTicket { origin, input, epoch })
+    }
+
+    pub fn import_svg(&self, origin: Origin, input: svg::ImportSvg) -> ResultOf<svg::ImportedSvg> {
+        let mut ticket = self.svg_ticket(origin, input)?;
+        let prepared = ticket.prepare()?;
+        self.commit_prepared_svg(ticket, prepared)
+    }
+
+    pub fn commit_prepared_svg(&self, ticket: SvgTicket, prepared: svg::PreparedSvg) -> ResultOf<svg::ImportedSvg> {
+        let SvgTicket { origin, input, epoch } = ticket;
+        let cmds = vec![Command::PasteNodes {
+            fragment: String::new(), parent: input.parent, page: input.page,
+            at: Some(Point { x: input.x.unwrap_or_default(), y: input.y.unwrap_or_default() }),
+            offset: None,
+        }];
+        let result = self.dispatch_prepared_paste(origin, cmds, None, Some("Import SVG".into()),
+            epoch, VecDeque::from([prepared.tree]), vec![])?;
+        Ok(svg::ImportedSvg {
+            node_id: result.created_ids[0].clone(), rev: result.rev, warnings: prepared.warnings,
+        })
+    }
+
+    fn dispatch_prepared_paste(&self, origin: Origin, cmds: Vec<Command>, expected_rev: Option<u64>,
+        label: Option<String>, epoch: (u64, u64, PageId),
+        queue: VecDeque<clipboard::Prepared>, images: Vec<PreparedImage>) -> ResultOf<DispatchOk> {
+        self.with_editor(|editor| {
+            self.check_gate(editor, &origin, &cmds)?;
+            if epoch != (editor.control_epoch, editor.current.meta.generation, editor.current.state.active_page.clone()) {
+                return Err(DispatchError::new(ErrorKind::StaleRevision, "paste target changed"));
+            }
+            self.apply_locked_prepared(editor, origin, cmds, expected_rev, label,
+                Some(PreparedFile::Clipboard(queue, images)))
+        })
+    }
+
+    pub fn write_svg(&self, id: &str, path: &std::path::Path, svg: &str) -> ResultOf<()> {
+        use std::io::Write;
+        let epoch = {
+            let mut editor = self.editor.lock();
+            editor.check_agent(id)?;
+            if matches!(&editor.current.state.control, Controller::Agent(a) if a.kind == AgentKind::Acp) {
+                return Err(DispatchError::new(ErrorKind::UserOnly, "Panel exports must be inline"));
+            }
+            editor.control_epoch
+        };
+        let io = |e: std::io::Error| DispatchError::new(ErrorKind::Io, e.to_string());
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
+        temp.write_all(svg.as_bytes()).map_err(io)?;
+        temp.as_file().sync_all().map_err(io)?;
+        let mut editor = self.editor.lock();
+        editor.check_agent(id)?;
+        if epoch != editor.control_epoch {
+            return Err(DispatchError::new(ErrorKind::StaleRevision, "export control changed"));
+        }
+        temp.persist(path).map_err(|e| io(e.error))?;
+        Ok(())
     }
 }

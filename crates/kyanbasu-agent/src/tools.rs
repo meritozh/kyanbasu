@@ -1,3 +1,4 @@
+use kyanbasu_core::svg::{ImportSvg, ImportedSvg, ExportedSvg, export_svg as write_svg_xml};
 use base64::prelude::*;
 use kyanbasu_core::{
     AgentKind, AgentRef, Changes, Command, Controller, DispatchError, DispatchOk, DocMeta,
@@ -142,6 +143,15 @@ struct Export {
     scale: f64,
     /// RGBA bytes. Defaults to the workspace colour for viewport, transparent for crops.
     background: Option<[u8; 4]>,
+    path: Option<PathBuf>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SvgExport {
+    page: Option<String>,
+    region: Option<Region>,
+    #[serde(default)]
+    outline_text: bool,
     path: Option<PathBuf>,
 }
 
@@ -462,6 +472,55 @@ impl Agent {
             c.session.commit_prepared_image(ticket, prepared)
         })
         .await
+    }
+
+    /// Import editable SVG XML in one transaction. Panel clients must supply data.
+    #[tool(output_schema = schema_for_output::<ImportedSvg>())]
+    async fn import_svg(&self, Parameters(p): Parameters<ImportSvg>) -> CallToolResult {
+        if self.connection.kind == AgentKind::Acp && p.path.is_some() {
+            return user_only(0);
+        }
+        self.run(move |c| c.session.import_svg(Origin::Agent { client: c.client.clone() }, p)).await
+    }
+
+    /// Export the page or a region to SVG. Only external controllers can write a path.
+    #[tool(output_schema = schema_for_output::<ExportedSvg>())]
+    async fn export_svg(&self, Parameters(p): Parameters<SvgExport>) -> CallToolResult {
+        if self.connection.kind == AgentKind::Acp && p.path.is_some() {
+            return user_only(0);
+        }
+        self.run(move |c| {
+            use kyanbasu_core::Rect;
+            if p.path.is_some() {
+                c.session.check_agent(&c.client)?;
+            }
+            let s = c.session.page_snapshot(p.page.as_deref())?;
+            let invalid = || DispatchError {
+                index: 0, kind: ErrorKind::Validation { path: "svg.region".into() },
+                message: "invalid node or padding".into(),
+            };
+            let (rect, node) = match p.region {
+                None => (None, None),
+                Some(Region::Node { id, padding }) => {
+                    if padding < 0. || !padding.is_finite() { return Err(invalid()); }
+                    let r = s.visual_bounds(&id).ok_or_else(invalid)?;
+                    (Some(Rect { x: r.x-padding, y: r.y-padding, width: r.width+2.*padding,
+                        height: r.height+2.*padding }), Some(id))
+                }
+                Some(Region::Rect { x, y, width, height }) => (Some(Rect { x, y, width, height }), None),
+                Some(Region::Viewport) => {
+                    let origin = s.camera.view_to_world(Point { x: 0., y: 0. });
+                    (Some(Rect { x: origin.x, y: origin.y, width: s.viewport.width/s.camera.zoom,
+                        height: s.viewport.height/s.camera.zoom }), None)
+                }
+            };
+            let mut provider = kyanbasu_render::SvgOutlines::new(c.session.fonts());
+            let result = write_svg_xml(&s, rect, node.as_deref(), p.outline_text, &mut provider)?;
+            if let Some(path) = p.path {
+                c.session.write_svg(&c.client, &path, &result.svg)?;
+            }
+            Ok(result)
+        }).await
     }
 
     /// Call begin_work first. Undo the most recent document edit.

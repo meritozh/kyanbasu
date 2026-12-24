@@ -437,3 +437,27 @@ impl Prepared {
         Ok(detached)
     }
 }
+
+// Reuse paste's ID allocation, parent transforms, selection and atomic insertion
+// without serializing untrusted XML or manufacturing a public clipboard string.
+impl Prepared {
+    pub(crate) fn from_svg(nodes: Vec<(Option<usize>, NodeInit)>) -> ResultOf<Self> {
+        let mut tree = Document::default();
+        for (i, (parent, props)) in nodes.into_iter().enumerate() {
+            let id = format!("svg{i}");
+            let parent = parent.map(|p| format!("svg{p}"));
+            if let Some(p) = &parent {
+                let owner = tree.nodes.get_mut(p).ok_or_else(|| DispatchError::invalid("svg.parent", "missing parent"))?;
+                Arc::make_mut(owner).props.kind.children_mut()
+                    .ok_or_else(|| DispatchError::invalid("svg.parent", "expected container"))?.push(id.clone());
+            } else {
+                require(i == 0, "svg.root")?;
+                Arc::make_mut(&mut tree.pages[0]).roots.push(id.clone());
+            }
+            tree.nodes.insert(id.clone(), Arc::new(Node { id, parent, props, rev: 0 }));
+        }
+        tree.validate_tree()?;
+        let rect = bounds(&tree, &tree.pages[0].roots)?;
+        Ok(Self { tree, rect, digest: [0; 32] })
+    }
+}

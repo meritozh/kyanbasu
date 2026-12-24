@@ -51,3 +51,4 @@ pub use tools::{CursorKind, InputState};
 pub fn default_document_name() -> &'static str {
     "Untitled"
 }
+pub mod svg;

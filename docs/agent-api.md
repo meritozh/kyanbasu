@@ -143,9 +143,9 @@ the reply arrives or the session is torn down (10 s cancellation timeout). A nor
 Stop also preserves the conversation. Send another message to resume. If the panel reports lost
 context, the next message starts a fresh session.
 
-On `kyanbasu_panel`, `save`, `open`, `export_png` or `import_image` with a path and any `dispatch` batch containing
+On `kyanbasu_panel`, `save`, `open`, `export_png`, `export_svg`, `import_svg` or `import_image` with a path and any `dispatch` batch containing
 `save`, `open` or `new_document` fail with `error.kind = "user_only"`. Ask the user to perform the
-action. Inline PNG export and base64 `import_image` data remain available.
+action. Inline SVG exchange, PNG export and base64 `import_image` data remain available.
 
 ## Conventions
 
@@ -345,6 +345,55 @@ For a selected card, a rotate drag starts in the top-left corner zone and can us
 
 Prefer `dispatch` for deterministic edits. Use `simulate_input` to test what a user's gesture does.
 
+### `import_svg { data?, path?, name?, parent?, page?, x?, y?, policy? }`
+
+Call `begin_work` first. Supply exactly one of raw UTF-8 SVG XML in `data` or a local
+`path` on the app host. The optional `name` labels the imported frame. Its world
+bounding box starts at `x`, `y` (both default to zero). A parent implies its page.
+Parsing runs on a worker. The editor rechecks control, active page and document
+identity before inserting the entire tree as one undoable edit. The result is
+`{ node_id, rev, warnings }`, where `node_id` identifies the root frame.
+
+The importer preserves groups, basic geometry, paths, rich text, local gradients,
+local uses and single rectangular, rounded rectangular or circular clips.
+Nonuniform and skewed shape transforms become paths. Text under those transforms
+is approximate. `policy` defaults to `"skip_unsupported"`. Use `"strict"` to fail on
+unsupported elements or missing use targets. Check `warnings` (each has `element`
+and `message`) for omitted elements, unsupported styles, filters, masks, image
+patterns or clip geometry. Kyanbasu exports carry editable effect and stroke
+metadata alongside standard SVG.
+
+Both policies reject DTDs, entity declarations, scripts, event attributes,
+foreign objects and external references, including in definitions. Limits are
+8 MiB, 50,000 XML nodes, depth 48 and 16 nested local uses. Reference expansion
+also has node and byte budgets. Cycles fail validation. Panel clients supplying
+`path` get `user_only` before file access, even if they also supply `data`.
+
+```sh
+Kyanbasu --cli call import_svg '{"path":"/Users/me/icon.svg","name":"Icon","x":24,"y":16}'
+Kyanbasu --cli call import_svg '{"data":"<svg width=\"24\" height=\"24\"><circle cx=\"12\" cy=\"12\" r=\"10\"/></svg>"}'
+```
+
+### `export_svg { page?, region?, outline_text?, path? }`
+
+Read a single snapshot. Omit `page` for the active page and `region` for all
+visible page content. The optional region uses the same tagged `node` (with
+optional padding), `rect` or `viewport` form as `export_png`. A node export includes
+its subtree. The result is `{ svg, width, height, rev, warnings }` with dimensions
+in document points. Semantic text and styled spans are the default. Set
+`outline_text: true` for positioned glyph paths and inline PNG color emoji.
+Check `warnings` for font, soft wrap, paint and viewer-dependent backdrop blur
+limitations. Images are embedded directly in the XML.
+
+Inline export is available to viewers. An external controller may supply
+`path` after `begin_work` to atomically replace a local file and still receive the
+XML. A panel path returns `user_only` before file access.
+
+```sh
+Kyanbasu --cli call export_svg '{"page":"p1"}'
+Kyanbasu --cli call export_svg '{"region":{"type":"node","id":"card","padding":8},"outline_text":true,"path":"/Users/me/card.svg"}'
+```
+
 ### `import_image { data?, path?, name?, parent?, page?, x?, y? }`
 
 Call `begin_work` first. Supply exactly one of standard base64 `data` (without a data URL prefix)
@@ -450,7 +499,7 @@ All commands carry `"type"` in snake_case. Unknown fields are rejected.
 | `bring_to_front`, `bring_forward`, `send_backward`, `send_to_back` | Required nonempty `ids`. Reorder top-level targets within each parent or page in paint order, preserving relative order. Forward/backward move each selected run by one unselected sibling. Front/back move to the end/start. Locked targets or ancestors reject the batch. Requires control and supports undo. |
 | `set_document_name` | `name` |
 
-For `create_node`, `create_instance`, `move_nodes`, `paste_nodes` and `import_image`, an omitted `parent` targets the specified `page` or the active page. A `parent` implies its own page; an explicit conflicting `page` fails validation at `page`. Instance links stay live across pages. Use `dispatch` for page commands, including from `--cli call dispatch`.
+For `create_node`, `create_instance`, `move_nodes`, `paste_nodes`, `import_svg` and `import_image`, an omitted `parent` targets the specified `page` or the active page. A `parent` implies its own page; an explicit conflicting `page` fails validation at `page`. Instance links stay live across pages. Use `dispatch` for page commands, including from `--cli call dispatch`.
 
 **`paste_nodes`** requires control, allocates fresh IDs, selects the pasted roots on the destination page and supports undo. Supply `at: {x, y}` to place the group's top-left world bound, or `offset: {x, y}` to translate from its original position. With neither, same-page copies advance by 16 points per axis per paste, while other pages and documents center in the destination page's viewport. Instances reconnect to a copied main or an existing same-document main; otherwise they detach into editable frames with resolved appearance. Nested instances under a detached outer instance also freeze into frames even if their mains were copied. Each conversion adds one to `detached_count`. If an outer main and its instance are pasted without an inner main, the inner instance becomes a frame whose remapped `source` links stay attached to the copied outer main so outer-main edits still propagate while outer overrides survive. Invalid trees, depth above 48, malformed data or image hash mismatches reject the batch.
 
