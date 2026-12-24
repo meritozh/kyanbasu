@@ -346,12 +346,7 @@ impl GlyphFrame<'_> {
             let row = &mut dst[stride..stride + src.len()];
             row.copy_from_slice(src);
             if stride == 4 {
-                for pixel in row.chunks_exact_mut(4) {
-                    let a = u16::from(pixel[3]);
-                    for c in &mut pixel[..3] {
-                        *c = ((u16::from(*c) * a + 127) / 255) as u8;
-                    }
-                }
+                premultiply_color_row(image.source, row);
             }
         }
         let min = allocation.rectangle.min;
@@ -499,4 +494,29 @@ impl GlyphFrame<'_> {
             });
         }
     }
+}
+
+fn premultiply_color_row(source: Source, row: &mut [u8]) {
+    // Swash already composites COLRv0 layers into premultiplied RGBA.
+    if matches!(source, Source::ColorOutline(_)) {
+        return;
+    }
+    for pixel in row.chunks_exact_mut(4) {
+        let a = u16::from(pixel[3]);
+        for c in &mut pixel[..3] {
+            *c = ((u16::from(*c) * a + 127) / 255) as u8;
+        }
+    }
+}
+
+#[test]
+fn color_atlas_premultiplies_only_bitmap_strikes() {
+    let expected = [128, 64, 32, 128];
+    let mut outline = expected;
+    premultiply_color_row(Source::ColorOutline(0), &mut outline);
+    assert_eq!(outline, expected);
+
+    let mut bitmap = [255, 127, 63, 128];
+    premultiply_color_row(Source::ColorBitmap(StrikeWith::BestFit), &mut bitmap);
+    assert_eq!(bitmap, expected);
 }

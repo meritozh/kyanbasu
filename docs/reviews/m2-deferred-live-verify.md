@@ -54,6 +54,7 @@ Live checks deferred to the combined post-M2d session. Use disposable files.
 - [ ] With inline editing active, click and drag on the same rotated text node, double-click a word, then triple-click a wrapped line. Check the native selection and caret after moving across 👨‍👩‍👧‍👦 and combining accents.
 - [ ] Compose CJK text across a styled range, commit and undo once. Verify pending formatting, cancellation, and controller handoff in the native text sink.
 - [ ] Select a range across Latin, CJK and 🎨🚀👨‍👩‍👧‍👦. Check mixed typography, Inspector field focus and Cmd+A, Cmd+B/I/U toggling once, marked-text blocking and viewer disablement in AppKit.
+- [ ] Render a known COLRv0 font with translucent layers on light and dark backgrounds. Compare antialiased edges with the exported SVG emoji and check for dark fringes.
 - [ ] Check flipped and rotated underline/strikethrough, emoji edges and drop/inner shadows on Retina and external displays, including ruler labels and image fills.
 - [ ] Import the same SVG through Insert, Finder drop and clipboard paste. Check placement, editable groups, clips and spans, one-step undo, and viewer disablement during agent work.
 - [ ] Compare semantic and outlined SVG exports in a macOS viewer. Inspect asymmetric corners, inside/outside strokes, gradients, reflected shadows, image crops, line breaks and emoji. Verify export presets on the desktop.

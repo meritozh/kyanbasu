@@ -194,7 +194,7 @@ Document tree with nested `children` for the requested page (default active), pl
 {"depth": 1}
 ```
 ```json
-{"id":"<uuid>","name":"Untitled","version":7,"rev":4,"active_page":"p1","pages":[{"id":"p1","name":"Page 1","background":null,"guides":[],"root_count":1,"node_count":1}],"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
+{"id":"<uuid>","name":"Untitled","version":8,"rev":4,"active_page":"p1","pages":[{"id":"p1","name":"Page 1","background":null,"guides":[],"root_count":1,"node_count":1}],"children":[{"id":"dusk","kind":"frame","name":"Dusk","x":96,"y":80,"width":560,"height":360,"rotation":0,"...":"..."}]}
 ```
 
 ### `query_snap { page?, ids, delta, handle?, zoom? }`
