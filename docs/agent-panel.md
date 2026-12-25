@@ -210,8 +210,9 @@ all forwarding and permission handling. The SDK interrupts that thread, fails th
 down the dedicated process. An ACP session info update carries the violation even between turns.
 The panel cancels outstanding cards, closes the session and shows the error. A later Send starts fresh.
 After a normal Stop, sending another message reuses the live thread (§7.6).
-The panel sends no mode or configuration requests. A `CurrentModeUpdate` closes the connection with a notice.
-A `ConfigOptionUpdate` such as Claude's thought level or ultracode has no effect on permissions.
+The panel sends no mode or configuration requests. A `ConfigOptionUpdate` that changes the `mode`
+option or category closes the connection with a notice. Other `ConfigOptionUpdate` entries such as
+Claude's thought level or ultracode have no effect on permissions.
 
 §7.5 Turn: Send is accepted only when idle -> `acquire(AgentRef{id:"acp-N", name, kind: Acp})` (on error show it,
 no prompt) -> `session/prompt` -> stream -> on any reply (every StopReason), RPC error, decode error or child exit:
