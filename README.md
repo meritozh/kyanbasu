@@ -48,7 +48,7 @@ See [docs/architecture.md](docs/architecture.md), [docs/m1-architecture.md](docs
 - `nsh` 0.10.1 (`nsh.json` specifies `>=0.10, <0.11`; `nsh-core`, `nsh-gpu` and `nsh-dev` use 0.10.1).
 - Rust 1.96 or newer (parley 0.14 requires it; tested with 1.100.1).
 - A sibling [acp-universe](https://github.com/meritozh/acp-universe) checkout at `../acp-universe`
-  containing `06f8428` or later for the Rust path dependencies.
+  with the ACP v2 interface used by the in-app panel (tested at `82e8dc5`).
 - `apple-ship` for running, signing and packaging.
 - An Apple signing identity for `deploy` and `ship`. Check with `apple-ship account`.
 

@@ -1,5 +1,5 @@
 use crate::adapter::SERVER;
-use agent_client_protocol::v1::schema::*;
+use agent_client_protocol::v2::schema::*;
 use serde::Serialize;
 use std::collections::HashMap;
 use tokio::sync::{mpsc, oneshot};
@@ -14,7 +14,7 @@ pub enum Agent {
 
 impl Agent {
     fn owns_tool(self, tool: &ToolCallUpdate) -> bool {
-        let Some(meta) = tool.meta.as_ref().and_then(|m| m.get("acpUniverse")) else {
+        let Some(meta) = tool.meta.value().and_then(|m| m.get("acpUniverse")) else {
             return false;
         };
         let server = &meta["mcpServer"];
@@ -25,15 +25,17 @@ impl Agent {
             Self::Claude => {
                 server["source"] == "dynamic"
                     && tool
-                        .fields
                         .name
-                        .as_deref()
+                        .value()
                         .and_then(|name| name.strip_prefix("mcp__kyanbasu_panel__"))
                         .is_some_and(kyanbasu_agent::has_tool)
             }
             Self::Codex => {
                 server["source"] == "codex_mcp_elicitation"
                     && meta["codexApprovalKind"] == "mcp_tool_call"
+                    && meta["toolName"]
+                        .as_str()
+                        .is_some_and(kyanbasu_agent::has_tool)
             }
         }
     }
@@ -110,6 +112,8 @@ pub(crate) struct Model {
     pub stop: Option<oneshot::Sender<()>>,
     pub session: Option<SessionId>,
     pub closed: bool,
+    completion: Option<oneshot::Sender<Option<StopReason>>>,
+    foreground: bool,
     next_id: u64,
     pending: HashMap<String, oneshot::Sender<RequestPermissionOutcome>>,
     session_start: usize,
@@ -134,21 +138,34 @@ impl Model {
     }
 
     pub fn disconnect(&mut self) {
+        self.completion = None;
         self.session = None;
         self.session_start = self.panel.items.len();
     }
 
-    pub fn update(&mut self, n: SessionNotification, fatal: &mpsc::Sender<String>) {
+    pub fn begin_turn(&mut self) -> oneshot::Receiver<Option<StopReason>> {
+        let (tx, rx) = oneshot::channel();
+        self.completion = Some(tx);
+        self.foreground = false;
+        rx
+    }
+
+    pub fn update(&mut self, n: UpdateSessionNotification, fatal: &mpsc::Sender<String>) {
         if self.session.as_ref().is_some_and(|id| id != &n.session_id) {
             return;
         }
         let failure = match &n.update {
-            SessionUpdate::CurrentModeUpdate(_) => {
+            SessionUpdate::ConfigOptionUpdate(config)
+                if config.config_options.iter().any(|o| {
+                    o.config_id.0.as_ref() == "mode"
+                        || o.category == Some(SessionConfigOptionCategory::Mode)
+                }) =>
+            {
                 Some("Unexpected agent mode change. Session closed.")
             }
             SessionUpdate::SessionInfoUpdate(info) if self.panel.agent == Agent::Codex => info
                 .meta
-                .as_ref()
+                .value()
                 .and_then(|meta| meta.get("acpUniverse"))
                 .and_then(|v| v["postureViolation"].as_str()),
             _ => None,
@@ -173,10 +190,21 @@ impl Model {
                     }
                 }
             }
-            SessionUpdate::ToolCall(t) => self.tool(t.tool_call_id, Some(t.title), Some(t.status)),
-            SessionUpdate::ToolCallUpdate(t) => {
-                self.tool(t.tool_call_id, t.fields.title, t.fields.status)
+            // Ignore setup and repeated background Idle snapshots until foreground work starts.
+            SessionUpdate::StateUpdate(StateUpdate::Idle(idle)) => {
+                if self.foreground
+                    && let Some(tx) = self.completion.take()
+                {
+                    self.cancel_permissions();
+                    let _ = tx.send(idle.stop_reason);
+                }
             }
+            SessionUpdate::StateUpdate(_) => self.foreground = true,
+            SessionUpdate::ToolCallUpdate(t) => self.tool(
+                t.tool_call_id,
+                t.title.value().cloned(),
+                t.status.value().cloned(),
+            ),
             _ => {}
         }
     }
@@ -207,11 +235,14 @@ impl Model {
         req: RequestPermissionRequest,
     ) -> oneshot::Receiver<RequestPermissionOutcome> {
         let (tx, rx) = oneshot::channel();
-        if !self.active() || self.session.as_ref() != Some(&req.session_id) {
+        if !self.active()
+            || self.completion.is_none()
+            || self.session.as_ref() != Some(&req.session_id)
+        {
             return rx; // closed channel means Cancelled
         }
-        let tool = &req.tool_call;
-        let ours = self.panel.agent.owns_tool(tool);
+        let tool = acp_core::tool_subject_update(&req);
+        let ours = tool.is_some_and(|t| self.panel.agent.owns_tool(t));
         let mut options = Vec::new();
         for o in &req.options {
             // Ambiguous IDs cannot be safely selected, even when one label says "once".
@@ -234,7 +265,7 @@ impl Model {
             options.push(Choice {
                 id: o.option_id.0.to_string(),
                 name: o.name.clone(),
-                kind: o.kind,
+                kind: o.kind.clone(),
                 cancel: false,
             });
         }
@@ -251,12 +282,12 @@ impl Model {
         self.pending.insert(id.clone(), tx);
         self.panel.items.push(Item::Permission {
             id,
-            title: tool
-                .fields
-                .title
-                .clone()
-                .unwrap_or_else(|| "Permission requested".into()),
-            detail: serde_json::to_string_pretty(tool).unwrap_or_default(),
+            title: if req.title.trim().is_empty() {
+                "Permission requested".into()
+            } else {
+                req.title.clone()
+            },
+            detail: serde_json::to_string_pretty(&req).unwrap_or_default(),
             options,
             state: PermissionState::Pending,
         });
@@ -282,7 +313,7 @@ impl Model {
                 };
                 let outcome = if choice.cancel {
                     *state = PermissionState::Cancelled;
-                    RequestPermissionOutcome::Cancelled
+                    RequestPermissionOutcome::Cancelled(CancelledPermissionOutcome::new())
                 } else {
                     *state = if choice.kind == PermissionOptionKind::AllowOnce {
                         PermissionState::Allowed
@@ -320,4 +351,69 @@ impl Model {
 
 fn selected(id: PermissionOptionId) -> RequestPermissionOutcome {
     RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn subjectless_permission_requires_a_user_choice() {
+        let mut model = Model::default();
+        model.session = Some(SessionId::new("s"));
+        model.panel.status = Status::Running;
+        let _completion = model.begin_turn();
+        let mut answer = model.permission(
+            serde_json::from_value(json!({
+                "sessionId":"s", "title":"Read file", "options":[
+                    {"optionId":"yes","kind":"allow_once","name":"Allow"},
+                    {"optionId":"no","kind":"reject_once","name":"Deny"}
+                ]
+            }))
+            .unwrap(),
+        );
+        let panel = json!(model.panel);
+        assert_eq!(panel["status"], "awaiting_permission");
+        let card = &panel["items"][0];
+        assert_eq!(card["title"], "Read file");
+        assert_eq!(
+            card["options"],
+            json!([
+                {"id":"yes","kind":"allow_once","name":"Allow"},
+                {"id":"no","kind":"reject_once","name":"Deny"}
+            ])
+        );
+        assert!(model.respond(card["id"].as_str().unwrap(), "yes"));
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            selected(PermissionOptionId::new("yes"))
+        );
+    }
+
+    #[test]
+    fn ambiguous_allow_once_is_never_auto_selected() {
+        let mut model = Model::default();
+        model.session = Some(SessionId::new("s"));
+        model.panel.status = Status::Running;
+        let _completion = model.begin_turn();
+        let mut answer = model.permission(serde_json::from_value(json!({
+            "sessionId":"s", "title":"", "subject":{"type":"tool_call","toolCall":{
+                "toolCallId":"tool","name":"mcp__kyanbasu_panel__dispatch",
+                "_meta":{"acpUniverse":{"mcpServer":{"name":"kyanbasu_panel","source":"dynamic"}}}
+            }}, "options":[
+                {"optionId":"yes","kind":"allow_once","name":"Allow"},
+                {"optionId":"yes","kind":"allow_always","name":"Always"}
+            ]
+        })).unwrap());
+        let card = &json!(model.panel)["items"][0];
+        assert_eq!(card["title"], "Permission requested");
+        let id = card["id"].as_str().unwrap();
+        assert!(!model.respond(id, "yes"));
+        assert!(model.respond(id, "deny"));
+        assert!(matches!(
+            answer.try_recv(),
+            Ok(RequestPermissionOutcome::Cancelled(_))
+        ));
+    }
 }

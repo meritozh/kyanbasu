@@ -2,7 +2,7 @@ use crate::{AgentSpec, Shared, Status, adapter};
 use agent_client_protocol::{
     self as acp,
     schema::ProtocolVersion,
-    v1::{ConnectionTo, schema::*},
+    v2::{ConnectionTo, InitializeOutcome, Responder, schema::*},
 };
 use kyanbasu_agent::{PrivateListener, serve_private};
 use kyanbasu_core::{AgentKind, AgentRef};
@@ -67,19 +67,23 @@ impl Connection {
         let permissions = shared.clone();
         let (tx, rx) = oneshot::channel();
         let transport = acp::Client
-            .v1()
+            .v2()
             .on_receive_notification(
-                async move |n: SessionNotification, _cx| {
+                async move |n: UpdateSessionNotification, _cx| {
                     updates.edit(|m| m.update(n, &fatal));
                     Ok(())
                 },
                 acp::on_receive_notification!(),
             )
             .on_receive_request(
-                async move |r: RequestPermissionRequest, responder, cx| {
+                async move |r: RequestPermissionRequest,
+                            responder: Responder<RequestPermissionResponse>,
+                            cx: Client| {
                     let answer = permissions.edit(|m| m.permission(r));
                     cx.spawn(async move {
-                        let outcome = answer.await.unwrap_or(RequestPermissionOutcome::Cancelled);
+                        let outcome = answer.await.unwrap_or_else(|_| {
+                            RequestPermissionOutcome::Cancelled(CancelledPermissionOutcome::new())
+                        });
                         responder.respond(RequestPermissionResponse::new(outcome))
                     })
                 },
@@ -102,12 +106,15 @@ impl Connection {
         let setup = async {
             let cx = rx.await.map_err(|_| "Agent failed to start")?;
             let init = cx
-                .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                .send_initialize(InitializeRequest::new(
+                    ProtocolVersion::V2,
+                    Implementation::new("kyanbasu", env!("CARGO_PKG_VERSION")),
+                ))
                 .block_task()
                 .await
                 .map_err(rpc)?;
-            if init.protocol_version != ProtocolVersion::V1 {
-                return Err("Expected ACP v1".to_owned());
+            if !matches!(init, InitializeOutcome::Initialized(_)) {
+                return Err("Expected ACP v2".to_owned());
             }
             let listener = serve_private(owner.clone()).map_err(|e| e.to_string())?;
             let req = adapter::new_session(cwd, &listener).map_err(|e| e.to_string())?;
@@ -139,7 +146,7 @@ impl Connection {
             self.id.clone(),
             vec![ContentBlock::Text(TextContent::new(text))],
         );
-        let prompt = {
+        let (prompt, completion) = {
             let mut m = shared.model.lock().unwrap();
             if m.stop.is_none() {
                 return Ok(Turn::Finished);
@@ -149,24 +156,37 @@ impl Connection {
             }
             m.panel.status = Status::Running;
             shared.dirty.notify_one();
-            self.cx.send_request(request).block_task()
+            let completion = m.begin_turn();
+            (self.cx.send_request(request).block_task(), completion)
         };
         let drain = async {
-            tokio::pin!(prompt);
-            let response = tokio::select! {
+            // Notifications can race the RPC reply. Require both acceptance and completion.
+            let turn = async {
+                prompt.await.map_err(rpc)?;
+                let reason = completion
+                    .await
+                    .map_err(|_| "Agent disconnected")?
+                    .ok_or("Missing ACP stop reason")?;
+                match reason {
+                    StopReason::EndTurn => Ok(Turn::Finished),
+                    StopReason::Error(err) => Err(err
+                        .error
+                        .map(|e| rpc((*e).into()))
+                        .unwrap_or_else(|| "Agent turn failed".into())),
+                    StopReason::Other(_) => Err("Invalid ACP stop reason".into()),
+                    reason => Ok(Turn::Notice(format!("Agent stopped: {reason:?}"))),
+                }
+            };
+            tokio::pin!(turn);
+            tokio::select! {
                 biased;
                 _ = stop => {
-                    self.cx.send_notification(CancelNotification::new(self.id.clone())).map_err(rpc)?;
-                    // A normal turn end can be in flight when Stop revokes control.
-                    timeout(Duration::from_secs(10), prompt).await
-                        .map_err(|_| "Agent cancellation timed out")?.map_err(rpc)?
+                    self.cx.send_notification(CancelSessionNotification::new(self.id.clone())).map_err(rpc)?;
+                    timeout(Duration::from_secs(10), turn).await
+                        .map_err(|_| "Agent cancellation timed out")?
                 }
-                reply = &mut prompt => reply.map_err(rpc)?,
-            };
-            Ok(match response.stop_reason {
-                StopReason::EndTurn => Turn::Finished,
-                reason => Turn::Notice(format!("Agent stopped: {reason:?}")),
-            })
+                result = &mut turn => result,
+            }
         };
         let result = tokio::select! {
             error = &mut self.driver => Err(error),

@@ -84,7 +84,7 @@ fn ask(id: u32, tool: Value, once: bool) {
     println!(
         "{}",
         json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission",
-        "params":{"sessionId":"s","toolCall":tool,"options":options}})
+        "params":{"sessionId":"s","title":"Approve","subject":{"type":"tool_call","toolCall":tool},"options":options}})
     );
 }
 
@@ -107,10 +107,11 @@ fn fake(agent: &str) {
     let claude = agent == "Claude";
     let init = read();
     assert_eq!(init["method"], "initialize");
-    assert_eq!(init["params"]["protocolVersion"], 1);
+    assert_eq!(init["params"]["protocolVersion"], 2);
+    assert_eq!(init["params"]["info"]["name"], "kyanbasu");
     reply(
         &init["id"],
-        json!({"protocolVersion":1,"agentCapabilities":{}}),
+        json!({"protocolVersion":2,"info":{"name":"fake","version":"1"}}),
     );
     let new = read();
     assert_eq!(new["method"], "session/new");
@@ -136,6 +137,7 @@ fn fake(agent: &str) {
         thread::sleep(Duration::from_secs(60));
     }
     assert!(p["_meta"].is_null());
+    update(json!({"sessionUpdate":"state_update","state":"idle"}));
     reply(&new["id"], json!({"sessionId":"s"}));
     let outside =
         json!({"toolCallId":"edit","title":"Approve edit","rawInput":{"path":"outside.txt"}});
@@ -145,17 +147,28 @@ fn fake(agent: &str) {
         assert_eq!(request["params"]["sessionId"], "s");
         let id = &request["id"];
         let text = request["params"]["prompt"][0]["text"].as_str().unwrap();
+        if text != "rpc" {
+            if text != "finish_during_stop" {
+                reply(id, json!({"messageId":id.to_string()}));
+            }
+            if text == "stream" {
+                update(json!({"sessionUpdate":"state_update","state":"idle"}));
+            }
+            update(
+                json!({"sessionUpdate":"state_update","state": if text == "stop" {"requires_action"} else {"running"}}),
+            );
+        }
         let reason = match text {
             "stream" => {
                 for text in ["Hello", " world"] {
                     update(
-                        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}),
+                        json!({"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":text}}),
                     );
                 }
                 update(
-                    json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hidden"}}),
+                    json!({"sessionUpdate":"agent_thought_chunk","messageId":"a","content":{"type":"text","text":"hidden"}}),
                 );
-                update(json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"Draw"}));
+                update(json!({"sessionUpdate":"tool_call_update","toolCallId":"t","title":"Draw"}));
                 update(
                     json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}),
                 );
@@ -228,6 +241,7 @@ fn fake(agent: &str) {
                 }
                 thread::sleep(Duration::from_millis(150));
                 if text == "finish_during_stop" {
+                    reply(id, json!({"messageId":id.to_string()}));
                     "end_turn"
                 } else {
                     "cancelled"
@@ -246,13 +260,15 @@ fn fake(agent: &str) {
                         "postureViolation":"Codex tool posture violation: unexpected foreign thread. Session closed."
                     }}}),
                 );
-                assert_eq!(read()["result"]["outcome"], "cancelled");
+                assert_eq!(read()["result"]["outcome"]["outcome"], "cancelled");
                 thread::sleep(Duration::from_secs(60));
                 unreachable!()
             }
             "foreign" | "foreign_idle" => {
                 if text == "foreign_idle" {
-                    reply(id, json!({"stopReason":"end_turn"}));
+                    update(
+                        json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}),
+                    );
                     while !file("idle").exists() {
                         thread::sleep(Duration::from_millis(5));
                     }
@@ -266,7 +282,9 @@ fn fake(agent: &str) {
                 unreachable!()
             }
             "mode_update" => {
-                update(json!({"sessionUpdate":"current_mode_update","currentModeId":"auto"}));
+                update(
+                    json!({"sessionUpdate":"config_option_update","configOptions":[{"configId":"mode","name":"Mode","category":"mode","type":"select","currentValue":"auto","options":[{"value":"auto","name":"Auto"}]}]}),
+                );
                 thread::sleep(Duration::from_secs(60));
                 unreachable!()
             }
@@ -281,7 +299,15 @@ fn fake(agent: &str) {
             "bad" => "invalid_reason",
             other => other,
         };
-        reply(id, json!({"stopReason":reason}));
+        let mut idle = json!({"sessionUpdate":"state_update","state":"idle"});
+        if reason != "missing" {
+            idle["stopReason"] = json!(reason);
+        }
+        if reason == "error" {
+            idle["error"] =
+                json!({"code":-32603,"message":"Failed","data":{"message":"Provider detail"}});
+        }
+        update(idle);
     }
 }
 
@@ -512,15 +538,22 @@ fn exercise() {
         user();
         wait(&mut rx, Status::Idle);
         assert_eq!(child(), current);
-        for reason in [
-            "end_turn",
-            "max_tokens",
-            "max_turn_requests",
-            "refusal",
-            "cancelled",
+        for (reason, notice) in [
+            ("end_turn", None),
+            ("max_tokens", Some("MaxTokens")),
+            ("max_turn_requests", Some("MaxTurnRequests")),
+            ("refusal", Some("Refusal")),
+            ("cancelled", Some("Cancelled")),
         ] {
             assert!(h.send(reason));
-            wait(&mut rx, Status::Idle);
+            let state = wait(&mut rx, Status::Idle);
+            if let Some(reason) = notice {
+                assert!(
+                    matches!(state.items.last(), Some(Item::Notice { text }) if text == &format!("Agent stopped: {reason}"))
+                );
+            } else {
+                assert!(matches!(state.items.last(), Some(Item::User { .. })));
+            }
             user();
         }
         assert_eq!(child(), current);
@@ -577,11 +610,13 @@ fn exercise() {
     user();
     gone(child());
     fs::remove_file(file("posture_go")).unwrap();
-    for text in ["rpc", "bad", "exit"] {
+    for text in ["rpc", "bad", "missing", "error", "exit"] {
         assert!(h.send(text));
         let state = wait(&mut rx, Status::Error);
         if text == "rpc" {
             assert_eq!(state.error.unwrap(), "ACP -32000: Sign in");
+        } else if text == "error" {
+            assert_eq!(state.error.unwrap(), "ACP -32603: Failed\nProvider detail");
         }
         user();
         gone(child());

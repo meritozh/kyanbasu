@@ -2,7 +2,7 @@ use crate::Agent;
 use acp_claude::{ClaudeAgent, ClaudeConfig};
 use acp_codex::{CodexAgent, CodexConfig};
 use acp_core::{HarnessConfig, PermissionMode};
-use agent_client_protocol::{Client, DynConnectTo, v1::schema::*};
+use agent_client_protocol::{Client, DynConnectTo, v2::schema::*};
 use kyanbasu_agent::PrivateListener;
 use std::{
     env, fs, io,
