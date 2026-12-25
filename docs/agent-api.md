@@ -410,7 +410,7 @@ Each event becomes one `input` command in a single batch (atomic, one undo entry
 | `key` | `key, down, modifiers?` |
 
 `modifiers` is `{shift, alt, ctrl, meta}`, each defaulting to false. Keys are matched case-insensitively. Bindings:
-`v f r o p t h` select a tool; `enter`/`return` finishes an open Pen path; `delete`/`backspace` deletes the selected
+`v f r o p t h` select a tool (`r` requires `shift: false` so `Shift+R` ruler toggles keep the active tool); `enter`/`return` finishes an open Pen path; `delete`/`backspace` deletes the selected
 anchor in path point-edit mode or deletes the node selection otherwise; `arrowleft/right/up/down` nudge by 1 pt
 (10 with Shift); `shift+h` and `shift+v` flip the selection horizontally or vertically; `cmd+a` selects unlocked visible siblings (or roots); `alt+a/h/d/w/v/s` aligns and `alt+shift+h/v`
 distributes; `meta` (`Cmd`) held during a move or resize drag bypasses snapping and classic constraints; during an active inline `text_edit` with a non-empty selection and no active IME composition, `cmd+b`, `cmd+i` and `cmd+u` toggle bold (`700`/`400`), italic and underline on the selected range (`format_text`), and same-node pointer presses/drags (1/2/3 clicks, `shift` extend) place or extend the text selection; `escape` cancels an open gesture or inline text edit, or exits point editing and Pen; ` ` or `space` held pans.

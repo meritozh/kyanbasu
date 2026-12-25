@@ -5,9 +5,12 @@ and place PNG, JPEG and editable SVG artwork on a GPU canvas. Ask Claude or Code
 Agent panel, or connect an external MCP client.
 The UI and agents share one Rust command layer and undo history. Only one controller can edit at a time.
 
-Status: M1 complete and live-verified (`789b345`, [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md));
-M2a (`19c70cd`), M2b (`5a9932d`), M2c (`1dfca23`) and M2d (`01a73f5`) complete under headless QA (`../acp-universe` at `06f8428`; live macOS GUI checks
-deferred to [docs/reviews/m2-deferred-live-verify.md](docs/reviews/m2-deferred-live-verify.md)).
+Status: M1 (`789b345`, [docs/reviews/m1-deferred-live-verify.md](docs/reviews/m1-deferred-live-verify.md)) and M2
+(M2a `19c70cd`, M2b `5a9932d`, M2c `1dfca23`, M2d `01a73f5`; live macOS verification and fixes signed off at `b1b6cfa`,
+`../acp-universe` at `06f8428`, lockfiles frozen at `fe30f75`;
+[docs/reviews/m2-deferred-live-verify.md](docs/reviews/m2-deferred-live-verify.md),
+[docs/reviews/m2-live-verify-ab.md](docs/reviews/m2-live-verify-ab.md),
+[docs/reviews/m2-live-verify-cd.md](docs/reviews/m2-live-verify-cd.md)) complete and live-verified.
 Multi-page documents (ordered pages, per-page backgrounds and persistent ruler guides, cross-page components and
 live-instance page-delete guard, global undo/redo with page reveal), shapes, frames and vector paths (pen tool, point
 and handle editing, destructive booleans, flatten) with rotation, horizontal and vertical flips (`O(2)` transforms) and
