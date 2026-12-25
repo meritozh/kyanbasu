@@ -157,15 +157,17 @@ find the path; it could equally call begin_work on the main socket, so no ticket
 
 ## §7 ACP client (`crates/kyanbasu-acp`)
 
-§7.1 Dependencies. Keep `agent-client-protocol` at 5.9.0 with `process` for the stdio test peer.
-The three Rust path dependencies `acp-core`, `acp-claude` and `acp-codex` require a sibling checkout
-at `../acp-universe` containing commit `7de71667d3d2d924fb0b7096090cf04c55cafa51` or later.
-Cargo does not pin a path revision. That minimum includes MCP permission provenance, Codex thread
-validation, direct tools and MCP isolation, file approval paths and diffs, cancellation, process cleanup and diagnostic redaction.
+§7.1 Dependencies. The sibling checkout at `../acp-universe` must provide the Rust crates
+`acp-panel`, `acp-core`, `acp-claude` and `acp-codex`, plus the TSX-only nshm package
+`packages/acp-panel`. Cargo path dependencies do not pin a revision. Keep `agent-client-protocol`
+at 5.9.0 with `unstable_protocol_v2` and `process` for the stdio test peer.
 Both the workspace and native extension lockfiles allow additions only for this migration.
 
-§7.2 Runtime. A process-wide `OnceLock` holds the handle. One worker thread runs a current-thread Tokio
-runtime. `AgentSpec::launch` returns a `DynConnectTo<Client>` for `Client.v1().connect_with`.
+§7.2 Runtime. A process-wide `OnceLock` holds `acp_panel::Handle<KyanbasuHost>`. The shared crate
+owns CLI discovery, a lazy worker with a current-thread Tokio runtime, ACP V2 connections
+(`Client.v2().connect_with`), permissions and transcript snapshots. Kyanbasu supplies the Claude and
+Codex configurations, working directory and tool approval policy. Each session's `Lease` keeps its
+agent identity and private listener alive. Host callbacks acquire and release editor control per turn.
 The engine calls `send`, `stop`, `respond`, `select`, `shutdown` and `subscribe` synchronously.
 Permission responders wait in `cx.spawn` so dispatch can continue.
 
@@ -192,7 +194,7 @@ Permission responders wait in `cx.spawn` so dispatch can continue.
   `KYANBASU_NO_LAUNCH=1`. It is separate from any user-registered `kyanbasu` server.
 
 §7.4 Session setup. The first Send starts a 60 s setup window without acquiring control. The CLI and
-session share `~/Library/Application Support/dev.kyanbasu.app/agent` as cwd. Initialize ACP V1, bind
+session share `~/Library/Application Support/dev.kyanbasu.app/agent` as cwd. Initialize ACP V2, bind
 `serve_private`, then send `session/new` with the MCP entry. The builders fix permissions before launch.
 The SDK rejects a Codex `thread/start` reply unless it confirms `approvalPolicy: "on-request"`,
 `approvalsReviewer: "user"` and `sandbox.type: "readOnly"`.
@@ -244,7 +246,7 @@ Stop cancels pending requests.
 §7.8 Transcript (Rust-owned; survives TSX hot reload): items `User{text}`, `Agent{text}` (AgentMessageChunk
 appended), `Tool{id,title,status}` (upsert by toolCallId), `Permission{id,title,detail,options,state}`,
 `Notice{text}` (non-end_turn stop reasons, errors with ACP code/message, context-lost). Thoughts, plans, commands,
-usage and unknown variants ignored. `PanelState{agent, status: idle|starting|running|awaiting_permission|stopping|
+usage and unknown variants ignored. `PanelState{agent, agents, status: idle|starting|running|awaiting_permission|stopping|
 error, error?, items}` published coalesced at most 20 Hz. No auto-retry, no silent model or provider switch.
 
 §7.9 Process lifecycle. The SDK owns each CLI in a separate process group. Dropping the driver starts
@@ -253,17 +255,23 @@ Switching agents while idle drops the session and clears the transcript. On Quit
 to drop connections and private listeners. SIGKILL bypasses these steps. CLI stdin closes, but process
 exit then depends on the CLI and its descendants (§11).
 
-§7.10 Tests. Builder tests check Claude argv and Codex settings. `tests/client.rs` injects a re-executed
+§7.10 Tests. Local builder tests check Claude argv and Codex settings. `tests/client.rs` exercises
+the shared handle with `KyanbasuHost` and injects a re-executed
 stdio ACP peer through `AgentSpec::custom`. It covers startup, streaming, tool updates, permission provenance,
 once-only choices, mode-change teardown, Stop and late private commits, a racing turn end, all stop reasons,
 errors, the 10 s drain timeout, restart and shutdown. A real `ClaudeAgent` runs a fake CLI and must remove
 its PID after switching agents on a live worker runtime. These tests need no CLI login or network.
 
 ## §8 Agent panel UI (ext/kyanbasu-native + TSX)
+- `src/panels/Agent.tsx` creates a module-level controller with `createAcpPanel` from the local
+  `acp-panel` nshm package. `AcpAgentSelect` reads IDs and labels from the Rust snapshot's `agents`.
+  `AcpTranscript` renders Kyanbasu's `TranscriptRow`, and `AcpComposer` forwards focus and change
+  events to the editor's input focus tracker. The controller uses `canEdit`, `beforeSend: endScrub`
+  and the app's error reporter.
 - bridge.rs: signals `control()` = `{owner:"user"|"agent", agentId?, agentName?, kind?:"acp"|"external"}` and
   `agentPanel()` (PanelState). Functions: `agentSend(text)`, `stop()`, `agentRespond(id, optionId)`,
-  `agentSelect("claude"|"codex")`, `agentShutdown()`, `testAcquire(name)` (succeeds only in the
-  `nsh-app-kyanbasu-native-test` exe, same check as `lib.rs:21-26`). `stop()` calls `session.revoke()` directly, then
+  `agentSelect(id)`, `agentShutdown()`, `testAcquire(name)` (succeeds only in the
+  `nsh-app-kyanbasu-native-test` exe, same check as `lib.rs:21-26`). `stop()` synchronously revokes control through the host, then
   cancels any ACP turn. The panel handle exists in every exe (including the test exe) and spawns nothing until the
   first Send; `agentPanel()`/`agentSelect` work without an installed CLI. Private listeners need the agent server, which is
   absent in the test exe, so Send there reports an error, and tests never send.

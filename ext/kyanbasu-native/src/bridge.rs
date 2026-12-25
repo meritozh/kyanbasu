@@ -1,5 +1,5 @@
 use super::{session, test_host};
-use kyanbasu_acp::{Agent, Handle};
+use kyanbasu_acp::Handle;
 use kyanbasu_core::{
     AgentKind, AgentRef, Command, Controller, DispatchError, ErrorKind, ImportImage, Origin,
     RenderSnapshot,
@@ -412,11 +412,7 @@ impl Kyanbasu {
 
     /// Switch agents while idle, clearing the previous conversation.
     pub fn agent_select(agent: String) -> Result<bool, String> {
-        Ok(panel()?.select(match agent.as_str() {
-            "claude" => Agent::Claude,
-            "codex" => Agent::Codex,
-            _ => return Err("Unknown agent".into()),
-        }))
+        Ok(panel()?.select(&agent))
     }
 
     /// Tear down ACP when the application quits.

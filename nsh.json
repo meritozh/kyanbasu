@@ -16,6 +16,9 @@
   "dependencies": {
     "kyanbasu-native": {
       "path": "ext/kyanbasu-native"
+    },
+    "acp-panel": {
+      "path": "../acp-universe/packages/acp-panel"
     }
   }
 }

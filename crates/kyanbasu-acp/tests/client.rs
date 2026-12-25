@@ -2,7 +2,7 @@
 use acp_claude::ClaudeAgent;
 use acp_core::{HarnessConfig, PermissionMode};
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, DynConnectTo};
-use kyanbasu_acp::{Agent, AgentSpec, Handle, Item, PanelState, PermissionState, Status};
+use kyanbasu_acp::{AgentSpec, Handle, Item, KyanbasuHost, PanelState, PermissionState, Status};
 use kyanbasu_core::{AgentKind, AgentRef, Controller, Session};
 use serde_json::{Value, json};
 use std::{
@@ -397,19 +397,26 @@ exec /bin/sleep 60
     )
     .unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
-    let claude = AgentSpec::custom(Agent::Claude, move || {
+    let claude = AgentSpec::custom("claude", "Claude", move || {
         let cfg = HarnessConfig::new()
             .with_binary(&cli)
             .with_permission_mode(PermissionMode::Ask);
         DynConnectTo::new(ClaudeAgent::new(cfg.into()))
     });
-    let h = Handle::with_specs(editor, [claude, AgentSpec::new(Agent::Codex)]).unwrap();
+    let h = Handle::new(
+        KyanbasuHost::new(editor),
+        vec![
+            claude,
+            acp_panel::codex("codex", "Codex", |_, _| unreachable!()),
+        ],
+    )
+    .unwrap();
     let mut rx = h.subscribe();
     assert!(h.send("hello"));
     wait_until(&mut rx, Status::Idle, |s| !s.items.is_empty());
     let pid = fs::read_to_string(file("cli.pid")).unwrap();
     assert!(alive(&pid));
-    assert!(h.select(Agent::Codex));
+    assert!(h.select("codex"));
     let start = Instant::now();
     while alive(&pid) {
         assert!(start.elapsed() < Duration::from_secs(3), "leaked CLI {pid}");
@@ -421,19 +428,19 @@ fn exercise() {
     let editor = Arc::new(Session::new());
     kyanbasu_agent::start(editor.clone()).unwrap();
     sdk_reaps_cli_on_switch(editor.clone());
-    let specs = [Agent::Claude, Agent::Codex].map(|name| {
-        AgentSpec::custom(name, move || {
-            let config = AcpAgentConfig::new(env::current_exe().unwrap())
-                .env("FAKE_ACP", format!("{name:?}"));
+    let agents = [("claude", "Claude"), ("codex", "Codex")];
+    let specs = agents.map(|(id, label)| {
+        AgentSpec::custom(id, label, move || {
+            let config = AcpAgentConfig::new(env::current_exe().unwrap()).env("FAKE_ACP", label);
             DynConnectTo::new(AcpAgent::new(config))
         })
     });
-    let h = Handle::with_specs(editor.clone(), specs).unwrap();
+    let h = Handle::new(KyanbasuHost::new(editor.clone()), specs).unwrap();
     let mut rx = h.subscribe();
-    assert_eq!(rx.borrow().agent, Agent::Claude);
-    assert!(h.select(Agent::Codex));
-    assert_eq!(rx.borrow().agent, Agent::Codex);
-    assert!(h.select(Agent::Claude));
+    assert_eq!(rx.borrow().agent, "claude");
+    assert!(h.select("codex"));
+    assert_eq!(rx.borrow().agent, "codex");
+    assert!(h.select("claude"));
     assert!(!file("pid").exists());
     let user = || assert_eq!(editor.snapshot().state.control, Controller::User);
     fs::write(file("stall"), "").unwrap();
@@ -449,9 +456,9 @@ fn exercise() {
     wait(&mut rx, Status::Idle);
     gone(child());
     fs::remove_file(file("stall")).unwrap();
-    for agent in [Agent::Claude, Agent::Codex] {
+    for (agent, preview) in agents {
         assert!(h.select(agent));
-        if agent == Agent::Codex {
+        if agent == "codex" {
             assert!(wait(&mut rx, Status::Idle).items.is_empty());
         }
         assert!(h.send("stream"));
@@ -462,7 +469,7 @@ fn exercise() {
             editor.snapshot().state.control,
             Controller::Agent(_)
         ));
-        assert!(!h.select(Agent::Claude));
+        assert!(!h.select("claude"));
         assert!(
             s.items
                 .iter()
@@ -485,7 +492,7 @@ fn exercise() {
             "outside.txt",
             "foreign_server",
             "user",
-            if agent == Agent::Claude {
+            if agent == "claude" {
                 "unknown"
             } else {
                 "apply_patch"
@@ -522,13 +529,12 @@ fn exercise() {
         let current = child();
         assert!(h.send("stop"));
         two_permissions(&mut rx);
-        let preview = format!("{agent:?}");
         assert!(editor.snapshot().state.gesture.is_some());
-        assert!(editor.node(&preview).is_some());
+        assert!(editor.node(preview).is_some());
         h.stop();
         user();
         assert!(editor.snapshot().state.gesture.is_none());
-        assert!(editor.node(&preview).is_none());
+        assert!(editor.node(preview).is_none());
         assert!(!h.send("too early"));
         wait(&mut rx, Status::Stopping);
         wait(&mut rx, Status::Idle);
@@ -651,7 +657,7 @@ fn exercise() {
     h.stop();
     user();
     let old = child();
-    assert!(h.select(Agent::Claude));
+    assert!(h.select("claude"));
     gone(old);
     assert!(h.send("hang"));
     two_permissions(&mut rx);

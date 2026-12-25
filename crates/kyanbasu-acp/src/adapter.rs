@@ -1,62 +1,15 @@
-use crate::Agent;
-use acp_claude::{ClaudeAgent, ClaudeConfig};
-use acp_codex::{CodexAgent, CodexConfig};
-use acp_core::{HarnessConfig, PermissionMode};
-use agent_client_protocol::{Client, DynConnectTo, v2::schema::*};
-use kyanbasu_agent::PrivateListener;
-use std::{
-    env, fs, io,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-    sync::Arc,
+use acp_claude::ClaudeConfig;
+use acp_codex::CodexConfig;
+use acp_core::{
+    HarnessConfig, PermissionMode,
+    schema::{EnvVariable, McpServer, McpServerStdio},
 };
-use tokio::{process::Command, sync::OnceCell};
+use kyanbasu_agent::PrivateListener;
+use std::{env, fs, io, path::PathBuf};
 
 pub const SERVER: &str = "kyanbasu_panel";
 
-#[derive(Clone)]
-pub struct AgentSpec {
-    pub name: Agent,
-    launch: Launch,
-}
-
-#[derive(Clone)]
-enum Launch {
-    Universe,
-    Custom(Arc<dyn Fn() -> DynConnectTo<Client> + Send + Sync>),
-}
-
-impl AgentSpec {
-    pub fn new(name: Agent) -> Self {
-        Self {
-            name,
-            launch: Launch::Universe,
-        }
-    }
-
-    pub fn custom(
-        name: Agent,
-        launch: impl Fn() -> DynConnectTo<Client> + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            name,
-            launch: Launch::Custom(Arc::new(launch)),
-        }
-    }
-
-    pub(crate) async fn launch(&self, cwd: PathBuf) -> Result<DynConnectTo<Client>, String> {
-        if let Launch::Custom(make) = &self.launch {
-            return Ok(make());
-        }
-        let bin = resolve(self.name).await?;
-        Ok(match self.name {
-            Agent::Claude => DynConnectTo::new(ClaudeAgent::new(claude_config(bin, cwd))),
-            Agent::Codex => DynConnectTo::new(CodexAgent::new(codex_config(bin, cwd))),
-        })
-    }
-}
-
-fn claude_config(bin: PathBuf, cwd: PathBuf) -> ClaudeConfig {
+pub fn claude_config(bin: PathBuf, cwd: PathBuf) -> ClaudeConfig {
     HarnessConfig::new()
         .with_binary(bin)
         .with_cwd(cwd)
@@ -69,7 +22,7 @@ fn claude_config(bin: PathBuf, cwd: PathBuf) -> ClaudeConfig {
         .into()
 }
 
-fn codex_config(bin: PathBuf, cwd: PathBuf) -> CodexConfig {
+pub fn codex_config(bin: PathBuf, cwd: PathBuf) -> CodexConfig {
     let base = HarnessConfig::new()
         .with_binary(bin)
         .with_cwd(cwd)
@@ -82,57 +35,6 @@ fn codex_config(bin: PathBuf, cwd: PathBuf) -> CodexConfig {
     }
 }
 
-async fn resolve(agent: Agent) -> Result<PathBuf, String> {
-    static CLAUDE: OnceCell<PathBuf> = OnceCell::const_new();
-    static CODEX: OnceCell<PathBuf> = OnceCell::const_new();
-    let (name, cache) = match agent {
-        Agent::Claude => ("claude", &CLAUDE),
-        Agent::Codex => ("codex", &CODEX),
-    };
-    cache
-        .get_or_try_init(|| async {
-            find_cli(name)
-                .await
-                .ok_or_else(|| format!("{name} CLI not found"))
-        })
-        .await
-        .cloned()
-}
-
-fn executable(path: &Path) -> bool {
-    path.is_absolute()
-        && path
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-async fn find_cli(name: &str) -> Option<PathBuf> {
-    let inherited = env::var_os("PATH").unwrap_or_default();
-    if let Some(path) = env::split_paths(&inherited)
-        .map(|dir| dir.join(name))
-        .find(|path| executable(path))
-    {
-        return Some(path);
-    }
-    let output = Command::new(env::var_os("SHELL")?)
-        .args(["-lic", &format!("command -v {name}")])
-        .kill_on_drop(true)
-        .output()
-        .await
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let path = PathBuf::from(
-        std::str::from_utf8(&output.stdout)
-            .ok()?
-            .lines()
-            .last()?
-            .trim(),
-    );
-    executable(&path).then_some(path)
-}
-
 pub fn agent_dir() -> io::Result<PathBuf> {
     let cwd = env::home_dir()
         .ok_or_else(|| io::Error::other("missing home directory"))?
@@ -141,14 +43,14 @@ pub fn agent_dir() -> io::Result<PathBuf> {
     Ok(cwd)
 }
 
-pub fn new_session(cwd: PathBuf, listener: &PrivateListener) -> io::Result<NewSessionRequest> {
-    let mcp = McpServerStdio::new(SERVER, env::current_exe()?)
+pub fn panel_mcp_server(listener: &PrivateListener) -> Result<McpServer, String> {
+    let mcp = McpServerStdio::new(SERVER, env::current_exe().map_err(|e| e.to_string())?)
         .args(vec!["--mcp".into()])
         .env(vec![
             EnvVariable::new("KYANBASU_AGENT_SOCKET", listener.path().to_string_lossy()),
             EnvVariable::new("KYANBASU_NO_LAUNCH", "1"),
         ]);
-    Ok(NewSessionRequest::new(cwd).mcp_servers(vec![McpServer::Stdio(mcp)]))
+    Ok(McpServer::Stdio(mcp))
 }
 
 #[cfg(test)]
