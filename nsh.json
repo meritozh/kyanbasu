@@ -4,7 +4,17 @@
   "version": "0.1.0",
   "build": 1,
   "nsh": ">=0.10, <0.11",
+  "icon": "assets/app-icon.png",
   "appearance": "system",
+  "macos": {
+    "infoPlist": {
+      "LSApplicationCategoryType": "public.app-category.graphics-design",
+      "NSHumanReadableCopyright": "Copyright © 2026 Kyanbasu"
+    }
+  },
+  "updater": {
+    "github": "meritozh/kyanbasu"
+  },
   "window": {
     "title": "Kyanbasu",
     "defaultSize": {

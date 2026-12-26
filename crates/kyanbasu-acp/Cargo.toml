@@ -5,10 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-acp-claude = { path = "../../../acp-universe/crates/acp-claude" }
-acp-codex = { path = "../../../acp-universe/crates/acp-codex" }
-acp-core = { path = "../../../acp-universe/crates/acp-core" }
-acp-panel = { path = "../../../acp-universe/crates/acp-panel" }
+acp-claude = { git = "https://github.com/meritozh/acp-universe", rev = "b409ddadace885fe4ac010e5a8f395e90d9576eb" }
+acp-codex = { git = "https://github.com/meritozh/acp-universe", rev = "b409ddadace885fe4ac010e5a8f395e90d9576eb" }
+acp-core = { git = "https://github.com/meritozh/acp-universe", rev = "b409ddadace885fe4ac010e5a8f395e90d9576eb" }
+acp-panel = { git = "https://github.com/meritozh/acp-universe", rev = "b409ddadace885fe4ac010e5a8f395e90d9576eb" }
 agent-client-protocol = { version = "=5.9.0", features = ["process", "unstable_protocol_v2"] }
 kyanbasu-agent = { path = "../kyanbasu-agent" }
 kyanbasu-core = { path = "../kyanbasu-core" }

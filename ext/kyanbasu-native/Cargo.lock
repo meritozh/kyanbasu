@@ -5,6 +5,7 @@ version = 4
 [[package]]
 name = "acp-claude"
 version = "0.1.0"
+source = "git+https://github.com/meritozh/acp-universe?rev=b409ddadace885fe4ac010e5a8f395e90d9576eb#b409ddadace885fe4ac010e5a8f395e90d9576eb"
 dependencies = [
  "acp-core",
  "agent-client-protocol",
@@ -19,6 +20,7 @@ dependencies = [
 [[package]]
 name = "acp-codex"
 version = "0.1.0"
+source = "git+https://github.com/meritozh/acp-universe?rev=b409ddadace885fe4ac010e5a8f395e90d9576eb#b409ddadace885fe4ac010e5a8f395e90d9576eb"
 dependencies = [
  "acp-core",
  "agent-client-protocol",
@@ -33,6 +35,7 @@ dependencies = [
 [[package]]
 name = "acp-core"
 version = "0.1.0"
+source = "git+https://github.com/meritozh/acp-universe?rev=b409ddadace885fe4ac010e5a8f395e90d9576eb#b409ddadace885fe4ac010e5a8f395e90d9576eb"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -49,6 +52,7 @@ dependencies = [
 [[package]]
 name = "acp-panel"
 version = "0.1.0"
+source = "git+https://github.com/meritozh/acp-universe?rev=b409ddadace885fe4ac010e5a8f395e90d9576eb#b409ddadace885fe4ac010e5a8f395e90d9576eb"
 dependencies = [
  "acp-claude",
  "acp-codex",
