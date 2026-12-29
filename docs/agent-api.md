@@ -21,7 +21,7 @@ Executable paths:
 
 | Build | Path |
 |---|---|
-| `apple-ship deploy --platform macos` | `<repo>/target/apple-ship/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu` |
+| `shipit ship --platform macos --channel development --install` | `<repo>/target/shipit/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu` |
 | Installed app | `/Applications/Kyanbasu.app/Contents/MacOS/Kyanbasu` (path assumed from the standard install location; not checked on this machine) |
 
 ### In-app Agent panel

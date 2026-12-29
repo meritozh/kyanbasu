@@ -49,20 +49,20 @@ See [docs/architecture.md](docs/architecture.md), [docs/m1-architecture.md](docs
 - Rust 1.96 or newer (parley 0.14 requires it; tested with 1.100.1).
 - A sibling [acp-universe](https://github.com/meritozh/acp-universe) checkout at `../acp-universe`
   with the ACP v2 interface used by the in-app panel (tested at `82e8dc5`).
-- `apple-ship` for running, signing and packaging.
-- An Apple signing identity for `deploy` and `ship`. Check with `apple-ship account`.
+- `shipit` for running, signing and packaging.
+- An Apple signing identity for local installs and releases. Check with `shipit account list`.
 
 Do not upgrade or downgrade nsh, Rust or wgpu to make a build pass; stop and decide first.
 
 ## Run and build
 
 ```sh
-apple-ship dev                                           # signed development session with hot reload
-apple-ship deploy --platform macos                       # build, sign and install locally
-apple-ship ship --platform macos --channel developer-id  # package, notarize and staple
+shipit dev                                                     # signed development session with hot reload
+shipit ship --platform macos --channel development --install   # build, sign and install locally
+shipit ship --platform macos --channel developer-id            # package, notarize and staple
 ```
 
-`deploy` writes `target/apple-ship/macos-dev/Kyanbasu.app`. Manifest: `apple-ship.toml`; entitlements:
+Development builds write `target/shipit/macos-dev/Kyanbasu.app`. Manifest: `shipit.toml`; entitlements:
 `packaging/developer-id.entitlements`.
 
 ## Test
@@ -109,12 +109,12 @@ On one MCP connection, call `begin_work` before writing and `end_work` when fini
 claude mcp add kyanbasu -- /Applications/Kyanbasu.app/Contents/MacOS/Kyanbasu --mcp
 ```
 
-For a local `deploy`, use `target/apple-ship/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu`. The bridge starts the
+For a local development build, use `target/shipit/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu`. The bridge starts the
 app if it is not running. Configs for Claude Code and T3 Code, every tool and command, and the error format are in
 [docs/agent-api.md](docs/agent-api.md). A quick check without MCP:
 
 ```sh
-app="$PWD/target/apple-ship/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu"
+app="$PWD/target/shipit/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu"
 "$app" --cli call get_editor_state '{}'
 "$app" --cli snapshot preview.png
 ```
@@ -122,7 +122,7 @@ app="$PWD/target/apple-ship/macos-dev/Kyanbasu.app/Contents/MacOS/Kyanbasu"
 ## Layout
 
 ```
-nsh.json  nsh.lock  apple-ship.toml  packaging/   nsh app manifest, lock, signing config
+nsh.json  nsh.lock  shipit.toml  packaging/       nsh app manifest, lock, signing config
 App.tsx  App.test.tsx  DESIGN.md                  shell root, headless tests, shell design notes
 src/panels/{Toolbar,Layers,Inspector,Variables,Variants,Agent}.tsx   UI panels
 src/store/{editor,inline,menu,focus,context_menu}.ts  src/ui/        signals, inline text coalescing, focus-aware menus, context menu, controls and icons
